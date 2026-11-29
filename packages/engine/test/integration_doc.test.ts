@@ -26,7 +26,6 @@ test('guide contains every documented header value, one assertion per value', ()
     'script-src',
     "'wasm-unsafe-eval'",
     'connect-src',
-    'blob:',
     'application/wasm',
     'text/javascript',
     'application/octet-stream',

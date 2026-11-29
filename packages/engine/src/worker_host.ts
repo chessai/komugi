@@ -7,10 +7,12 @@
 // real search a hash-based fake move (review F2). Side-effect free on
 // import -- only `installWorkerHost(scope, ...)` does anything.
 //
-// Unit 4b2 (section 5.2): the default `makeInitEnv` fetches `modelUrl`,
-// sha256-verifies it against `modelSha256`, and wires `ort_core.ts`'s
-// `makeOrtBackend` from the request's `ortAssets` -- no storage access in
-// the worker at all (the page relays `cachedRecord`/`probeRecord` instead).
+// Unit 4b2 (section 5.2): the default `makeInitEnv` obtains the model
+// bytes -- from `request.modelBytes` when present (no fetch at all), else
+// by fetching `modelUrl` -- sha256-verifies them against `modelSha256`, and
+// wires `ort_core.ts`'s `makeOrtBackend` from the request's `ortAssets` --
+// no storage access in the worker at all (the page relays
+// `cachedRecord`/`probeRecord` instead).
 
 import type { BackendKind, GpuLike } from './backend.ts';
 import { WorkerEngine } from './engine.ts';
@@ -154,11 +156,13 @@ function hexDigest(bytes: ArrayBuffer): string {
     .join('');
 }
 
-// Section 5.2's model-bytes pipeline: fetch `modelUrl` (never through
-// `WorkerInitEnv.storage` -- there is no storage access in the worker at
-// all, section 4.2/8), sha256 the bytes, compare against `modelSha256`
-// BEFORE anything is loaded or a session created, then hand the verified
-// bytes to `makeOrtBackend`. `options.gpu`/navigator's own `gpu`/
+// Section 5.2's model-bytes pipeline: obtain the model bytes either from
+// `request.modelBytes` (moved via the postMessage transfer list -- no fetch
+// at all) or by fetching `modelUrl` (never through `WorkerInitEnv.storage`
+// -- there is no storage access in the worker at all, section 4.2/8), then
+// sha256 the bytes and compare against `modelSha256` BEFORE anything is
+// loaded or a session created, then hand the verified bytes to
+// `makeOrtBackend`. `options.gpu`/navigator's own `gpu`/
 // `hardwareConcurrency` and `crossOriginIsolated` are read here, once, as
 // plain values -- never a storage read.
 function buildDefaultMakeInitEnv(options: WorkerHostOptions): (request: WorkerInitRequest) => Promise<WorkerInitEnv> {
@@ -181,17 +185,28 @@ function buildDefaultMakeInitEnv(options: WorkerHostOptions): (request: WorkerIn
       throw typedError('init-failed', `ortLogSeverityLevel must be an integer between 0 and 4, got ${ortLogSeverityLevel}`);
     }
 
-    let response: { ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> };
-    try {
-      response = await doFetch(request.modelUrl);
-    } catch (error) {
-      throw typedError('model-fetch', `model fetch failed for ${request.modelUrl}: ${errorMessage(error)}`);
-    }
-    if (!response.ok) {
-      throw typedError('model-fetch', `model fetch for ${request.modelUrl} returned status ${response.status}`);
+    let modelBytes: Uint8Array<ArrayBuffer>;
+    if (request.modelBytes !== undefined) {
+      if (Object.prototype.toString.call(request.modelBytes) !== '[object ArrayBuffer]') {
+        throw typedError('init-failed', 'modelBytes must be an ArrayBuffer');
+      }
+      if (request.modelBytes.byteLength === 0) {
+        throw typedError('init-failed', 'modelBytes is empty');
+      }
+      modelBytes = new Uint8Array(request.modelBytes);
+    } else {
+      let response: { ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> };
+      try {
+        response = await doFetch(request.modelUrl);
+      } catch (error) {
+        throw typedError('model-fetch', `model fetch failed for ${request.modelUrl}: ${errorMessage(error)}`);
+      }
+      if (!response.ok) {
+        throw typedError('model-fetch', `model fetch for ${request.modelUrl} returned status ${response.status}`);
+      }
+      modelBytes = new Uint8Array(await response.arrayBuffer());
     }
 
-    const modelBytes = new Uint8Array(await response.arrayBuffer());
     const digest = hexDigest(await globalThis.crypto.subtle.digest('SHA-256', modelBytes));
     const expected = request.modelSha256.toLowerCase();
     if (digest !== expected) {

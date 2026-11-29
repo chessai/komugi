@@ -73,10 +73,16 @@ browser).
 
 Once the worker is running, initialize it with an `init` message carrying:
 
-- `modelUrl` / `modelSha256` — the URL of the ONNX model to fetch, and the
-  expected SHA-256 digest of its bytes. The worker fetches the model
-  itself and verifies the digest before building a session; a mismatch
-  never reaches inference.
+- `modelUrl` / `modelSha256` — the URL of the ONNX model, and the expected
+  SHA-256 digest of its bytes. Without `modelBytes` the worker fetches the
+  model itself and verifies the digest before building a session; a
+  mismatch never reaches inference.
+- `modelBytes` (optional) — the model itself as an `ArrayBuffer`, best
+  moved with the message's transfer list
+  (`worker.postMessage(message, [message.modelBytes])`). The worker
+  verifies it against `modelSha256` and fetches nothing; `modelUrl` is
+  still required. A host with its own `makeInitEnv` should prefer
+  `request.modelBytes` and check its SHA-256 the same way.
 - `ortAssets` — the `onnxruntime-web` build files the host serves:
   `{ wasm: { mjs, wasm }, webgpu?: { mjs, wasm } }`. The `webgpu` build is
   loaded lazily, only if a WebGPU backend is actually selected.
@@ -296,13 +302,29 @@ The `ModelLocator` takes one of three forms:
 compatibility check runs before anything is fetched, so an incompatible
 card fails `incompatible-model` without downloading the model.
 
-**Ownership.** The returned `model.url` is a `blob:` URL holding the
-verified bytes, so the worker reads the model from memory instead of
-fetching it a second time (it still re-checks the sha256). The client
-revokes that URL in `dispose()`; worker restarts after `stop()`, `retry()`
-or a crash keep reusing it. One loaded model serves one client: to build
-another client, call `loadModel` again. A host that never builds a client
-from an `'ok'` result calls `result.model.release?.()` itself.
+**Ownership.** `model.bytes` holds the verified model bytes and `model.url`
+is the model's own asset URL. `KomugiClient` posts a fresh copy of
+`model.bytes` to every worker it starts with `postMessage`, moving the
+copy's buffer in the transfer list, so the page keeps its own copy for
+worker restarts after `stop()`, `retry()` or a crash. The worker checks the
+copy's SHA-256 and fetches nothing. The page holds the model in memory,
+briefly twice while a copy is posted. `dispose()` calls `model.release()`,
+which empties `model.bytes` and every view of its buffer: copy the bytes
+first if you need them, and never release a model while a client may still
+start a worker. A worker started for a released model, or for a model
+without `bytes`, fetches `model.url` and checks its SHA-256 instead, which
+needs `connect-src` for that URL in the worker's policy. One loaded model
+serves one client: to build another client, call `loadModel` again. A host
+that never builds a client from an `'ok'` result calls
+`result.model.release?.()` itself.
+
+**Custom transports.** `JSON.stringify(model)` writes out every byte of
+`model.bytes`; leave `bytes` out of anything you log. A `createWorker`
+wrapper should pass the second `postMessage` argument (the transfer list)
+on to the real worker; one that drops it still works, with the buffer
+copied instead of moved. A wrapper that relays messages as JSON cannot
+carry the bytes: give its client a model without them (`{ ...model, bytes:
+undefined }`), and the worker fetches `model.url`.
 
 **Cache Storage.** Unless `cache: false` is passed, verified model bytes
 are stored in Cache Storage keyed by their sha256, and only bytes that
@@ -315,11 +337,20 @@ still succeeds from the network.
 **Secure context.** Verification needs `crypto.subtle`. In a non-secure
 context `loadModel` fails `init-failed` and never loads unverified bytes.
 
-**Content Security Policy.** The worker fetches the model from a `blob:`
-URL, so the `connect-src` of the policy that governs the worker must allow
-`blob:`. A worker loaded from a non-blob URL gets its policy from its own
-script response, not from the page. This rule is not yet verified in a
-browser; please confirm it in yours before relying on it.
+**Content Security Policy.** For a model from `loadModel` that has not
+been released, the worker receives the model as bytes and fetches nothing
+for it, so no policy needs `blob:` for the model. The worker still loads
+onnxruntime-web: its `.mjs` (`script-src`), its `.wasm` (`connect-src`,
+plus `'wasm-unsafe-eval'` in `script-src`) and, with more than one thread,
+worker threads started from the `.mjs` URL (`worker-src`, or `script-src`
+when neither `worker-src` nor `child-src` is set). Serve the
+onnxruntime-web files from the page's own origin, as `komugi-assets` lays
+them out: with more than one thread and a cross-origin `.mjs`,
+onnxruntime-web loads it through a `blob:` URL of its own, which would
+need `blob:` in `script-src` and `worker-src`. A worker loaded from a
+non-blob URL gets its policy from its own script response, not from the
+page. These rules are not yet verified in a browser; please confirm them
+in yours before relying on them.
 
 ## Strength levels
 

@@ -44,14 +44,16 @@ command (for example in an npm script), so the `npx` form above and a direct
 | --- | --- |
 | `Cross-Origin-Opener-Policy` | `same-origin` |
 | `Cross-Origin-Embedder-Policy` | `require-corp` |
-| `Content-Security-Policy` | `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob:` |
+| `Content-Security-Policy` | `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'` |
 
-**If you have a CSP**, add `'wasm-unsafe-eval'` to `script-src` and
-`blob:` to `connect-src`, as in the example row above — the worker loads a
-verified model through a `blob:` URL. CSP is a **recommended example, not
-a required header**: a host with no CSP needs nothing here, and pasting
-the whole example policy over an existing one can break the host's own
-inline or third-party scripts.
+**If you have a CSP**, add `'wasm-unsafe-eval'` to `script-src`, as in the
+example row above. The page hands the worker the verified model as bytes,
+so no policy needs `blob:` for the model, and `connect-src 'self'` covers
+the model card and model (fetched by the page) and the onnxruntime-web
+`.wasm` (fetched by the worker) when they are served as above. CSP is a
+**recommended example, not a required header**: a host with no CSP needs
+nothing here, and pasting the whole example policy over an existing one
+can break the host's own inline or third-party scripts.
 
 ## 2. Optional COOP/COEP
 

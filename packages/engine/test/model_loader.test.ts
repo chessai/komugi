@@ -1,11 +1,10 @@
-// KOM-1200 units 1-2 (design docs/design/kom1200-model-loading.md section
-// 8/9): loadModel's fetch/verify/progress/compatibility behaviour (unit 1),
-// plus Cache Storage read/write/LRU/quota-retry (unit 2). No real network,
-// no real Cache Storage -- a StreamFetchLike mock built from Node's global
+// loadModel's fetch/verify/progress/compatibility behaviour, plus Cache
+// Storage read/write/LRU/quota-retry. No real network, no real Cache
+// Storage -- a StreamFetchLike mock built from Node's global
 // ReadableStream/Headers-shaped object, a CacheStorageLike mock with
-// real-Cache body semantics, and cards built inline. Unit 3 adds the
-// end-to-end tests: loadModel's blob: URL through the real worker host
-// (fake ORT, REAL global fetch) and KomugiClient, plus a README check.
+// real-Cache body semantics, and cards built inline. The end-to-end
+// section adds loadModel's model.bytes posted through a real worker host
+// (fake ORT, a fetch spy) and KomugiClient, plus a README check.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -451,12 +450,6 @@ test('throwing onProgress still loads', async () => {
 test('missing crypto.subtle is a typed failure', async () => {
   const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
   Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true });
-  const originalCreateObjectUrl = URL.createObjectURL;
-  let createObjectUrlCalled = false;
-  URL.createObjectURL = ((blob: Blob) => {
-    createObjectUrlCalled = true;
-    return originalCreateObjectUrl(blob);
-  }) as typeof URL.createObjectURL;
   try {
     const wanted = new Uint8Array([1, 2, 3]);
     const card = makeCard('komugi-c1-s1-deadbeef', { path: 'm.onnx', sha256: 'd'.repeat(64), bytes: wanted.byteLength });
@@ -464,9 +457,7 @@ test('missing crypto.subtle is a typed failure', async () => {
     const result = await expectResolves(loadModel({ card, resolveUrl: UNUSED_RESOLVE_URL }, { fetch }));
     assert.equal(result.status, 'failed');
     assert.ok(result.status === 'failed' && result.failure.code === 'init-failed');
-    assert.equal(createObjectUrlCalled, false);
   } finally {
-    URL.createObjectURL = originalCreateObjectUrl;
     if (originalCryptoDescriptor) Object.defineProperty(globalThis, 'crypto', originalCryptoDescriptor);
   }
 });
@@ -845,10 +836,196 @@ test('cache unavailable still loads', async () => {
 });
 
 // ---------------------------------------------------------------------------
-// End-to-end (unit 3, section 8): loadModel's blob: URL through the real
-// worker host with a fake ORT module and the REAL globalThis.fetch (no
-// `fetch` option on installWorkerHost), then through KomugiClient.
-// makeFakeScope/flushUntil/makeFakeOrtModule are COPIED from
+// AC9: model.bytes is the verified bytes, tight and tied to the resolved
+// url, on every load path. URL.createObjectURL is stubbed to throw in each
+// test: no path may call it any more.
+
+async function withNoCreateObjectURL<T>(fn: () => Promise<T>): Promise<T> {
+  const original = URL.createObjectURL;
+  URL.createObjectURL = (() => {
+    throw new Error('URL.createObjectURL must not be called');
+  }) as typeof URL.createObjectURL;
+  try {
+    return await fn();
+  } finally {
+    URL.createObjectURL = original;
+  }
+}
+
+test('AC9 streamed body resolves model.bytes as a tight copy', async () => {
+  await withNoCreateObjectURL(async () => {
+    const wanted = new Uint8Array([1, 2, 3, 4, 5]);
+    const sha = await sha256Hex(wanted);
+    const card = makeCard(cardId(sha), { path: 'm.onnx', sha256: sha, bytes: wanted.byteLength });
+    const assetUrl = 'https://x.invalid/m.onnx';
+    const { fetch } = fetchSpy(() => streamResponse([wanted]));
+    const result = await expectResolves(loadModel({ card, resolveUrl: () => assetUrl }, { fetch }));
+    assert.equal(result.status, 'ok');
+    if (result.status !== 'ok') throw new Error('unreachable');
+    assert.deepEqual(result.model.bytes, wanted);
+    assert.equal(result.model.bytes?.byteOffset, 0);
+    assert.equal(result.model.bytes?.buffer.byteLength, result.model.bytes?.byteLength);
+    assert.equal(result.model.url, assetUrl);
+  });
+});
+
+test('AC9 body-null overrun resolves model.bytes as a tight copy', async () => {
+  await withNoCreateObjectURL(async () => {
+    const wanted = new Uint8Array([1, 2, 3, 4]);
+    const sha = await sha256Hex(wanted);
+    const card = makeCard(cardId(sha), { path: 'm.onnx', sha256: sha, bytes: wanted.byteLength });
+    const assetUrl = 'https://x.invalid/m.onnx';
+    const oversized = new Uint8Array([...wanted, 9, 9, 9]);
+    const { fetch } = fetchSpy(() => bufferResponse(oversized));
+    const result = await expectResolves(loadModel({ card, resolveUrl: () => assetUrl }, { fetch }));
+    assert.equal(result.status, 'ok');
+    if (result.status !== 'ok') throw new Error('unreachable');
+    assert.deepEqual(result.model.bytes, wanted);
+    assert.equal(result.model.bytes?.byteOffset, 0);
+    assert.equal(result.model.bytes?.buffer.byteLength, result.model.bytes?.byteLength);
+    assert.equal(result.model.url, assetUrl);
+  });
+});
+
+test('AC9 cache hit resolves model.bytes as a tight copy', async () => {
+  await withNoCreateObjectURL(async () => {
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const m = await modelFixture(bytes);
+    const { caches } = makeCacheMock();
+    const seed = fetchSpy(() => bufferResponse(bytes));
+    const seeded = await expectResolves(loadModel({ card: m.card, resolveUrl: m.resolveUrl }, { fetch: seed.fetch, caches }));
+    assert.equal(seeded.status, 'ok');
+
+    const { fetch } = fetchSpy();
+    const result = await expectResolves(loadModel({ card: m.card, resolveUrl: m.resolveUrl }, { fetch, caches }));
+    assert.equal(result.status, 'ok');
+    if (result.status !== 'ok') throw new Error('unreachable');
+    assert.deepEqual(result.model.bytes, bytes);
+    assert.equal(result.model.bytes?.byteOffset, 0);
+    assert.equal(result.model.bytes?.buffer.byteLength, result.model.bytes?.byteLength);
+    assert.equal(result.model.url, m.url);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P4: a streamed chunk that is itself a view into a larger host-owned buffer
+// (not a fresh per-chunk allocation) must never leave that buffer detached --
+// loadModel's tight copy is the only buffer release() may touch.
+
+test('P4 a streamed chunk backed by a larger host buffer is copied, never detached', async () => {
+  const wanted = new Uint8Array([11, 12, 13, 14, 15]);
+  const backing = new Uint8Array(16);
+  backing.set(wanted, 3);
+  const chunk = backing.subarray(3, 8);
+  const sha = await sha256Hex(wanted);
+  const card = makeCard(cardId(sha), { path: 'm.onnx', sha256: sha, bytes: wanted.byteLength });
+  const { fetch } = fetchSpy(() => streamResponse([chunk]));
+  const result = await expectResolves(loadModel({ card, resolveUrl: UNUSED_RESOLVE_URL }, { fetch, cache: false }));
+  assert.equal(result.status, 'ok', `loadModel failed: ${JSON.stringify(result)}`);
+  if (result.status !== 'ok') throw new Error('unreachable');
+  const model = result.model;
+  assert.deepEqual(model.bytes, wanted);
+  assert.equal(model.bytes?.byteOffset, 0);
+  assert.equal(model.bytes?.buffer.byteLength, 5);
+  model.release?.();
+  assert.equal(model.bytes?.byteLength, 0);
+  assert.equal(backing.buffer.byteLength, 16, "release() must never detach the host's stream buffer");
+});
+
+// ---------------------------------------------------------------------------
+// AC10: release() detaches model.bytes once, is safe to call again, is safe
+// after the buffer was already detached out of band, and never reads
+// model.bytes itself (a reassignment survives it).
+
+test('AC10 network path release detaches model.bytes, idempotent', async () => {
+  const wanted = new Uint8Array([1, 2, 3, 4]);
+  const sha = await sha256Hex(wanted);
+  const card = makeCard(cardId(sha), { path: 'm.onnx', sha256: sha, bytes: wanted.byteLength });
+  const { fetch } = fetchSpy(() => bufferResponse(wanted));
+  const result = await expectResolves(loadModel({ card, resolveUrl: UNUSED_RESOLVE_URL }, { fetch }));
+  assert.equal(result.status, 'ok');
+  if (result.status !== 'ok') throw new Error('unreachable');
+  result.model.release?.();
+  assert.equal(result.model.bytes?.byteLength, 0);
+  assert.doesNotThrow(() => result.model.release?.());
+  assert.equal(result.model.bytes?.byteLength, 0);
+});
+
+test('AC10 cache-hit path release detaches model.bytes, idempotent', async () => {
+  const bytes = new Uint8Array([1, 2, 3]);
+  const m = await modelFixture(bytes);
+  const { caches } = makeCacheMock();
+  const seed = fetchSpy(() => bufferResponse(bytes));
+  const seeded = await expectResolves(loadModel({ card: m.card, resolveUrl: m.resolveUrl }, { fetch: seed.fetch, caches }));
+  assert.equal(seeded.status, 'ok');
+
+  const { fetch } = fetchSpy();
+  const result = await expectResolves(loadModel({ card: m.card, resolveUrl: m.resolveUrl }, { fetch, caches }));
+  assert.equal(result.status, 'ok');
+  if (result.status !== 'ok') throw new Error('unreachable');
+  result.model.release?.();
+  assert.equal(result.model.bytes?.byteLength, 0);
+  assert.doesNotThrow(() => result.model.release?.());
+  assert.equal(result.model.bytes?.byteLength, 0);
+});
+
+test('AC10 release after the buffer was already detached does not throw', async () => {
+  const wanted = new Uint8Array([1, 2, 3]);
+  const sha = await sha256Hex(wanted);
+  const card = makeCard(cardId(sha), { path: 'm.onnx', sha256: sha, bytes: wanted.byteLength });
+  const { fetch } = fetchSpy(() => bufferResponse(wanted));
+  const result = await expectResolves(loadModel({ card, resolveUrl: UNUSED_RESOLVE_URL }, { fetch }));
+  assert.equal(result.status, 'ok');
+  if (result.status !== 'ok') throw new Error('unreachable');
+  const buffer = (result.model.bytes as Uint8Array).buffer;
+  structuredClone(buffer, { transfer: [buffer] });
+  assert.equal(buffer.byteLength, 0);
+  assert.doesNotThrow(() => result.model.release?.());
+});
+
+test('AC10 body-null release never touches the raw fetched buffer', async () => {
+  const wanted = new Uint8Array([1, 2, 3, 4]);
+  const sha = await sha256Hex(wanted);
+  const card = makeCard(cardId(sha), { path: 'm.onnx', sha256: sha, bytes: wanted.byteLength });
+  let rawBuffer: ArrayBuffer | undefined;
+  const response = bufferResponse(wanted);
+  const wrapped: FetchResponse = {
+    ...response,
+    arrayBuffer: async () => {
+      const buf = await response.arrayBuffer();
+      rawBuffer = buf;
+      return buf;
+    },
+  };
+  const { fetch } = fetchSpy(() => wrapped);
+  const result = await expectResolves(loadModel({ card, resolveUrl: UNUSED_RESOLVE_URL }, { fetch }));
+  assert.equal(result.status, 'ok');
+  if (result.status !== 'ok') throw new Error('unreachable');
+  if (rawBuffer === undefined) throw new Error('arrayBuffer() was never called');
+  const rawLength = rawBuffer.byteLength;
+  result.model.release?.();
+  assert.equal(rawBuffer.byteLength, rawLength, 'release must never detach the raw fetched buffer');
+  assert.equal(result.model.bytes?.byteLength, 0);
+});
+
+test('AC10 release after model.bytes is reassigned leaves the new value intact', async () => {
+  const wanted = new Uint8Array([1, 2, 3]);
+  const sha = await sha256Hex(wanted);
+  const card = makeCard(cardId(sha), { path: 'm.onnx', sha256: sha, bytes: wanted.byteLength });
+  const { fetch } = fetchSpy(() => bufferResponse(wanted));
+  const result = await expectResolves(loadModel({ card, resolveUrl: UNUSED_RESOLVE_URL }, { fetch }));
+  assert.equal(result.status, 'ok');
+  if (result.status !== 'ok') throw new Error('unreachable');
+  result.model.bytes = new Uint8Array([9, 9]);
+  result.model.release?.();
+  assert.equal(result.model.bytes.byteLength, 2);
+});
+
+// ---------------------------------------------------------------------------
+// End-to-end: loadModel's model.bytes through the real worker host with a
+// fake ORT module and a fetch spy (modelBytes is the path under test, so
+// the host's own fetch is never meant to be reached), then through
+// KomugiClient. makeFakeScope/flushUntil/makeFakeOrtModule are COPIED from
 // worker_host_ort.test.ts (never imported).
 
 type Posted = WorkerReply | WorkerInitReply | WorkerPonderSettingsReply | WorkerPonderNowReply;
@@ -947,8 +1124,8 @@ function makeFakeOrtModule(): OrtModule {
 const E2E_MODEL_BYTES = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 const E2E_ORT_ASSETS = { wasm: { mjs: 'wasm.mjs', wasm: 'wasm.wasm' } };
 
-// loadModel over a mocked asset fetch, cache off: the result's model.url is
-// a real blob: URL from URL.createObjectURL.
+// loadModel over a mocked asset fetch, cache off: the result's model.bytes
+// are the verified bytes themselves.
 async function loadE2eModel(): Promise<{ model: KomugiModel; sha: string }> {
   const sha = await sha256Hex(E2E_MODEL_BYTES);
   const card = makeCard(cardId(sha), { path: 'm.onnx', sha256: sha, bytes: E2E_MODEL_BYTES.byteLength }, { planeMapVersion: 4 });
@@ -956,7 +1133,7 @@ async function loadE2eModel(): Promise<{ model: KomugiModel; sha: string }> {
   const result = await expectResolves(loadModel({ card, resolveUrl: UNUSED_RESOLVE_URL }, { fetch, cache: false }));
   assert.equal(result.status, 'ok', `loadModel failed: ${JSON.stringify(result)}`);
   if (result.status !== 'ok') throw new Error('unreachable');
-  assert.ok(result.model.url.startsWith('blob:'), `model.url must be a blob: URL, got ${result.model.url}`);
+  assert.deepEqual(result.model.bytes, E2E_MODEL_BYTES);
   return { model: result.model, sha };
 }
 
@@ -964,20 +1141,37 @@ function isErr(reply: unknown): boolean {
   return typeof reply === 'object' && reply !== null && 'err' in reply;
 }
 
+// A fresh ArrayBuffer-backed copy of a view, same rule as client.ts's
+// copyModelBytes: never the view's own buffer.
+function copyBytes(view: Uint8Array): ArrayBuffer {
+  const copy = new ArrayBuffer(view.byteLength);
+  new Uint8Array(copy).set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+  return copy;
+}
+
 // In-process KomugiWorkerLike adapter: each createWorker() builds a fresh
-// fake scope with the real worker host (real fetch). Init messages are
-// forwarded; search messages are recorded and HELD, so a play() stays
-// pending until stop(). The scope's posts are relayed to the client.
+// fake scope with the real worker host (a fetch spy that records calls and
+// rejects -- modelBytes is the path under test, never a real fetch). Init
+// messages are forwarded through structuredClone with the transfer list,
+// exactly as a real postMessage would (detaching any transferred buffer on
+// the sender's side); search messages are recorded and HELD, so a play()
+// stays pending until stop(). The scope's posts are relayed to the client.
 function makeE2eAdapter(): {
   createWorker: () => KomugiWorkerLike;
   spawns: () => number;
   initReplies: unknown[];
   held: Array<Record<string, unknown>>;
   crash: () => void;
+  sentModelBytes: ArrayBuffer[];
+  fetchCalls: string[];
+  initArgCounts: number[];
 } {
   let spawns = 0;
   const initReplies: unknown[] = [];
   const held: Array<Record<string, unknown>> = [];
+  const sentModelBytes: ArrayBuffer[] = [];
+  const initArgCounts: number[] = [];
+  const { fetch: hostFetch, calls: fetchCalls } = fetchSpy();
   let crashCurrent: () => void = () => undefined;
   const createWorker = (): KomugiWorkerLike => {
     spawns += 1;
@@ -990,16 +1184,18 @@ function makeE2eAdapter(): {
       if (initIds.has(String((reply as { id?: unknown }).id))) initReplies.push(reply);
       for (const listener of messageListeners) listener({ data: reply });
     });
-    installWorkerHost(scope, { loadOrt: async () => makeFakeOrtModule() });
+    installWorkerHost(scope, { loadOrt: async () => makeFakeOrtModule(), fetch: hostFetch });
     crashCurrent = () => {
       for (const listener of errorListeners) listener(new Error('idle crash'));
     };
     return {
-      postMessage(message: unknown): void {
+      postMessage(message: unknown, transfer?: ArrayBuffer[]): void {
         const record = message as Record<string, unknown>;
         if (record.type === 'init') {
           initIds.add(String(record.id));
-          send(message);
+          initArgCounts.push(arguments.length);
+          if (transfer !== undefined) for (const buffer of transfer) sentModelBytes.push(buffer);
+          send(structuredClone(message, transfer !== undefined ? { transfer } : undefined));
         } else {
           held.push(record);
         }
@@ -1013,88 +1209,102 @@ function makeE2eAdapter(): {
       },
     };
   };
-  return { createWorker, spawns: () => spawns, initReplies, held, crash: () => crashCurrent() };
+  return { createWorker, spawns: () => spawns, initReplies, held, crash: () => crashCurrent(), sentModelBytes, fetchCalls, initArgCounts };
 }
 
-test('e2e blob URL init via real fetch', async () => {
+test('e2e init carries modelBytes through a real host', async () => {
   const { model, sha } = await loadE2eModel();
   try {
     const { scope, posted, send } = makeFakeScope();
-    installWorkerHost(scope, { loadOrt: async () => makeFakeOrtModule() });
-    const initRequest: WorkerInitRequest = { id: 'init-1', type: 'init', modelUrl: model.url, modelSha256: sha, ortAssets: E2E_ORT_ASSETS };
+    const { fetch: hostFetch, calls: fetchCalls } = fetchSpy();
+    installWorkerHost(scope, { loadOrt: async () => makeFakeOrtModule(), fetch: hostFetch });
+    const modelBytes = copyBytes(model.bytes as Uint8Array);
+    const initRequest: WorkerInitRequest = { id: 'init-1', type: 'init', modelUrl: model.url, modelSha256: sha, ortAssets: E2E_ORT_ASSETS, modelBytes };
     send(initRequest);
     await flushUntil(() => posted.length >= 1);
     assert.equal(posted.length, 1, `expected exactly one reply, got ${JSON.stringify(posted)}`);
-    assert.ok(!isErr(posted[0]), `init over the blob: URL should succeed, got ${JSON.stringify(posted[0])}`);
+    assert.ok(!isErr(posted[0]), `init with modelBytes should succeed, got ${JSON.stringify(posted[0])}`);
     assert.equal((posted[0] as { id: string }).id, 'init-1');
+    assert.equal(fetchCalls.length, 0);
   } finally {
     model.release?.();
   }
 });
 
-test('e2e revoked blob URL is model-fetch', async () => {
-  const { model, sha } = await loadE2eModel();
-  URL.revokeObjectURL(model.url);
-  const { scope, posted, send } = makeFakeScope();
-  installWorkerHost(scope, { loadOrt: async () => makeFakeOrtModule() });
-  const initRequest: WorkerInitRequest = { id: 'init-1', type: 'init', modelUrl: model.url, modelSha256: sha, ortAssets: E2E_ORT_ASSETS };
-  send(initRequest);
-  await flushUntil(() => posted.length >= 1);
-  assert.equal(posted.length, 1, `expected exactly one reply, got ${JSON.stringify(posted)}`);
-  assert.ok(isErr(posted[0]), `init over a revoked blob: URL must fail, got ${JSON.stringify(posted[0])}`);
-  assert.equal((posted[0] as { code?: unknown }).code, 'model-fetch');
+test('e2e released model posts init with no modelBytes', async () => {
+  const { model } = await loadE2eModel();
+  model.release?.();
+  const adapter = makeE2eAdapter();
+  const client = new KomugiClient({ createWorker: adapter.createWorker, model, ortAssets: E2E_ORT_ASSETS });
+  // modelBytes is empty: the worker host falls back to fetching modelUrl,
+  // and the adapter's fetch rejects -- init fails typed model-fetch, but
+  // what this test checks is what the client posted, not that outcome.
+  const result = await client.init();
+  assert.equal(result.status, 'failed', `expected init to fail, got ${JSON.stringify(result)}`);
+  assert.ok(result.status === 'failed' && result.failure.code === 'model-fetch');
+  assert.equal(adapter.initArgCounts.length, 1);
+  assert.equal(adapter.initArgCounts[0], 1);
+  client.dispose();
 });
 
-test('e2e client restarts reuse the blob until dispose', async () => {
-  const originalRevoke = URL.revokeObjectURL;
-  const revoked: string[] = [];
-  URL.revokeObjectURL = (url: string): void => {
-    revoked.push(url);
-    originalRevoke.call(URL, url);
+// AC6: every restart posts a fresh transferred copy of model.bytes; model.bytes
+// itself is only ever detached by dispose()'s release, never by a restart.
+test('e2e client restarts reuse model.bytes until dispose', async () => {
+  const { model } = await loadE2eModel();
+  let releaseCalls = 0;
+  const originalRelease = model.release;
+  model.release = (): void => {
+    releaseCalls += 1;
+    originalRelease?.();
   };
-  try {
-    const { model } = await loadE2eModel();
-    const adapter = makeE2eAdapter();
-    const client = new KomugiClient({ createWorker: adapter.createWorker, model, ortAssets: E2E_ORT_ASSETS });
+  const adapter = makeE2eAdapter();
+  const client = new KomugiClient({ createWorker: adapter.createWorker, model, ortAssets: E2E_ORT_ASSETS });
 
-    // 1. init() is ready (spawn 1).
-    const ready = await client.init();
-    assert.equal(ready.status, 'ready', `init failed: ${JSON.stringify(ready)}`);
-    assert.equal(adapter.spawns(), 1);
-
-    // 2. idle crash: onCrash -> toIdle.
-    adapter.crash();
-    assert.equal(client.state, 'idle');
-
-    // 3. play(): spawn 2 inits ok from the same blob URL; the search is held.
-    const play1 = client.play({ fen: ADVANCED_POSITION, sims: 1 });
-    await flushUntil(() => adapter.held.length >= 1);
-    assert.equal(adapter.held.length, 1, 'the first play must reach a search message');
-    assert.equal(adapter.spawns(), 2);
-
-    // 4. stop() while that play is pending.
-    client.stop();
-    assert.deepEqual(await play1, { status: 'stopped' });
-
-    // 5. play() again: spawn 3 inits ok.
-    const play2 = client.play({ fen: ADVANCED_POSITION, sims: 1 });
-    await flushUntil(() => adapter.held.length >= 2);
-    assert.equal(adapter.held.length, 2, 'the second play must reach a search message');
-    assert.equal(adapter.spawns(), 3);
-
-    // 6. stop(), then dispose().
-    client.stop();
-    assert.deepEqual(await play2, { status: 'stopped' });
-    assert.deepEqual(revoked, [], 'nothing may revoke the URL before dispose()');
-    client.dispose();
-
-    assert.equal(adapter.initReplies.length, 3, `expected three init replies, got ${JSON.stringify(adapter.initReplies)}`);
-    for (const reply of adapter.initReplies) assert.ok(!isErr(reply), `init reply must be ok, got ${JSON.stringify(reply)}`);
-    assert.deepEqual(revoked, [model.url], 'dispose() must release the blob URL exactly once');
-    await assert.rejects(globalThis.fetch(model.url), 'the blob URL must be revoked after dispose()');
-  } finally {
-    URL.revokeObjectURL = originalRevoke;
+  function assertIntact(): void {
+    assert.equal((model.bytes as Uint8Array).byteLength, E2E_MODEL_BYTES.byteLength, 'model.bytes must survive a restart intact');
   }
+
+  // 1. init() is ready (spawn 1).
+  const ready = await client.init();
+  assert.equal(ready.status, 'ready', `init failed: ${JSON.stringify(ready)}`);
+  assert.equal(adapter.spawns(), 1);
+  assertIntact();
+
+  // 2. idle crash: onCrash -> toIdle.
+  adapter.crash();
+  assert.equal(client.state, 'idle');
+
+  // 3. play(): spawn 2 inits ok from a fresh copy of model.bytes; the search is held.
+  const play1 = client.play({ fen: ADVANCED_POSITION, sims: 1 });
+  await flushUntil(() => adapter.held.length >= 1);
+  assert.equal(adapter.held.length, 1, 'the first play must reach a search message');
+  assert.equal(adapter.spawns(), 2);
+  assertIntact();
+
+  // 4. stop() while that play is pending.
+  client.stop();
+  assert.deepEqual(await play1, { status: 'stopped' });
+
+  // 5. play() again: spawn 3 inits ok.
+  const play2 = client.play({ fen: ADVANCED_POSITION, sims: 1 });
+  await flushUntil(() => adapter.held.length >= 2);
+  assert.equal(adapter.held.length, 2, 'the second play must reach a search message');
+  assert.equal(adapter.spawns(), 3);
+  assertIntact();
+
+  // 6. stop(), then dispose().
+  client.stop();
+  assert.deepEqual(await play2, { status: 'stopped' });
+  assert.equal(releaseCalls, 0, 'nothing may release model.bytes before dispose()');
+  client.dispose();
+
+  assert.equal(adapter.initReplies.length, 3, `expected three init replies, got ${JSON.stringify(adapter.initReplies)}`);
+  for (const reply of adapter.initReplies) assert.ok(!isErr(reply), `init reply must be ok, got ${JSON.stringify(reply)}`);
+  assert.equal(adapter.fetchCalls.length, 0, 'modelBytes must make every init fetch nothing');
+  assert.equal(adapter.sentModelBytes.length, 3, `expected three transferred copies, got ${JSON.stringify(adapter.sentModelBytes.map((b) => b.byteLength))}`);
+  for (const sent of adapter.sentModelBytes) assert.equal(sent.byteLength, 0, 'every transferred copy must be detached after its post');
+  assert.equal(releaseCalls, 1, 'dispose() must call release exactly once');
+  assert.equal((model.bytes as Uint8Array).byteLength, 0, 'dispose() must detach model.bytes');
 });
 
 test('e2e v4 card posts planeMapVersion 4', async () => {
@@ -1114,14 +1324,13 @@ test('e2e v4 card posts planeMapVersion 4', async () => {
 // ---------------------------------------------------------------------------
 // README (unit 3).
 
-test('README Loading a model mentions blob: connect-src and release on dispose', () => {
+test('README Loading a model mentions connect-src and release on dispose', () => {
   const text = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   const start = text.indexOf('\n## Loading a model\n');
   assert.ok(start >= 0, 'README has a "Loading a model" section');
   const next = text.indexOf('\n## ', start + 1);
   const section = next >= 0 ? text.slice(start, next) : text.slice(start);
   assert.ok(section.includes('connect-src'), 'section mentions connect-src');
-  assert.ok(section.includes('blob:'), 'section mentions blob:');
   assert.ok(section.includes('dispose()'), 'section mentions dispose()');
   assert.doesNotMatch(text, /KOM-[0-9]+/);
 });

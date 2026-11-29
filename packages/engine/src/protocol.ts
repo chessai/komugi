@@ -1,5 +1,7 @@
-// Worker protocol (design doc section 2.7, section 6 U8): the JSON-safe
-// postMessage request/reply shapes, and PRODUCTION_IDENTITY_ENV as the
+// Worker protocol (design doc section 2.7, section 6 U8): the postMessage
+// request/reply shapes -- JSON-safe, except an init request carrying
+// `modelBytes` (structured-clone safe: an ArrayBuffer is not JSON) -- and
+// PRODUCTION_IDENTITY_ENV as the
 // worker's own config defaults -- the production identity is the Python
 // MLH search wrapper's tuple, so this port's defaults must match that, not
 // the bare server's.
@@ -300,8 +302,10 @@ export type WorkerOutgoingMessage =
 
 // Fast-mode U6b (design section 3, section 8 U6; ticket KOM-1095): the
 // worker's own model-load/backend-probe message, independent of a search
-// request. JSON-safe like WorkerRequest -- a loaded ORT module or a probe
-// session is never part of this message; whoever embeds this worker
+// request. JSON-safe like WorkerRequest, UNLESS it carries `modelBytes`
+// below -- then it is structured-clone safe instead (an ArrayBuffer is not
+// JSON). A loaded ORT module or a probe session is never part of this
+// message; whoever embeds this worker
 // resolves `modelUrl` and supplies the loaded pieces out of band
 // (ort_browser.ts's own loaders), `init()` itself only ever receives
 // already-resolved objects, never a URL to fetch.
@@ -314,6 +318,11 @@ export interface WorkerInitRequest {
   type: 'init';
   modelUrl: string;
   modelSha256: string;
+  // The model itself, best moved (not copied) in the postMessage transfer
+  // list. When present, the worker verifies it against `modelSha256` and
+  // fetches nothing; `modelUrl` stays required regardless, since a worker
+  // that does not know this field falls back to fetching `modelUrl`.
+  modelBytes?: ArrayBuffer;
   // The user's thread-count override (design 3.2 step 1); backend.ts's own
   // probe clamps/ignores it exactly as a search request's absence of one
   // would (defaultThreads).

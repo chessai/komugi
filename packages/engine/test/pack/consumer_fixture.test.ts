@@ -37,7 +37,7 @@ const FIXTURE_TSCONFIG_BASE = {
 };
 
 const FIXTURE_INDEX_TS = `import { WorkerEngine } from '@komugi-ai/engine';
-import type { WorkerRequest } from '@komugi-ai/engine';
+import type { KomugiModel, KomugiWorkerLike, WorkerRequest } from '@komugi-ai/engine';
 import { ADVANCED_POSITION } from '@komugi-ai/engine/rules';
 import type * as WorkerEntry from '@komugi-ai/engine/worker';
 
@@ -52,6 +52,14 @@ engine.handle(request);
 type WorkerEntryModule = typeof WorkerEntry;
 const workerEntryCheck: WorkerEntryModule = {};
 void workerEntryCheck;
+
+const komugiWorker: KomugiWorkerLike = new Worker(new URL('./w.js', import.meta.url), { type: 'module' });
+void komugiWorker;
+const maybeBytes = Math.random() > 2 ? new Uint8Array([1]) : undefined;
+const komugiModel: KomugiModel = { url: 'm.onnx', sha256: 'ab', bytes: new Uint8Array([1]) };
+const komugiModelMaybe: KomugiModel = { url: 'm.onnx', sha256: 'ab', bytes: maybeBytes };
+void komugiModel;
+void komugiModelMaybe;
 `;
 
 // Negative self-test (proves skipLibCheck:false + real resolution are live,

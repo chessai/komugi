@@ -28,7 +28,7 @@ export const DOCUMENTED_HEADERS: DocumentedHeaders = {
   },
   coop: 'same-origin',
   coep: 'require-corp',
-  csp: "script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob:",
+  csp: "script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'",
 };
 
 const EXTENSIONS: readonly DocumentedExtension[] = ['.mjs', '.wasm', '.onnx', '.json'];

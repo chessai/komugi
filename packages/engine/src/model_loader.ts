@@ -1,9 +1,10 @@
-// KOM-1200 units 1-2 (design docs/design/kom1200-model-loading.md sections
-// 2-7): `loadModel` resolves a KOM-1188 model card (by manifest URL, parsed
-// card, or models.json id) into a ready-to-use `KomugiModel`, streaming and
-// sha256-verifying the `.onnx` asset with progress reporting, and (unit 2,
-// section 5) persisting verified bytes in Cache Storage keyed by sha256,
-// with an LRU of two Komugi entries and one quota retry.
+// `loadModel` resolves a model card (by manifest URL, parsed card, or
+// models.json id) into a ready-to-use `KomugiModel`, streaming and
+// sha256-verifying the `.onnx` asset with progress reporting, and
+// persisting verified bytes in Cache Storage keyed by sha256, with an LRU
+// of two Komugi entries and one quota retry. The result's `bytes` are the
+// verified bytes themselves (no `blob:` URL); `release()` detaches their
+// buffer so every view of them goes empty.
 // Never rejects: every path resolves to a `LoadModelResult` (section 7).
 
 import type { ModelAsset, ModelCard, ModelResolution, ResolveAssetUrl, EngineCompatibilityKey } from './model_registry.ts';
@@ -53,8 +54,9 @@ export interface LoadModelOptions {
 
 export type LoadModelResult = { status: 'ok'; model: KomugiModel; card: ModelCard } | { status: 'failed'; failure: KomugiFailure };
 
-// `crypto.subtle.digest`/`Blob` need a concrete ArrayBuffer-backed view, not
-// the wider ArrayBufferLike a bare `Uint8Array` (or a stream chunk) carries.
+// `crypto.subtle.digest` and `structuredClone`'s transfer (release's
+// detach) need a concrete ArrayBuffer-backed view, not the wider
+// ArrayBufferLike a bare `Uint8Array` (or a stream chunk) carries.
 type Bytes = Uint8Array<ArrayBuffer>;
 
 type AssetResult = { status: 'ok'; bytes: Bytes } | { status: 'failed'; failure: KomugiFailure };
@@ -90,12 +92,17 @@ function makeReport(onProgress: LoadModelOptions['onProgress']): (loaded: number
   return (loaded, total) => callHost(() => onProgress(loaded, total));
 }
 
-function makeRelease(url: string): () => void {
-  let revoked = false;
+function makeRelease(buffer: ArrayBuffer): () => void {
+  let released = false;
   return () => {
-    if (revoked) return;
-    revoked = true;
-    URL.revokeObjectURL(url);
+    if (released) return;
+    released = true;
+    if (buffer.byteLength === 0) return; // already detached by someone else
+    try {
+      structuredClone(buffer, { transfer: [buffer] }); // detaches: every view of the bytes goes empty
+    } catch {
+      // release never throws
+    }
   };
 }
 
@@ -158,14 +165,14 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
   const reader = response.body?.getReader();
 
   if (reader === undefined) {
-    let buf: Bytes;
+    let raw: ArrayBuffer;
     try {
-      buf = new Uint8Array(await response.arrayBuffer());
+      raw = await response.arrayBuffer();
     } catch (error) {
       return modelFetchFailure(`model read failed: ${errorMessage(error)}`);
     }
-    if (cardTotal !== null && buf.byteLength < cardTotal) return modelFetchFailure('short read');
-    if (cardTotal !== null && buf.byteLength > cardTotal) buf = buf.subarray(0, cardTotal);
+    if (cardTotal !== null && raw.byteLength < cardTotal) return modelFetchFailure('short read');
+    const buf = new Uint8Array(raw).slice(0, cardTotal ?? raw.byteLength) as Bytes;
     if (total !== null && buf.byteLength !== total) total = null;
     if (total !== null) report(0, total);
     report(buf.byteLength, total);
@@ -310,8 +317,7 @@ async function readCacheHit(cache: CacheLike, asset: ModelAsset, report: (loaded
 }
 
 function buildModel(resolution: { model: KomugiModel }, bytes: Bytes): KomugiModel {
-  const blobUrl = URL.createObjectURL(new Blob([bytes]));
-  return { ...resolution.model, url: blobUrl, release: makeRelease(blobUrl) };
+  return { ...resolution.model, bytes, release: makeRelease(bytes.buffer) };
 }
 
 // Never rejects: every path below resolves to a LoadModelResult (section 7).

@@ -44,6 +44,7 @@ const DEFAULT_STOP_GRACE_MS = 5_000;
 // (section 6). 'error' and 'messageerror' are both treated as a crash.
 export interface KomugiWorkerLike {
   postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer: ArrayBuffer[]): void;
   terminate(): void;
   addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
   addEventListener(type: 'error' | 'messageerror', listener: (event: unknown) => void): void;
@@ -57,9 +58,13 @@ export interface KomugiModel {
   // KOM-1188 (model_registry.ts): set by resolveModelCard. Never sent at
   // init; every search is bound to this planeMapVersion.
   compatibility?: { planeMapVersion: PlaneMapVersion };
-  // KOM-1200 section 3: owned by the host's loadModel() result, called
-  // exactly once from dispose() (never stop()/retry()/a crash restart),
-  // isolated through callHost. Never sent to the worker.
+  // The verified model bytes; when present and non-empty, every init
+  // carries a fresh copy, moved with the transfer list. loadModel's
+  // `release` empties them.
+  bytes?: Uint8Array | undefined;
+  // Owned by loadModel()'s result, empties `bytes`, called exactly once
+  // from dispose() (never stop()/retry()/a crash restart), isolated
+  // through callHost. Never sent to the worker.
   release?: () => void;
 }
 
@@ -213,6 +218,18 @@ function isErrReply(data: object): data is WorkerReplyErr {
 
 function isObject(value: unknown): value is object {
   return typeof value === 'object' && value !== null;
+}
+
+// A fresh ArrayBuffer copy of model.bytes to transfer with this init --
+// never the view's own buffer: a restart needs its own copy, and the
+// original stays intact for the next spawn.
+function copyModelBytes(bytes: unknown): ArrayBuffer | undefined {
+  if (bytes === undefined) return undefined;
+  if (!ArrayBuffer.isView(bytes)) throw new TypeError('model.bytes must be an ArrayBuffer view (for example a Uint8Array)');
+  if (bytes.byteLength === 0) return undefined;
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  return copy;
 }
 
 // A throwing host callback must not wedge the client's state machine: the
@@ -478,6 +495,13 @@ export class KomugiClient {
   private spawnAndInit(): void {
     const init = this.pendingInit;
     if (init === null) return;
+    let modelBytes: ArrayBuffer | undefined;
+    try {
+      modelBytes = copyModelBytes(this.options.model.bytes);
+    } catch (error) {
+      this.failInit(init, { code: 'init-failed', stage: 'init', message: `model bytes copy failed: ${String(error)}` });
+      return;
+    }
     let worker: KomugiWorkerLike;
     try {
       worker = this.options.createWorker();
@@ -513,12 +537,18 @@ export class KomugiClient {
     if (this.maxThreads !== null) message.maxThreads = this.maxThreads;
     const cachedRecord = this.probeRecord ?? this.options.cachedRecord;
     if (cachedRecord !== undefined) message.cachedRecord = cachedRecord;
+    if (modelBytes !== undefined) message.modelBytes = modelBytes;
 
     const timeoutMs = this.options.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
     init.timer = globalThis.setTimeout(() => {
       this.failInit(init, { code: 'timeout', stage: 'init', message: `worker init timed out after ${timeoutMs} ms` });
     }, timeoutMs);
-    worker.postMessage(message);
+    try {
+      if (modelBytes !== undefined) worker.postMessage(message, [modelBytes]);
+      else worker.postMessage(message);
+    } catch (error) {
+      this.failInit(init, { code: 'init-failed', stage: 'init', message: `init postMessage failed: ${String(error)}` });
+    }
   }
 
   private postSearch(play: PendingPlay, request: PlayRequest): void {

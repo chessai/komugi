@@ -1,0 +1,26 @@
+# Changelog
+
+## 0.1.2
+
+- The page now hands the verified model to the engine worker as bytes instead of a `blob:` URL. `loadModel` returns
+  the bytes as `model.bytes`, and `KomugiClient` posts a fresh copy to every worker it starts with `postMessage`,
+  moving the copy's buffer in the transfer list. The worker checks the copy's SHA-256 and fetches nothing for the
+  model, so a Content Security Policy no longer needs `blob:` in `connect-src` for it. Remove `blob:` only once the
+  page and the worker both run 0.1.2.
+- `model.url` is now the model's own asset URL, not a `blob:` URL. `model.release()`, which `dispose()` calls, empties
+  `model.bytes` to free the page's copy. A worker started for a released model, or for a model without `bytes`,
+  fetches `model.url` and checks its SHA-256, as before.
+- The worker's `init` message takes an optional `modelBytes` (an `ArrayBuffer`). A worker still accepts an init that
+  carries only `modelUrl`. A host with its own `makeInitEnv` should prefer `request.modelBytes` and check its SHA-256.
+- `KomugiWorkerLike.postMessage` gains a two-argument overload for the transfer list. A custom `createWorker` wrapper
+  should pass the list on; one that drops it still works, with the buffer copied instead of moved. A wrapper that
+  relays messages as JSON cannot carry the bytes: give its client a model without `bytes`.
+
+## 0.1.1
+
+- The command-line tool is installed as `komugi-assets` (it was `engine`). `npx @komugi-ai/engine assets ...` works
+  as before.
+
+## 0.1.0
+
+- First release.

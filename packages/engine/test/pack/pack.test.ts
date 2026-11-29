@@ -23,13 +23,14 @@ const REQUIRED_ENTRIES = [
   'dist/client.js',
   'dist/client.d.ts',
   'README.md',
+  'CHANGELOG.md',
   'LICENSE',
   'NOTICE',
   'package.json',
   'docs/integration.md',
 ];
 
-const TOP_LEVEL_ALLOWED = new Set(['package.json', 'README.md', 'LICENSE', 'NOTICE']);
+const TOP_LEVEL_ALLOWED = new Set(['package.json', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE']);
 // The assets CLI ships uncompiled under bin/ (package.json "bin").
 const BIN_ALLOWED = new Set(['bin/komugi-assets.mjs']);
 // The integration guide ships uncompiled under docs/ (package.json "files").
