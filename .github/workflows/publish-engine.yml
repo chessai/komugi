@@ -1,0 +1,86 @@
+# Publish @komugi-ai/engine to npm with provenance: npm trusted publishing (OIDC) plus staged publishing.
+#
+# Started by hand only.
+#   Check, on any ref (builds, tests, packs and compares; nothing goes to npm):
+#     gh workflow run publish-engine.yml --repo chessai/komugi --ref main -f integrity=sha512-...
+#   Stage the release, on the release tag:
+#     gh workflow run publish-engine.yml --repo chessai/komugi --ref engine-v0.1.2 -f integrity=sha512-... -f stage=true
+#   Nothing is public until a maintainer approves the staged version on npmjs.com with 2FA, after checking its
+#   shasum against the local dry run (not against this workflow's own output).
+#
+# `integrity` is the tarball integrity printed by the maintainer's local release dry run. The build job makes the
+# tarball itself and fails if its integrity differs, so npm receives exactly the tarball that was checked locally,
+# and the provenance statement links it to this repository, the tagged commit and this run.
+#
+# Only the stage job can obtain an npm token (id-token: write), and only through the `npm` environment, whose
+# deployment rule must allow `engine-v*` tags alone. One-time setup: CONTRIBUTING.md, "Releasing @komugi-ai/engine".
+name: publish-engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      integrity:
+        description: Expected tarball integrity (sha512-...) from the local release dry run
+        required: true
+        type: string
+      stage:
+        description: Stage the release on npm (leave unchecked to build and check only)
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish-engine-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: Build, test, pack, compare
+        env:
+          EXPECTED_INTEGRITY: ${{ inputs.integrity }}
+          TARBALL_DIR: ${{ runner.temp }}/engine-tarball
+          # A 4-core runner is slower than a workstation; give the no-Python meta-test room.
+          KOM_NO_PYTHON_TIMEOUT_MS: '3600000'
+        run: nix develop .#ci -c bash ci/release/publish-engine.sh build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-tarball
+          path: ${{ runner.temp }}/engine-tarball/
+          if-no-files-found: error
+          retention-days: 7
+
+  stage:
+    needs: build
+    if: inputs.stage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-tarball
+          path: ${{ runner.temp }}/engine-tarball
+      - name: Stage on npm with provenance
+        env:
+          EXPECTED_INTEGRITY: ${{ inputs.integrity }}
+          TARBALL_DIR: ${{ runner.temp }}/engine-tarball
+        # The same node and npm as the build job's `.#ci` shell (the flake's locked nixpkgs-test input).
+        run: nix shell --inputs-from . nixpkgs-test#nodejs_24 -c bash ci/release/publish-engine.sh stage

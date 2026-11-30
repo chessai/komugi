@@ -26,6 +26,19 @@ const TEST_DIR = fileURLToPath(new URL('.', import.meta.url));
 // silently widen the run.
 const EXCLUDED = ['no_python_regression.test.ts', 'fixture_flag.test.ts', 'bench.test.ts'];
 
+// The child suite's time limit. 600 s fits a workstation; a slower or busier machine (a 4-core CI
+// runner, or a box running other heavy work) sets KOM_NO_PYTHON_TIMEOUT_MS to a larger value in ms.
+const CHILD_TIMEOUT_MS = childTimeoutMs(process.env['KOM_NO_PYTHON_TIMEOUT_MS']);
+
+function childTimeoutMs(raw: string | undefined): number {
+  if (raw === undefined || raw === '') return 600_000;
+  const ms = Number(raw);
+  if (!Number.isSafeInteger(ms) || ms <= 0) {
+    throw new Error(`KOM_NO_PYTHON_TIMEOUT_MS must be a positive whole number of milliseconds, not "${raw}"`);
+  }
+  return ms;
+}
+
 // Section 3.4: the group E/F model cases, each gated behind
 // `assertNoStrayKomVars()` then `t.skip('requires KOM_FULL_REGRESSION=1')`.
 // Pinned by exact test name so any other skip fails this test.
@@ -91,7 +104,7 @@ test('AC1: the committed-fixture suite is python-free, and its only skips are th
     const r = spawnSync(
       process.execPath,
       ['--test', '--test-reporter=tap', ...files.map((f) => `test/${f}`)],
-      { cwd: ENGINE_DIR, env, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 * 1024 * 1024 },
+      { cwd: ENGINE_DIR, env, encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
     );
     if (r.error) throw r.error;
     const output = `${r.stdout}\n${r.stderr}`;
