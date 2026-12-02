@@ -8,6 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 
 import { decodeAction } from '../src/actions.ts';
 import type { GpuLike, ProbeSession, SessionFactory } from '../src/backend.ts';
@@ -243,6 +244,32 @@ test('requests with no history array keep the table (0.1.2 behaviour) and do not
   p.arm();
   expectOk(await engine.handleFast(request('next', h), p.evaluator));
   assert.deepEqual(p.seen(), afterFenOnly, 'the game continued after a FEN-only request');
+});
+
+test('a request that fails validation is not recorded as the history the next request must extend', async () => {
+  // Each variant extends the game (so it resets nothing itself) but fails
+  // validation: an unparseable fen (root build, with and without the
+  // forced-move check before it) or an invalid batch (checked after it).
+  const variants: Array<[string, (req: WorkerRequest) => WorkerRequest]> = [
+    ['bad fen', (req) => ({ ...req, fen: 'not a fen' })],
+    ['bad fen with topN', (req) => ({ ...req, fen: 'not a fen', topN: 2 })],
+    ['bad batch', (req) => ({ ...req, batch: 0 })],
+  ];
+  const reset: string[] = [];
+  for (const [name, spoil] of variants) {
+    const engine = quietEngine();
+    const p = probe(() => engine);
+    const h = await playGame(engine, p.evaluator, 2);
+    const before = biasPlain(engine);
+    const ahead = [...h, opponentSan(h)];
+    ahead.push(opponentSan(ahead));
+    const bad = await engine.handleFast(spoil(request('bad', ahead)), p.evaluator);
+    assert.ok('err' in bad, `${name}: precondition: the request fails (${JSON.stringify(bad)})`);
+    p.arm();
+    expectOk(await engine.handleFast(request('next', h), p.evaluator));
+    if (!isDeepStrictEqual(p.seen(), before)) reset.push(name);
+  }
+  assert.deepEqual(reset, [], 'variants after which the game did not continue');
 });
 
 test('an analysis neither triggers a reset nor becomes the history a later request must extend', async () => {

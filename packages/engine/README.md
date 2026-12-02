@@ -186,11 +186,23 @@ game's first move exactly as a fresh one would. A `play()` starts a new game
 when its `history` is empty, or when its `start` or `history` does not
 continue the previous `play()` that had a `history` (same `start`, and the
 previous `history` as a prefix; a takeback counts as a new game). A
-`play()` without `history` never starts a new game, and `analyze()` neither
-starts one nor counts as the previous play. Send `history` with every play
-so the engine can tell games apart. Search messages sent to the worker
-directly follow the same rule (an `analyze: true` message counts as an
-analysis).
+`play()` without `history` never starts a new game, and `analyze()` or a
+play that fails with a request error neither starts one nor counts as the
+previous play. Send `history` with every play so the engine can tell games
+apart. Search messages sent to the worker directly follow the same rule (an
+`analyze: true` message counts as an analysis).
+
+The rule only sees moves, so two cases look like one game continuing:
+
+- a `history` equal to the previous one, for example when the engine played
+  second, the player restarted, and opened with the same move again;
+- a one-move `history` after a previous `history` of `[]`, for example when
+  the engine moved first, the game was abandoned at once, and the player
+  moved first in the next one.
+
+In both, the new game starts from the table the previous game left, which
+is small at that point. A host that wants a clean start there can start a
+fresh client.
 
 ## Analysis, stop, and progress
 

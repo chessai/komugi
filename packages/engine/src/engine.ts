@@ -545,6 +545,12 @@ interface BiasState {
   planeMapVersion: PlaneMapVersion;
 }
 
+// The effective start and SAN history a game-boundary check compares against.
+interface GameRecord {
+  start: string;
+  history: string[];
+}
+
 export class WorkerEngine {
   private leafEvaluator: MlhLeafEvaluator | MlhLeafEvaluatorAsync;
   private modelSha256: string | null;
@@ -601,9 +607,11 @@ export class WorkerEngine {
   // once `_lastRulesKey` is non-null).
   private _lastPlaneMapVersion: PlaneMapVersion = DEFAULT_PLANE_MAP_VERSION;
   // The effective start and SAN history of the last real (non-analysis)
-  // request that carried a usable `history` array; `null` before the first.
-  // See `resetBiasOnNewGame`.
-  private _lastGame: { start: string; history: string[] } | null = null;
+  // request that carried a usable `history` array and passed validation;
+  // `null` before the first. `_pendingGame` is the current request's, until
+  // `commitGame` promotes it. See `resetBiasOnNewGame`.
+  private _lastGame: GameRecord | null = null;
+  private _pendingGame: GameRecord | null = null;
   // KOM-1203 unit 6 (section 4, N3): engine-scoped for this engine's whole
   // lifetime, set once at construction and installed on the root `Game`
   // every `buildRoot` call builds (never per-request).
@@ -933,15 +941,19 @@ export class WorkerEngine {
   // is recorded, as before. Analyses never come here (their bias state is
   // restored on exit), so they neither reset nor become the history the next
   // request must extend. Called before `runFast` snapshots the bias state, so
-  // a `BackendError` retry restores the cleared table. The rules key needs no
-  // reset: `resetBiasOnRulesChange` records this request's key either way.
+  // a `BackendError` retry restores the cleared table. The history is only
+  // recorded (`commitGame`) once the request passes root/param validation, so
+  // a request that fails it is never the history the next one must extend.
+  // The rules key needs no reset: `resetBiasOnRulesChange` records this
+  // request's key either way.
   private resetBiasOnNewGame(request: WorkerRequest, config: RulesConfig): void {
+    this._pendingGame = null;
     if (!Array.isArray(request.history)) return;
     const history = historyKey(request.history, request.start, config);
     if (history === null) return;
     const start = request.start ?? ADVANCED_POSITION;
     const previous = this._lastGame;
-    this._lastGame = { start, history };
+    this._pendingGame = { start, history };
     const continues =
       history.length > 0 &&
       (previous === null || (previous.start === start && extendsHistory(history, previous.history)));
@@ -950,6 +962,12 @@ export class WorkerEngine {
     this._ponderCache.clear();
     this._lastStanding = null;
     if (this._tree !== null) this._tree.bias.clear();
+  }
+
+  // Records the current request's history once it has passed validation.
+  private commitGame(): void {
+    if (this._pendingGame !== null) this._lastGame = this._pendingGame;
+    this._pendingGame = null;
   }
 
   // Installs the wrapped single-leaf evaluator -- everything `answer()` used
@@ -970,6 +988,7 @@ export class WorkerEngine {
       built;
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
     this.resetBiasOnNewGame(request, config);
+    this.commitGame();
 
     const mlhCtx = new MlhContext();
     const evaluator = wrap(this.leafEvaluator, mlhConfig, mlhCtx);
@@ -1039,6 +1058,7 @@ export class WorkerEngine {
       const action = soleLegalAction(built.state);
       if (action === null) return null;
       this.validateFastParams(request);
+      this.commitGame();
       // Design 2.1 step 4: a following `handlePonderNow` must see
       // `no_prior_reply` rather than resume from a stale standing snapshot
       // whose evaluation count a 0-evaluation forced reply leaves unchanged.
@@ -1074,6 +1094,7 @@ export class WorkerEngine {
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
 
     const { batch, maxMs } = this.validateFastParams(request);
+    if (!target.analysis) this.commitGame();
 
     // KOM-1195 design section 3 (U4a, re-review N3/advisor C1): the ONE
     // composed `shouldStop`, built from ordered contributors. A contributor
@@ -1923,6 +1944,7 @@ export class WorkerEngine {
     // or the position on), no other entry can match a later one.
     this._ponderCache.clear();
     if (entry === null) return null;
+    this.commitGame();
 
     // F8: the main tree ADOPTS the pondered one -- the next prediction (the
     // `maybeStartPonder` call below) reads this tree's root directly, and a
