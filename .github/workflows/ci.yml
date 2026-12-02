@@ -3,7 +3,7 @@
 # Each job runs one repository script inside a Nix dev shell, the same command a contributor runs locally
 # (CONTRIBUTING.md), so a red job reproduces with that one line:
 #   engine:      nix develop .#ci -c bash ci/release/engine.sh       build, npm test, test:pack, strict typecheck
-#   python:      nix develop .#test -c bash ci/check.sh              Cython build, mypy --strict, pytest, stubtest
+#   python:      nix develop .#test -c bash ci/check.sh              Cython build, mypy --strict, pytest, stubtest (KOMUGI_SKIP_TIMING=1)
 #   engine-full: nix develop .#ci -c bash ci/release/engine-full.sh  test:full with the released model
 #   e2e:         nix develop .#ci -c bash ci/release/e2e.sh          the released model on the mock site, headless Chromium
 # (the last two need MODEL_DIR, and e2e also MOCK_PUBLIC_DIR, set as below). They download the model named by
@@ -54,6 +54,10 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - name: ci/check.sh
+        env:
+          # Leaves out the one timing_sensitive test (pyproject.toml): a wall-time ratio of four spawned workers
+          # plus a server, which a 4-vCPU runner cannot hold steady. It still runs in every local check.sh.
+          KOMUGI_SKIP_TIMING: '1'
         run: nix develop .#test -c bash ci/check.sh
 
   engine-full:

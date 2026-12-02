@@ -18,14 +18,16 @@ python -m pytest
 ```
 
 [`pyproject.toml`](pyproject.toml)'s `[tool.pytest.ini_options]` sets
-`testpaths = ["tests", "tools"]`. One marker is registered,
+`testpaths = ["tests", "tools"]`. Two markers are registered:
 `sandbox_unsafe`, for tests that cannot pass in a sandbox with
 single-threaded BLAS and no room for spawned subprocesses or whole played
-games;
-`bash ci/check.sh` deselects it only when `KOMUGI_GATE_SANDBOX=1` is set, and
-runs the full suite otherwise. Run `bash ci/check.sh` before opening a PR —
-it also runs `mypy --strict` and the stub-consistency check
-(`mypy.stubtest`) against the compiled engine modules.
+games, and `timing_sensitive`, for a test that compares the wall time of
+two runs on the same machine. `bash ci/check.sh` deselects the first only
+when `KOMUGI_GATE_SANDBOX=1` is set and the second only when
+`KOMUGI_SKIP_TIMING=1` is set (CI sets it), and runs the full suite
+otherwise. Run `bash ci/check.sh` before opening a PR — it also runs
+`mypy --strict` and the stub-consistency check (`mypy.stubtest`) against
+the compiled engine modules.
 
 ## TypeScript checks
 
@@ -49,7 +51,7 @@ locally from the repository root:
 | Job | Command |
 | --- | --- |
 | engine | `nix develop .#ci -c bash ci/release/engine.sh` (build, `npm test`, `test:pack`, strict typecheck) |
-| python | `nix develop .#test -c bash ci/check.sh` |
+| python | `KOMUGI_SKIP_TIMING=1 nix develop .#test -c bash ci/check.sh` (leaves out the one `timing_sensitive` test, a wall-time ratio a small shared runner cannot hold steady) |
 | engine-full | `MODEL_DIR=<dir> nix develop .#ci -c bash ci/release/engine-full.sh` |
 | e2e | `MODEL_DIR=<dir> MOCK_PUBLIC_DIR=<dir> nix develop .#ci -c bash ci/release/e2e.sh` |
 

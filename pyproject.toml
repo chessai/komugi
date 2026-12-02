@@ -74,4 +74,5 @@ testpaths = ["tests", "tools"]
 # else, while an ordinary local run and CI (the variable unset) run every one.
 markers = [
     "sandbox_unsafe: cannot pass in the gate sandbox (single-threaded BLAS, no room for spawned subprocesses or whole played games); deselected when KOMUGI_GATE_SANDBOX=1",
+    "timing_sensitive: asserts a wall-time ratio between two runs on the same machine, which a small shared CI runner cannot hold steady; deselected when KOMUGI_SKIP_TIMING=1",
 ]

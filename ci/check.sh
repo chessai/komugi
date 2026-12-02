@@ -23,10 +23,23 @@ mypy
 # inside the sandbox -- single-threaded BLAS, no room for spawned
 # subprocesses or for whole played games. The tests that cannot pass there carry the
 # sandbox_unsafe marker (registered in pyproject.toml) and are deselected only
-# in that case; with the variable unset the invocation below is unchanged.
+# in that case. KOMUGI_SKIP_TIMING=1 likewise deselects the timing_sensitive
+# tests, which compare the wall time of two runs sharing the machine (CI sets
+# it). With neither variable set the invocation below is unchanged.
+deselect=()
 if [[ "${KOMUGI_GATE_SANDBOX:-}" == "1" ]]; then
-  echo "==> pytest (gate sandbox: deselecting sandbox_unsafe)"
-  python -m pytest -q -m "not sandbox_unsafe"
+  deselect+=("not sandbox_unsafe")
+fi
+if [[ "${KOMUGI_SKIP_TIMING:-}" == "1" ]]; then
+  deselect+=("not timing_sensitive")
+fi
+if [[ ${#deselect[@]} -gt 0 ]]; then
+  expr="${deselect[0]}"
+  for term in "${deselect[@]:1}"; do
+    expr+=" and $term"
+  done
+  echo "==> pytest (deselecting: $expr)"
+  python -m pytest -q -m "$expr"
 else
   echo "==> pytest"
   python -m pytest -q
