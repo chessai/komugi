@@ -6,6 +6,7 @@ import { Board, colorOf } from './board.ts';
 import { decodeAction } from './actions.ts';
 import { applyMove } from './apply.ts';
 import { ACTION_SIZE, C_START, MT_ARATA, MT_BETRAY, MT_CAPTURE } from './constants.ts';
+import { rule1Filtering } from './ligungi_filter.ts';
 import { fillLegalMask } from './movegen.ts';
 import {
   isCheckmate,
@@ -210,7 +211,11 @@ export class Game {
     return this.counts.count(this.keyHi, this.keyLo, this.key);
   }
 
-  // Verbatim port of Game.valid_moves (game.py:524-536).
+  // Port of Game.valid_moves (game.py:524-536). Under rule (1)
+  // filtering (ligungi) a non-empty mask holds only escapes (moves that leave
+  // the mover's marshal unattacked, or capture the opponent's), so the
+  // position is neither checkmate nor stalemate and the mask is returned as
+  // is, without the checkmate/stalemate search that would conclude the same.
   validMoves(): Uint8Array {
     const mask = new Uint8Array(ACTION_SIZE);
     if (isTerminalNonmate(this.board, this.repetitionCount(), this.config)) return mask;
@@ -222,7 +227,7 @@ export class Game {
         break;
       }
     }
-    if (!any) return mask;
+    if (!any || rule1Filtering(this.config)) return mask;
     if (inCheck(this.board, this.board.turn, this.config)) {
       if (isCheckmate(this.board, this.config)) mask.fill(0);
     } else if (isStalemate(this.board, this.config)) {

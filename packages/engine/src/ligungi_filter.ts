@@ -474,6 +474,14 @@ export function setRule1FilterEnabledForTest(enabled: boolean): void {
   rule1FilterEnabledForTest = enabled;
 }
 
+// True when `config`'s generated moves are already filtered by rule (1): every
+// move a post-draft emitter yields then leaves the mover's marshal unattacked
+// or captures the opponent's marshal (terminal.ts/game.ts use this to skip
+// re-checking them). False while the test-only switch above is off.
+export function rule1Filtering(config: RulesConfig): boolean {
+  return config.selfExposureFilter && rule1FilterEnabledForTest;
+}
+
 // Per-move decision (design doc 4.2 "Per emitted move"). `board` must still
 // be in the move's PRE-move state (the same precondition every other
 // movegen/apply helper in this codebase already carries). `struct` is the

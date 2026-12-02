@@ -21,6 +21,7 @@ import { applyMove } from './apply.ts';
 import { forEachArataMove } from './movegen_arata.ts';
 import { forEachBoardMove } from './movegen_board.ts';
 import { ARCHER, BLACK, CANNON, MARSHAL, MUSKETEER, NUM_PIECE_TYPES, WHITE } from './constants.ts';
+import { rule1Filtering } from './ligungi_filter.ts';
 import { DEFAULT_RULES_PROFILE, RULES_PRESETS, toRulesConfig } from './rules_config.ts';
 import type { RulesConfig, RulesProfile } from './rules_config.ts';
 import { archerElbowBlocked } from './rules_ligungi.ts';
@@ -355,9 +356,10 @@ function tryEscape(board: Board, mover: number, config: RulesConfig, struct: Int
 // non-terminal ply, so these three hold the current call's (board, mover,
 // rules) instead of a fresh closure being allocated per candidate move. They
 // cannot be overwritten mid-call: the emitters only call back into
-// hemTryEscape, and tryEscape runs no outside code. A host callback that asks
-// a terminal question from inside an emitter's callback is safe because the
-// emitters themselves save and restore their own state (movegen_board.ts).
+// hemTryEscape (or hemEscapeFound), and tryEscape runs no outside code. A
+// host callback that asks a terminal question from inside an emitter's
+// callback is safe because the emitters themselves save and restore their own
+// state (movegen_board.ts).
 let hemBoard: Board;
 let hemMover = 0;
 let hemConfig: RulesConfig = RULES_PRESETS[DEFAULT_RULES_PROFILE];
@@ -366,13 +368,23 @@ function hemTryEscape(_id: number, struct: Int32Array): void {
   tryEscape(hemBoard, hemMover, hemConfig, struct);
 }
 
+// Under rule (1) filtering (ligungi_filter.ts's rule1Filtering) every move the
+// emitters yield after the draft already leaves the mover's marshal
+// unattacked or captures the opponent's marshal (an escape too: the filter
+// requires marshalCaptureIsEscape), so the first one is an escape and
+// tryEscape's re-check of it is redundant.
+function hemEscapeFound(): void {
+  throw ESCAPE_FOUND;
+}
+
 function hasEscapingMove(board: Board, config: RulesConfig): boolean {
+  const visit = rule1Filtering(config) ? hemEscapeFound : hemTryEscape;
   hemBoard = board;
   hemMover = board.turn;
   hemConfig = config;
   try {
-    forEachBoardMove(board, hemTryEscape, config);
-    forEachArataMove(board, hemTryEscape, config);
+    forEachBoardMove(board, visit, config);
+    forEachArataMove(board, visit, config);
   } catch (e) {
     if (e === ESCAPE_FOUND) return true;
     throw e;
