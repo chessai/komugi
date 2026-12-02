@@ -134,6 +134,13 @@ export function validateFen(fen: string): FenValidation {
           return { ok: false, error: '2nd field (hand pieces) is invalid [invalid count]' };
         }
       }
+      // A piece listed twice cannot occur (boardFromFen would keep the last
+      // count and generate its drops twice). Python's validate_fen accepts it.
+      for (let j = 2; j < hand.length; j += 2) {
+        for (let k = 0; k < j; k += 2) {
+          if (hand[k] === hand[j]) return { ok: false, error: '2nd field (hand pieces) is invalid [repeated piece]' };
+        }
+      }
     }
   }
 

@@ -43,7 +43,10 @@ const SPELLINGS: [string, string, string][] = [
   [`${E} M1/m1 w 3  1`, `${E} M1/m1 w 3 - 1`, `${E} M1/m1 w 3 - 1`],
   [`${E} M1/m1 w 3 wb 1_0`, `${E} M1/m1 w 3 wb 10`, `${E} M1/m1 w 3 wb 10`],
   ['9/9/9/9/9/9/9/9/|M:d:G|8 -/- b 0 - 7', '9/9/9/9/9/9/9/9/|M:d:G|8 -/- b 0 - 7', '9/9/9/9/9/9/9/9/|M:d:G|8 -/- b 0 - 7'],
-  [`${E} M1M2/m0 w 3 wb 1`, `${E} M1M2/m0 w 3 wb 1`, `${E} M2M2/- w 3 wb 1`],
+  // Was `M1M2/m0`: a repeated hand letter, rejected since 0.1.3 although
+  // Python accepts it (issue5_rules_fen_hand.test.ts). The zero count stays
+  // covered here (canonical_fen from fen.py; board_to_fen drops counts <= 0).
+  [`${E} M2/m0 w 3 wb 1`, `${E} M2/m0 w 3 wb 1`, `${E} M2/- w 3 wb 1`],
   [ADVANCED_POSITION, ADVANCED_POSITION, ADVANCED_POSITION],
 ];
 
