@@ -392,8 +392,10 @@ test('client stop(): during a sent search it still terminates the worker', async
 });
 
 test('client stop(): a worker that does not know ponderAbandon (0.1.2) answers an error the client ignores', async () => {
+  let answered = 0;
   const workers = inProcessWorkers(countingEvaluator().evaluator, (message, reply) => {
     if (message.type !== 'ponderAbandon') return false;
+    answered += 1;
     reply({ id: message.id, err: `unknown message type: ${String(message.type)}` });
     return true;
   });
@@ -402,10 +404,76 @@ test('client stop(): a worker that does not know ponderAbandon (0.1.2) answers a
     assert.equal((await client.play(PLAY1)).status, 'move');
     client.stop();
     for (let i = 0; i < 20; i++) await nextTurn();
+    assert.equal(answered, 1, 'the worker should have answered one ponderAbandon with its unknown-type error');
+    assert.ok(typesPosted(workers).includes('ponderAbandon'));
     assert.equal(client.state, 'ready');
     assert.equal(client.lastFailure, null);
     assert.equal((await client.play(PLAY2)).status, 'move');
     assert.equal(workers.spawned(), 1);
+  } finally {
+    client.dispose();
+  }
+});
+
+test('client stop(): a play stopped before it was sent, on a ready worker, also abandons the pondering', async () => {
+  const counted = countingEvaluator();
+  const workers = inProcessWorkers(counted.evaluator);
+  const client = makeClient(workers);
+  try {
+    assert.equal((await client.play(PLAY1)).status, 'move');
+    const next = client.play(PLAY2); // posted only once init() resolves, a microtask away
+    client.stop();
+    assert.deepEqual(await next, { status: 'stopped' });
+    const atStop = counted.calls();
+    for (let i = 0; i < 400; i++) await nextTurn();
+    const after = counted.calls() - atStop;
+    assert.ok(after <= 2, `${after} ponder batches ran after stop()`);
+    assert.deepEqual(typesPosted(workers), ['init', 'search', 'ponderAbandon']);
+    // The next play's search reaches the worker after the abandon.
+    assert.equal((await client.play(PLAY2)).status, 'move');
+    assert.deepEqual(typesPosted(workers), ['init', 'search', 'ponderAbandon', 'search']);
+    assert.equal(workers.terminated(), 0);
+  } finally {
+    client.dispose();
+  }
+});
+
+// stop() with nothing pending drops the pondered result too: a game that
+// continues after it gets no ponder hit on its next move.
+for (const withStop of [false, true]) {
+  test(`client stop(): ${withStop ? 'between' : 'without stop() between'} two moves of one game, the predicted reply is ${withStop ? 'not ' : ''}a ponder hit`, async () => {
+    const counted = countingEvaluator();
+    const workers = inProcessWorkers(counted.evaluator);
+    const client = makeClient(workers);
+    try {
+      const result1 = await client.play(PLAY1);
+      assert.equal(result1.status, 'move', JSON.stringify(result1));
+      if (result1.status !== 'move') return;
+      for (let i = 0; i < 400; i++) await nextTurn(); // the session runs to its end
+      if (withStop) client.stop();
+      const predicted = (result1.reply as { predictedReply?: { san: string } }).predictedReply;
+      assert.ok(predicted !== undefined);
+      const history = [...BASE.history, result1.reply.san, predicted!.san];
+      const result2 = await client.play({ fen: boardToFen(gameFromHistory(history).board), history, sims: 96, batch: 1 });
+      assert.equal(result2.status, 'move', JSON.stringify(result2));
+      if (result2.status !== 'move') return;
+      assert.equal(result2.reply.stats.pondered === true, !withStop);
+    } finally {
+      client.dispose();
+    }
+  });
+}
+
+test('client stop(): a setPonder() reply still pending resolves as usual', async () => {
+  const workers = inProcessWorkers(countingEvaluator().evaluator);
+  const client = makeClient(workers);
+  try {
+    assert.equal((await client.play(PLAY1)).status, 'move');
+    const settings = client.setPonder({ k: 2 });
+    client.stop();
+    assert.deepEqual(await settings, { enabled: true, k: 2, hidden: false, discharging: false });
+    assert.equal(client.state, 'ready');
+    assert.deepEqual(typesPosted(workers), ['init', 'search', 'ponderSettings', 'ponderAbandon']);
   } finally {
     client.dispose();
   }
