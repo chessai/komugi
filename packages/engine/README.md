@@ -241,10 +241,14 @@ result early and can watch it while it runs.
   tactical override. The reply's (and any progress event's) `topMoves`
   holds up to `topN` entries, each with `action`, `san`, `descriptor`,
   `visits`, `wdlMean`, `prior`, `lcbEligible`, and `lcbScore`.
-- **`stop()` is unchanged** — it still means *abandon*: it settles
-  `{ status: 'stopped' }` immediately and terminates the worker, and never
-  hands back a move. Use `moveNow()` when you want the search's current
-  best move instead.
+- **`stop()`** means *abandon*: it settles the pending play or analysis
+  `{ status: 'stopped' }` immediately and never hands back a move. If the
+  search has already reached the worker, the worker is terminated and the
+  next `play()` starts a fresh one. A play still waiting for the worker's
+  init is settled without touching the init: it keeps running (as does a
+  warm-up `init()` with no play pending), and the next `play()` reuses that
+  worker. Use `moveNow()` when you want the search's current best move
+  instead.
 
 For time-only play (no `sims`), see "Thinking: sims, time, or both" above.
 
