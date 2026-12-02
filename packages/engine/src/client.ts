@@ -423,14 +423,16 @@ export class KomugiClient {
     return this.postPonderSettings(worker);
   }
 
+  // Abandons the pending play/analysis. A search already posted to the
+  // worker cannot be interrupted, so the worker is terminated. A play still
+  // waiting on init is only settled: the init (and a warm-up init() with no
+  // play) keeps running, and the next play reuses its worker.
   stop(): void {
     if (this.disposed) throw new Error('KomugiClient: stop() after dispose()');
     const play = this.pendingPlay;
-    const init = this.pendingInit;
-    if (play === null && (init === null || init.settled)) return; // nothing pending: keep the worker
-    if (play !== null) this.settlePlay(play, { status: 'stopped' });
-    if (init !== null) this.settleInit(init, { status: 'failed', failure: { code: 'worker-crash', stage: 'init', message: 'stopped' } });
-    this.toIdle();
+    if (play === null) return; // nothing to stop: keep the worker and any init
+    this.settlePlay(play, { status: 'stopped' });
+    if (play.id !== null) this.toIdle();
   }
 
   retry(): void {
