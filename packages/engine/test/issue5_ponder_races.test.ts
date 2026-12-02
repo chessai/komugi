@@ -701,6 +701,34 @@ test('#5 re-init: stops the ponder session, waits for its batch in flight, and d
   assert.equal(engine.ponderCacheSize, 0);
 });
 
+test('#5 re-init: ponderNow while the re-init waits for the stopped session`s batch starts nothing', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const reply1 = await replyLeavingPonderHeld(engine, session, baseRequest(1));
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await waitForPending(session);
+  let initDone = false;
+  const init = engine.queueInit(initRequest('init', 'bb'), fakeInitEnv(fakeBatchEvaluator())).then((reply) => {
+    initDone = true;
+    return reply;
+  });
+  await turns(5);
+  assert.equal(initDone, false, 'setup: the re-init waits for the held batch');
+
+  const now = engine.handlePonderNow(ponderNowRequest('pn', standingAfter(reply1.san)));
+  assert.deepEqual(now, { id: 'pn', started: false, reason: 'no_prior_reply' });
+  session.releaseOldest();
+  const initReply = await init;
+  assert.ok(!('err' in initReply), JSON.stringify(initReply));
+  const callsAtInit = session.calls;
+  const pondering = engine.ponderingPromise();
+  await drainOneAtATime(session, pondering);
+  await turns(20);
+  assert.equal(session.calls, callsAtInit, 'a ponder session kept running on the old evaluator after the re-init');
+  assert.equal(engine.ponderCacheSize, 0);
+});
+
 test('#5 re-init: ponderNow afterwards does not resume the standing tree on the old evaluator', async () => {
   const engine = new WorkerEngine();
   let oldCalls = 0;

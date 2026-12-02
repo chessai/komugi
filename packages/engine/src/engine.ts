@@ -824,14 +824,18 @@ export class WorkerEngine {
   // out from under it; it runs only once the running search's queued work
   // has settled. A re-init also replaces the evaluator (and maybe the model)
   // the ponder state was built on, so before `init` runs it stops the ponder
-  // session, waits for its batch in flight, and drops the cached results and
-  // the standing snapshot (whose ctx holds the old evaluator).
+  // session, drops the cached results and the standing snapshot (whose ctx
+  // holds the old evaluator), and waits for the session's batch in flight.
+  // Both are dropped before that wait, so a `ponderNow` during it (or during
+  // `init`) has nothing to resume (`no_prior_reply`). A batch that never
+  // settles hangs the re-init here, as it would hang a search; `KomugiClient`
+  // sends one `init` per worker and ends a worker whose init times out.
   queueInit(request: WorkerInitRequest, env: WorkerInitEnv): Promise<WorkerInitReply> {
     const run = this.queue.then(async () => {
       this.abortPonder();
-      await this._ponderTask;
       this._ponderCache.clear();
       this._lastStanding = null;
+      await this._ponderTask;
       return this.init(request, env);
     });
     this.queue = run.then(() => undefined);
