@@ -216,7 +216,9 @@ export interface PonderCacheEntry<TContext> {
 // worker.ts) needs to rebuild a reply and the next ponder session from a hit.
 // `get` consumes (deletes) whatever is stored under `key`, hit or miss alike
 // -- design 5.1's "a key match is necessary but not sufficient" means a used
-// prediction never lingers to be matched twice.
+// prediction never lingers to be matched twice. The engine also `clear()`s it
+// when a session starts and after every lookup, so it only ever holds the
+// current session's entries (at most K).
 export class PonderCache<TContext> {
   private entries = new Map<string, PonderCacheEntry<TContext>>();
 
