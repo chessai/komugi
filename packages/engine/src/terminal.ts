@@ -352,9 +352,12 @@ function tryEscape(board: Board, mover: number, config: RulesConfig, struct: Int
 
 // Module-scoped callback for hasEscapingMove's forEachBoardMove/forEachArataMove
 // calls (same rationale as scratchBoard above): hasEscapingMove runs on every
-// non-terminal ply and is not reentrant (tryEscape never triggers another
-// hasEscapingMove call), so these three hold the current call's (board, mover,
-// rules) instead of a fresh closure being allocated per candidate move.
+// non-terminal ply, so these three hold the current call's (board, mover,
+// rules) instead of a fresh closure being allocated per candidate move. They
+// cannot be overwritten mid-call: the emitters only call back into
+// hemTryEscape, and tryEscape runs no outside code. A host callback that asks
+// a terminal question from inside an emitter's callback is safe because the
+// emitters themselves save and restore their own state (movegen_board.ts).
 let hemBoard: Board;
 let hemMover = 0;
 let hemConfig: RulesConfig = RULES_PRESETS[DEFAULT_RULES_PROFILE];

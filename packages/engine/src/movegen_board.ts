@@ -446,14 +446,16 @@ export type BoardMoveCallback = (id: number, struct: Int32Array) => void;
 
 // Module-scoped state for forEachBoardMove's per-square reachable-squares
 // visitor (fbmVisit below), same rationale as readTopTier's scratch* fields:
-// forEachBoardMove is not reentrant from within its own callback (none of its
-// callers -- terminal.ts's hasEscapingMove, movegen.ts's generateRecords,
-// actions.ts's decodeAction -- re-enter it while a visit is in flight), so one
-// shared struct/closure per module replaces a fresh Int32Array(16) and a fresh
-// per-square arrow closure that forEachReachable used to get on every call
-// (profiled: the single largest closure-allocation cost on this file's hot
-// path, alongside visitAvailableSquares/forEachBoardMove's own self time).
-const fbmStruct = new Int32Array(16);
+// one shared struct/closure per module replaces a fresh Int32Array(16) and a
+// fresh per-square arrow closure that forEachReachable used to get on every
+// call (profiled: the single largest closure-allocation cost on this file's
+// hot path, alongside visitAvailableSquares/forEachBoardMove's own self time).
+// Reentrant: forEachBoardMove saves this state on entry and restores it on
+// exit, and a nested call (a callback that generates moves or asks a terminal
+// question) gets its own struct, so the outer call and the struct its
+// callback holds are unaffected. fbmVisit reads the state once, on entry.
+let fbmStruct = new Int32Array(16);
+let fbmDepth = 0;
 let fbmBoard: Board;
 let fbmConfig: RulesConfig = toRulesConfig('komugi');
 let fbmMaxTier = 2;
@@ -596,33 +598,64 @@ export function forEachBoardMove(board: Board, cb: BoardMoveCallback, rules: Rul
     cb(id, s);
   }
 
-  fbmBoard = board;
-  fbmConfig = config;
-  fbmMaxTier = maxTier;
-  fbmMarshalCanStack = marshalCanStack;
-  fbmTryEmit = tryEmit;
+  // Reentrancy (see fbmStruct): the enclosing call's state, put back on exit.
+  const sStruct = fbmStruct;
+  const sBoard = fbmBoard;
+  const sConfig = fbmConfig;
+  const sMaxTier = fbmMaxTier;
+  const sMarshalCanStack = fbmMarshalCanStack;
+  const sTryEmit = fbmTryEmit;
+  const sPcTi = fbmPcTi;
+  const sPcColor = fbmPcColor;
+  const sPcTier = fbmPcTier;
+  const sR = fbmR;
+  const sF = fbmF;
+  const sFromSq = fbmFromSq;
+  if (fbmDepth > 0) fbmStruct = new Int32Array(16);
+  fbmDepth += 1;
+  try {
+    fbmBoard = board;
+    fbmConfig = config;
+    fbmMaxTier = maxTier;
+    fbmMarshalCanStack = marshalCanStack;
+    fbmTryEmit = tryEmit;
 
-  for (let r = 0; r < 9; r++) {
-    for (let f = 8; f >= 0; f--) {
-      const topCode = board.top(r, f);
-      if (topCode === 0) continue;
-      const pcTi = typeIndex(topCode);
-      const pcColor = colorOf(topCode);
-      if (pcColor !== board.turn) continue;
-      const pcTier = board.height(r, f);
-      const py = r + 1;
-      const px = f + 1;
-      const fromSq = sqIndex(r, f);
+    for (let r = 0; r < 9; r++) {
+      for (let f = 8; f >= 0; f--) {
+        const topCode = board.top(r, f);
+        if (topCode === 0) continue;
+        const pcTi = typeIndex(topCode);
+        const pcColor = colorOf(topCode);
+        if (pcColor !== board.turn) continue;
+        const pcTier = board.height(r, f);
+        const py = r + 1;
+        const px = f + 1;
+        const fromSq = sqIndex(r, f);
 
-      fbmPcTi = pcTi;
-      fbmPcColor = pcColor;
-      fbmPcTier = pcTier;
-      fbmR = r;
-      fbmF = f;
-      fbmFromSq = fromSq;
+        fbmPcTi = pcTi;
+        fbmPcColor = pcColor;
+        fbmPcTier = pcTier;
+        fbmR = r;
+        fbmF = f;
+        fbmFromSq = fromSq;
 
-      forEachReachable(board, py, px, pcTi, pcColor, pcTier, config, fbmVisit);
+        forEachReachable(board, py, px, pcTi, pcColor, pcTier, config, fbmVisit);
+      }
     }
+  } finally {
+    fbmDepth -= 1;
+    fbmStruct = sStruct;
+    fbmBoard = sBoard;
+    fbmConfig = sConfig;
+    fbmMaxTier = sMaxTier;
+    fbmMarshalCanStack = sMarshalCanStack;
+    fbmTryEmit = sTryEmit;
+    fbmPcTi = sPcTi;
+    fbmPcColor = sPcColor;
+    fbmPcTier = sPcTier;
+    fbmR = sR;
+    fbmF = sF;
+    fbmFromSq = sFromSq;
   }
 }
 

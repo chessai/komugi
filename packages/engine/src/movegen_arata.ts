@@ -149,14 +149,14 @@ function arataFilterContext(board: Board, config: RulesConfig): FilterContext {
 }
 
 // Module-scoped state for forEachArataMove's forEachDrop callback (famEmit
-// below), same rationale as movegen_board.ts's fbmVisit: forEachArataMove is
-// not reentrant from within its own callback (none of its callers --
-// terminal.ts's hasEscapingMove, movegen.ts's generateRecords, actions.ts's
-// decodeAction -- re-enter it while a drop is in flight), so one shared
+// below), same rationale as movegen_board.ts's fbmVisit: one shared
 // struct/closure per module replaces a fresh Int32Array(16) and a fresh
 // per-hand-entry arrow closure forEachDrop used to get on every call
 // (profiled: the largest single closure-allocation cost in this file).
-const famStruct = new Int32Array(16);
+// Reentrant the same way as forEachBoardMove: saved on entry, restored on
+// exit, and a nested call gets its own struct.
+let famStruct = new Int32Array(16);
+let famDepth = 0;
 let famBoard: Board;
 let famConfig: RulesConfig = toRulesConfig('komugi');
 let famFilterCtx: FilterContext = null;
@@ -186,23 +186,48 @@ function famEmit(r: number, f: number, toTier: number, bsel: number, finish: num
 // 1103-1106): every arata record in generate_all_moves order, draft or not.
 export function forEachArataMove(board: Board, cb: ArataMoveCallback, rules: RulesProfile | RulesConfig = 'komugi'): void {
   const config = toRulesConfig(rules);
-  famBoard = board;
-  famConfig = config;
-  famFilterCtx = arataFilterContext(board, config);
-  famFiltering = config.selfExposureFilter && (board.draftW === 0 && board.draftB === 0);
-  famCb = cb;
-  for (let i = 0; i < board.handOrderLen; i++) {
-    const entry = board.handOrder[i]!;
-    famTi = entry >> 1;
-    famColor = entry & 1;
-    forEachDrop(board, famTi, famColor, famEmit);
+  const filterCtx = arataFilterContext(board, config);
+  // Reentrancy (see famStruct): the enclosing call's state, put back on exit.
+  const sStruct = famStruct;
+  const sBoard = famBoard;
+  const sConfig = famConfig;
+  const sFilterCtx = famFilterCtx;
+  const sFiltering = famFiltering;
+  const sCb = famCb;
+  const sTi = famTi;
+  const sColor = famColor;
+  if (famDepth > 0) famStruct = new Int32Array(16);
+  famDepth += 1;
+  try {
+    famBoard = board;
+    famConfig = config;
+    famFilterCtx = filterCtx;
+    famFiltering = config.selfExposureFilter && (board.draftW === 0 && board.draftB === 0);
+    famCb = cb;
+    for (let i = 0; i < board.handOrderLen; i++) {
+      const entry = board.handOrder[i]!;
+      famTi = entry >> 1;
+      famColor = entry & 1;
+      forEachDrop(board, famTi, famColor, famEmit);
+    }
+  } finally {
+    famDepth -= 1;
+    famStruct = sStruct;
+    famBoard = sBoard;
+    famConfig = sConfig;
+    famFilterCtx = sFilterCtx;
+    famFiltering = sFiltering;
+    famCb = sCb;
+    famTi = sTi;
+    famColor = sColor;
   }
 }
 
 // Module-scoped state for fillArataMask's forEachDrop callback (famFillEmit
-// below), same rationale as famEmit above (a separate struct/state from
-// forEachArataMove's since the two are never nested, but kept distinct for
-// clarity).
+// below), same rationale as famEmit above. Separate from forEachArataMove's,
+// so a forEachArataMove callback may call fillArataMask (Game.validMoves);
+// fillArataMask itself calls no outside code while this state is live, so it
+// cannot be re-entered and needs no save/restore.
 const famFillStruct = new Int32Array(16);
 let famFillBoard: Board;
 let famFillConfig: RulesConfig = toRulesConfig('komugi');
