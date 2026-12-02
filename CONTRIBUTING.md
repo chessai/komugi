@@ -115,3 +115,122 @@ Each release (commands for a clone of `chessai/komugi`):
 The build job makes the tarball itself and stops if its integrity differs
 from the one given, so npm receives exactly the tarball that was checked
 locally.
+
+## Making a model release
+
+A model release is a GitHub release on `chessai/komugi` tagged
+`model-<id>`, where `<id>` is `komugi-<campaign>-s<step>-<sha8>` and
+`<sha8>` is the first 8 hex digits of the `.onnx`'s sha256. It holds
+`<id>.onnx`, `<id>.card.json`, `models.json`, `<id>.pt` and `LICENSE`; the
+README's "Model releases" section says what each one is and who reads it.
+
+The network is trained, and the release files are built, on the
+maintainer's machine, not in GitHub Actions. After the release is
+published,
+[`.github/workflows/attest-model-release.yml`](.github/workflows/attest-model-release.yml)
+downloads it, verifies every file, and attests the verified files with
+[artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations).
+It is only ever started by hand.
+
+Each release (commands for a clone of `chessai/komugi`, in `nix develop .#test`
+after the Cython build):
+
+1. Build the files from an EMA checkpoint:
+   `python tools/release_model.py --ema-checkpoint <checkpoint> --campaign <campaign> --rules-profile <profile> --modes-trained <modes...> --out <release-dir>`
+   writes `<id>.pt`, `<id>.onnx`, `<id>.card.json` and `models.json`. Set
+   `recommended` in `models.json` to the formats the model is recommended
+   for (for example `{"advanced": "<id>"}`), and keep this model as the
+   only entry in `models`: `komugi-assets --release-dir` refuses an index
+   that lists several models unless it is given `--model`. Then check the
+   card against the `.onnx`:
+   `python ci/release/verify-release.py <release-dir>/<id>.card.json <release-dir>/<id>.onnx`.
+   [`ci/release/build-release.sh`](ci/release/build-release.sh) runs these
+   steps, and more checks, from a staged candidate.
+2. Note the card's sha256, `sha256sum <release-dir>/<id>.card.json`. The
+   card records the sha256 of the `.onnx` and the `.pt`, so giving this one
+   value to the workflow ties the released card, `.onnx` and `.pt` to your
+   local build.
+3. Create the release with the four files and the committed
+   [`ci/release/model-release/LICENSE`](ci/release/model-release/LICENSE)
+   (asset names are file basenames, so it is uploaded as `LICENSE`):
+   ```sh
+   gh release create model-<id> --repo chessai/komugi --target <commit on main> \
+     --title <id> --notes-file <notes.md> \
+     <release-dir>/<id>.pt <release-dir>/<id>.onnx <release-dir>/<id>.card.json \
+     <release-dir>/models.json ci/release/model-release/LICENSE
+   ```
+4. Verify from CI. This downloads and checks the release and changes
+   nothing:
+   `gh workflow run attest-model-release.yml --repo chessai/komugi --ref main -f tag=model-<id> -f card_sha256=<sha256>`
+5. Attest. This repeats the checks, uploads the committed LICENSE if the
+   release has none, and attests every file:
+   `gh workflow run attest-model-release.yml --repo chessai/komugi --ref main -f tag=model-<id> -f card_sha256=<sha256> -f attest=true`
+   Attestations are only made from `main`. Check that the sha256s in the
+   run's summary are the ones from your local build.
+6. Confirm with `gh attestation verify` on each file, as below.
+
+The workflow refuses the release unless:
+
+- it holds `models.json`, `<id>.card.json` and `<id>.onnx`, optionally
+  `<id>.pt` and `LICENSE`, and nothing else, and each downloaded file
+  hashes to the sha256 digest GitHub recorded for that asset;
+- the card and `models.json` resolve through the engine's model registry
+  (`packages/engine/src/model_registry.ts`), which checks the card's fields
+  and license, binds the id, the card and the index entry together, and
+  checks that the engine accepts the model's compatibility key; and
+  `models.json` lists this model only;
+- the `.onnx`, and the `.pt` when present, hash to the sha256 and size in
+  the card, and the `.onnx`'s `komugi.plane_map_version` metadata equals
+  the card's `planeMapVersion`;
+- the `.pt`'s pickle names nothing beyond tensors and plain data
+  ([`tools/check_release_pt.py`](tools/check_release_pt.py));
+- a `LICENSE` asset, if present, is byte-identical to
+  `ci/release/model-release/LICENSE`;
+- the card hashes to `card_sha256`, when given.
+
+The verification also runs locally, against any published release:
+
+```sh
+TAG=model-<id> WORK_DIR=<new directory> CARD_SHA256=<sha256> \
+  nix shell --inputs-from . nixpkgs-test#nodejs_24 nixpkgs-test#python3 nixpkgs-test#gh \
+  -c bash ci/release/verify-model-release.sh
+```
+
+Its tests: `node --test ci/release/verify-model-release.test.mjs` and
+`python -m pytest tools/test_check_release_pt.py`.
+
+What an attestation proves: that this repository's workflow, on `main`,
+in the run the attestation names, downloaded exactly these bytes from the
+release, verified them as above, and signed a statement naming their
+sha256. It is a "build provenance" statement by format, but for these files
+the workflow is the verifier, not the builder: it does not prove that the
+workflow trained the network or built the files, and it says nothing about
+the training. What ties the files to their training is the card's
+`sourceCheckpoint` (name and sha256 of the checkpoint they were built
+from), which only the maintainer can check.
+
+If the repository has [immutable
+releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+enabled, a published release can no longer gain assets, so the LICENSE
+must be included when the release is created (step 3); an attest run fails
+rather than attest an immutable release that lacks one. GitHub also signs
+its own attestation of an immutable release's tag and asset digests,
+checked with `gh release verify` and `gh release verify-asset`; that one
+says the files are the release's, not that they passed the checks above.
+
+### Verifying a model release
+
+With `gh` logged in:
+
+```sh
+gh release download model-<id> --repo chessai/komugi --dir <dir>
+for f in <dir>/*; do
+  gh attestation verify "$f" --repo chessai/komugi \
+    --signer-workflow chessai/komugi/.github/workflows/attest-model-release.yml \
+    --source-ref refs/heads/main
+done
+```
+
+Each file passes if GitHub holds an attestation for its sha256 signed by
+that workflow running on `main` of `chessai/komugi`. The engine itself
+checks the `.onnx` against the sha256 in the card when it loads the model.

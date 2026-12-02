@@ -93,6 +93,11 @@ state), so training does not resume from it. Before a release is attested,
 pickle names nothing but `OrderedDict`, torch's tensor rebuild function and
 its float32 and int64 storage types.
 
+A workflow in this repository verifies each release's files and attests
+them. [CONTRIBUTING.md](CONTRIBUTING.md#verifying-a-model-release) shows how
+to check a downloaded file with `gh attestation verify`, and
+[what an attestation does and does not prove](CONTRIBUTING.md#making-a-model-release).
+
 ## Comparing against an earlier engine
 
 `komugi.eval.v1runner` can compare the current engine against an earlier one
