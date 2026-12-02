@@ -163,6 +163,12 @@ sent with it, and a `play()` asking for a different one fails
 `incompatible-model`. The card's `rulesProfile` is recorded only; `play()`
 uses the request's `rules` (or the engine default) exactly as before.
 
+Under `rules: 'ligungi'` a game has no ply cap, but the network was trained
+under a 512-ply cap. Past ply 512 its turn-clock and no-progress inputs stay
+at their maximum (the value at ply 512, never outside the trained range), so a
+very long game looks to it like the end of a capped game, which in training was
+usually a draw. How well it judges such positions has not been measured.
+
 Two behaviours worth knowing before wiring up a host UI:
 
 - **Threads-timeout recovery.** If a worker's threaded wasm startup does not

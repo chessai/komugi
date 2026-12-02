@@ -17,6 +17,14 @@
 //   120     progress clock: min(progress_plies, MAX_TURNS) / MAX_TURNS
 //   121-127 reserved, always 0 at planeMapVersion 3 (the default); at 4,
 //           121-123 are the rule-feature planes (rule_features.ts, KOM-1162)
+//
+// Past MAX_TURNS (512) plies, which only a profile with no ply cap reaches
+// (plyCap: null, ligungi), planes 115 and 120 stay at 1, their value at ply
+// 512; they never leave [0, 1]. The network was trained under the 512-ply cap
+// (positions at plies 0-511, where 115/120 <= 511/512), so 1 is the top of its
+// trained range, but such a position looks to it like the last plies of a
+// capped training game, which mostly ended as a draw: its value estimates
+// there have not been measured. Kept as is, identical to the Python encoder.
 
 import { Board, cellIndex, colorOf, typeIndex } from './board.ts';
 import {
