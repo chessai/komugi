@@ -55,6 +55,8 @@ export type {
   GpuLike,
   GpuAdapterLike,
   StorageLike,
+  ModelFetchLike,
+  OrtSessionFactoryOptions,
 } from './backend.ts';
 export {
   probeBackend,

@@ -609,22 +609,111 @@ export async function probeBackend(opts: ProbeOptions): Promise<ProbeResult> {
   return { ...record, fromCache: false, record, cacheKey: key };
 }
 
+// What makeOrtSessionFactory needs to fetch a model URL: only the fields it
+// reads, so a test can inject one.
+export interface ModelFetchLike {
+  (url: string): Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> }>;
+}
+
+export interface OrtSessionFactoryOptions {
+  // Forwarded to every InferenceSession.create; absent defaults to 3
+  // (errors only).
+  logSeverityLevel?: number;
+  // The model's SHA-256 as 64 hex digits. Required with a model URL;
+  // checked against bytes too when given.
+  sha256?: string;
+  // Fetches a model URL; default globalThis.fetch.
+  fetch?: ModelFetchLike;
+}
+
+function codedError(code: string, message: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string };
+  error.code = code;
+  return error;
+}
+
+function hexOf(digest: ArrayBuffer): string {
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 // The real SessionFactory: one onnxruntime-web model, two execution-provider
 // sessions (design 3.1/2.2's "one dynamic ONNX model"). `ort` is loaded by
 // the caller exactly as ort_browser.ts's loadOrtSessionBrowser already does
 // (a caller-supplied browser ESM URL, no vendor filesystem path, no
 // bundler); this module only ever receives the already-imported module, so
 // it stays loadable as a worker script as-is.
+//
+// Sessions are only ever created from verified bytes. A model URL needs
+// `options.sha256` (a TypeError otherwise, at once): the model is fetched
+// once, on the first create, and checked; a failed fetch rejects every
+// create with code 'model-fetch', a mismatch with 'sha-mismatch'. Bytes are
+// taken as already verified by the caller, and checked too when `sha256` is
+// given.
 export function makeOrtSessionFactory(
   ort: OrtModule,
   modelUrl: string,
   obsShape: readonly number[],
-  // KOM-1226: forwarded to every InferenceSession.create below; absent
-  // defaults to 3 (errors only), same as before this field existed.
-  options?: { logSeverityLevel?: number },
+  options: OrtSessionFactoryOptions & { sha256: string },
+): SessionFactory;
+export function makeOrtSessionFactory(
+  ort: OrtModule,
+  modelBytes: Uint8Array,
+  obsShape: readonly number[],
+  options?: OrtSessionFactoryOptions,
+): SessionFactory;
+export function makeOrtSessionFactory(
+  ort: OrtModule,
+  model: string | Uint8Array,
+  obsShape: readonly number[],
+  options?: OrtSessionFactoryOptions,
 ): SessionFactory {
   const logSeverityLevel = options?.logSeverityLevel ?? 3;
   const rowSize = obsShape.reduce((a, b) => a * b, 1);
+  const sha256: unknown = options?.sha256;
+  if (sha256 !== undefined && (typeof sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(sha256))) {
+    throw new TypeError(`makeOrtSessionFactory: options.sha256 must be 64 hex digits, got ${String(sha256)}`);
+  }
+  if (typeof model === 'string' && sha256 === undefined) {
+    throw new TypeError(
+      'makeOrtSessionFactory: a model URL needs options.sha256, so the fetched bytes are verified before any session ' +
+        'is created (or pass model bytes you have verified)',
+    );
+  }
+  const expected = typeof sha256 === 'string' ? sha256.toLowerCase() : null;
+
+  async function loadVerified(): Promise<Uint8Array> {
+    let bytes: Uint8Array;
+    if (typeof model === 'string') {
+      const doFetch = options?.fetch ?? (globalThis.fetch as unknown as ModelFetchLike);
+      let response: Awaited<ReturnType<ModelFetchLike>>;
+      try {
+        response = await doFetch(model);
+      } catch (error) {
+        throw codedError('model-fetch', `model fetch failed for ${model}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (!response.ok) throw codedError('model-fetch', `model fetch for ${model} returned status ${response.status}`);
+      bytes = new Uint8Array(await response.arrayBuffer());
+    } else {
+      bytes = model;
+    }
+    if (expected !== null) {
+      if (globalThis.crypto?.subtle === undefined) {
+        throw codedError('init-failed', 'model verification needs crypto.subtle, which requires a secure context');
+      }
+      const digest = hexOf(await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
+      if (digest !== expected) throw codedError('sha-mismatch', `model sha256 mismatch: expected ${expected}, got ${digest}`);
+    }
+    return bytes;
+  }
+
+  // One fetch and check, shared by both sessions.
+  let verified: Promise<Uint8Array> | null = null;
+  function verifiedModel(): Promise<Uint8Array> {
+    verified ??= loadVerified();
+    return verified;
+  }
 
   function probeSessionOf(session: OrtSession): ProbeSession {
     return {
@@ -649,11 +738,11 @@ export function makeOrtSessionFactory(
       ort.env.wasm.numThreads = threads;
     },
     async createWebgpu(): Promise<ProbeSession> {
-      const session = await ort.InferenceSession.create(modelUrl, { executionProviders: ['webgpu'], logSeverityLevel });
+      const session = await ort.InferenceSession.create(await verifiedModel(), { executionProviders: ['webgpu'], logSeverityLevel });
       return probeSessionOf(session);
     },
     async createWasm(): Promise<ProbeSession> {
-      const session = await ort.InferenceSession.create(modelUrl, { executionProviders: ['wasm'], logSeverityLevel });
+      const session = await ort.InferenceSession.create(await verifiedModel(), { executionProviders: ['wasm'], logSeverityLevel });
       return probeSessionOf(session);
     },
   };

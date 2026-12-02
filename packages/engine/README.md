@@ -92,6 +92,18 @@ Once the worker is running, initialize it with an `init` message carrying:
 After a successful `init`, send search requests as ordinary worker
 messages; replies come back on the same channel.
 
+A host with its own `makeInitEnv` can build the probe's `sessionFactory`
+with `makeOrtSessionFactory(ort, model, obsShape, options)`, which creates
+sessions only from verified bytes. Given a model URL it needs
+`options.sha256` (it throws a `TypeError` without one): it fetches the
+model once (with `options.fetch`, default `fetch`) and checks its SHA-256
+before the first session, and a failed fetch or a mismatch rejects
+`createWasm()`/`createWebgpu()` with `code: 'model-fetch'` or
+`'sha-mismatch'`. Given bytes (such as `request.modelBytes`), it takes them
+as already verified, and checks them as well when `options.sha256` is
+passed. `makeOrtBackend`, which the default worker uses, also takes bytes
+the caller has verified.
+
 ## Using KomugiClient
 
 `KomugiClient` (exported from the core entry, and from `@komugi-ai/engine/client`)
