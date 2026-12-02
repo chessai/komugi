@@ -72,7 +72,10 @@ export function validateFen(fen: string): FenValidation {
             error: `1st field (piece positions) is invalid [tower size] @(${i + 1}-${fileCount})`,
           };
         }
-        if (!towerPieces.every((p) => pyIn(p, VALID_PIECES))) {
+        // Exactly one piece letter each (Python's `p in _VALID_PIECES` is a
+        // substring test, which also passes "", "fd" and "Dd", all of which
+        // parseFen then rejects).
+        if (!towerPieces.every((p) => p.length === 1 && pyIn(p, VALID_PIECES))) {
           return {
             ok: false,
             error: `1st field (piece positions) is invalid [invalid piece] @(${i + 1}-${fileCount})`,
