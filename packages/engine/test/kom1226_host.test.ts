@@ -24,7 +24,7 @@ import type { OrtModule, OrtSession } from '../src/ort_core.ts';
 import type { WorkerInitReply, WorkerReply, WorkerReplyErr, WorkerReplyOk } from '../src/protocol.ts';
 import { installWorkerHost } from '../src/worker_host.ts';
 import type { WorkerHostOptions } from '../src/worker_host.ts';
-import { TSC_SKIP_REASON, resolveTsc } from './support/tsc.ts';
+import { tscOrSkip } from './support/tsc.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -314,13 +314,10 @@ function writeJson(path: string, value: unknown): void {
 }
 
 // The compiler comes from support/tsc.ts (KOM_TSC, node_modules, or PATH);
-// with none available the test skips with TSC_SKIP_REASON.
+// with none available the test skips, or fails under KOM_FULL_REGRESSION=1.
 test('kom1226 AC2: PlayRequest.rules accepts a RulesConfig literal with no cast (strict tsc)', (t) => {
-  const tscPath = resolveTsc();
-  if (tscPath === null) {
-    t.skip(TSC_SKIP_REASON);
-    return;
-  }
+  const tscPath = tscOrSkip(t);
+  if (tscPath === null) return;
   const fixtureDir = mkdtempSync(join(tmpdir(), 'komugi-kom1226-playrequest-rules-'));
   try {
     writeFileSync(join(fixtureDir, 'fixture.ts'), playRequestRulesConfigFixtureSource(fixtureDir));

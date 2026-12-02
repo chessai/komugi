@@ -6,11 +6,14 @@
 // that is a Node script, else the typescript package installed beside a
 // wrapper. The result is a JS entry point the callers run with
 // `process.execPath`. null means none was found: those tests skip with
-// TSC_SKIP_REASON, and no_python_regression.test.ts expects exactly that.
+// TSC_SKIP_REASON (no_python_regression.test.ts expects exactly that), except
+// under KOM_FULL_REGRESSION=1, where nothing may skip and they fail instead.
 
 import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { delimiter, join } from 'node:path';
+
+import { FULL_REGRESSION } from '../fixture.ts';
 
 export const TSC_SKIP_REASON = 'no TypeScript compiler: set KOM_TSC, install typescript, or put tsc on PATH';
 
@@ -61,5 +64,17 @@ export function resolveTsc(env: Record<string, string | undefined> = process.env
       if (isNodeScript(entry)) return realpathSync(entry);
     }
   }
+  return null;
+}
+
+// The compiler for a tsc-backed test: its entry point, or null after skipping the test with TSC_SKIP_REASON. Under
+// KOM_FULL_REGRESSION=1 a missing compiler throws instead.
+export function tscOrSkip(t: { skip(message?: string): void }): string | null {
+  const tsc = resolveTsc();
+  if (tsc !== null) return tsc;
+  if (FULL_REGRESSION) {
+    throw new Error('KOM_FULL_REGRESSION=1 but no TypeScript compiler was found: set KOM_TSC, install typescript, or put tsc on PATH');
+  }
+  t.skip(TSC_SKIP_REASON);
   return null;
 }
