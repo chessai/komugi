@@ -252,3 +252,100 @@ test('#5 ponderNow: refused while a search is queued behind another one', async 
   assert.equal(engine.handlePonderNow(ponderNowRequest('pn3', standing)).reason, 'real_search_since');
   assert.equal(session.maxConcurrent, 1);
 });
+
+// ---- 3. a new ponder session waits for the one it replaces ------------------
+
+const K2_REQUEST = baseRequest(1, { sims: 32 });
+
+// Pondering with k 2: releases the reply's session until its first
+// prediction is cached and the second prediction's first batch is held.
+// Returns the request that hits the cached prediction.
+async function secondPredictionHeld(engine: WorkerEngine, session: HeldSession): Promise<WorkerRequest> {
+  engine.handlePonderSettings({ id: 'k', type: 'ponderSettings', k: 2 });
+  const reply1 = await replyLeavingPonderHeld(engine, session, K2_REQUEST);
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) throw new Error('unreachable');
+  const predictions = predictReplies(engine.tree!.root!, reply1.action, 2);
+  assert.equal(predictions.length, 2, 'setup: two predicted replies');
+  let iterations = 0;
+  while (engine.ponderCacheSize < 1) {
+    iterations += 1;
+    if (iterations > 20000) throw new Error('secondPredictionHeld: stuck');
+    if (session.pendingCount > 0) session.releaseOldest();
+    await nextTurn();
+  }
+  await waitForPending(session);
+  assert.equal(session.pendingCount, 1, 'setup: the second prediction`s first batch is held');
+
+  const afterEngineMove = [...BASE.history, reply1.san];
+  const board = gameFromHistory(afterEngineMove).board;
+  const replySan = buildSan(board, decodeAction(board, predictions[0]!).struct);
+  const history = [...afterEngineMove, replySan];
+  return { ...K2_REQUEST, id: 2, history, fen: boardToFen(gameFromHistory(history).board) };
+}
+
+test('#5 ponder hit: the new session starts no batch while the replaced session`s batch is in flight', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const hitRequest = await secondPredictionHeld(engine, session);
+
+  const reply2 = await engine.handleFast(hitRequest, session.run);
+  assert.ok(isOk(reply2), JSON.stringify(reply2));
+  if (!isOk(reply2)) return;
+  assert.equal(reply2.stats.pondered, true, 'setup: a ponder hit');
+  await turns(20);
+  assert.equal(session.pendingCount, 1, 'the new ponder session started a batch alongside the replaced one');
+
+  // The replaced session drains (it was aborted), then the new one runs.
+  session.releaseOldest();
+  const pondering = engine.ponderingPromise();
+  await drainOneAtATime(session, pondering);
+  await pondering;
+  assert.ok(engine.ponderCacheSize > 0, 'the new session ran once the replaced one had drained');
+  assert.equal(session.maxConcurrent, 1, 'two evaluator calls were in flight at once');
+});
+
+test('#5 ponder hit: the next request also waits for the replaced session`s in-flight batch', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const hitRequest = await secondPredictionHeld(engine, session);
+
+  const reply2 = await engine.handleFast(hitRequest, session.run);
+  assert.ok(isOk(reply2), JSON.stringify(reply2));
+  if (!isOk(reply2)) return;
+  assert.equal(reply2.stats.pondered, true, 'setup: a ponder hit');
+  // Before the new session reaches its first batch, a miss arrives
+  // (fen-only, so it starts no session of its own).
+  const p3 = engine.handleFast({ id: 3, fen: hitRequest.fen, sims: 17, batch: 4 }, session.run);
+  await turns(20);
+  assert.equal(session.pendingCount, 1, 'the next request started a batch while the replaced session`s batch was in flight');
+
+  session.releaseOldest();
+  await drainOneAtATime(session, p3);
+  assert.ok(isOk(await p3));
+  await engine.ponderingPromise();
+  assert.equal(session.maxConcurrent, 1, 'two evaluator calls were in flight at once');
+});
+
+test('#5 ponderNow after gating aborted a session mid-batch: the new session waits for that batch', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const reply1 = await replyLeavingPonderHeld(engine, session, baseRequest(1));
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await waitForPending(session);
+  assert.equal(session.pendingCount, 1, 'setup: the ponder session`s first batch is held');
+
+  engine.handlePonderSettings({ id: 'h1', type: 'ponderSettings', hidden: true });
+  engine.handlePonderSettings({ id: 'h2', type: 'ponderSettings', hidden: false });
+  const now = engine.handlePonderNow(ponderNowRequest('pn', standingAfter(reply1.san)));
+  assert.deepEqual(now, { id: 'pn', started: true });
+  await turns(20);
+  assert.equal(session.pendingCount, 1, 'the resumed session started a batch alongside the aborted one');
+
+  session.releaseOldest();
+  const pondering = engine.ponderingPromise();
+  await drainOneAtATime(session, pondering);
+  assert.equal(engine.ponderCacheSize, 1, 'the resumed session ran once the aborted one had drained');
+  assert.equal(session.maxConcurrent, 1, 'two evaluator calls were in flight at once');
+});

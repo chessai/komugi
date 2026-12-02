@@ -586,8 +586,10 @@ export class WorkerEngine {
   // Fast-mode U7 (design section 5; ticket KOM-1100): pondering settings/
   // gating (M-6/F7, default on), the cache C2 keys into, and the current
   // in-flight session's abort signal (`null` when nothing is pondering).
-  // `_ponderTask` is exposed (via `ponderingPromise()`) purely for tests --
-  // nothing here ever awaits its own ponder work.
+  // `_ponderTask` settles once every session started so far has (each is
+  // chained after the previous one), and is reset to `null` when it does;
+  // `runFast` awaits it before its first evaluator call, and
+  // `ponderingPromise()` exposes it to tests.
   private _ponderSettings: PonderSettings = { ...DEFAULT_PONDER_SETTINGS };
   private _ponderGating: PonderGating = { ...DEFAULT_PONDER_GATING };
   private _ponderCache = new PonderCache<PonderContext>();
@@ -1786,7 +1788,17 @@ export class WorkerEngine {
     const mainTableEpoch = ctx.tree.evaluations;
     const configIdentity = configIdentityString(ctx.discovery, ctx.draftmin, ctx.mlhConfig);
 
-    this._ponderTask = this.runPonderSession(ctx, predictions, signal, biasSnapshot, mainTableEpoch, configIdentity)
+    // Chained after the session this one replaces, which may have been
+    // aborted only now (a ponder hit, or `ponderNow` after gating aborted
+    // it) and still have a batch in flight on the same evaluator: this
+    // session's first batch waits for it, and a later request's
+    // `await this._ponderTask` covers both. An abort before this session
+    // starts is caught by `runPonderSession`'s own signal checks. With no
+    // session pending (`_ponderTask` null) it starts right away, as before.
+    const start = (): Promise<void> =>
+      this.runPonderSession(ctx, predictions, signal, biasSnapshot, mainTableEpoch, configIdentity);
+    const previous = this._ponderTask;
+    const task: Promise<void> = (previous === null ? start() : previous.then(start))
       // A ponder session never surfaces anywhere a real request can see it
       // (design 5.3: an aborted/failed speculative search is just
       // discarded) -- this `catch` is what keeps it from becoming an
@@ -1794,10 +1806,12 @@ export class WorkerEngine {
       .catch(() => {})
       // A session that ended on its own (every prediction searched, or an
       // evaluator error) no longer counts as pondering, so `ponderNow` can
-      // start another. A newer session's signal is left alone.
+      // start another. A newer session's signal and task are left alone.
       .then(() => {
         if (this._ponderSignal === signal) this._ponderSignal = null;
+        if (this._ponderTask === task) this._ponderTask = null;
       });
+    this._ponderTask = task;
   }
 
   // Runs the K predicted-reply searches in sequence (design 5.4: "stops
@@ -2079,10 +2093,10 @@ export class WorkerEngine {
     return { id: request.id, started: true };
   }
 
-  // Test/diagnostic only: resolves once the current ponder session (if any)
-  // has settled -- never sleeps/polls, just awaits the one promise
-  // `maybeStartPonder` already tracks. Never rejects (`runPonderSession`'s
-  // own `.catch`).
+  // Test/diagnostic only: resolves once the current ponder session (if any),
+  // and every session before it, has settled -- never sleeps/polls, just
+  // awaits the one promise `maybeStartPonder` already tracks. Never rejects
+  // (`runPonderSession`'s own `.catch`).
   async ponderingPromise(): Promise<void> {
     const task = this._ponderTask;
     if (task !== null) await task;
