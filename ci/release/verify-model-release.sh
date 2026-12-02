@@ -3,8 +3,9 @@
 # .github/workflows/attest-model-release.yml, and the same check run locally.
 # From the repo root:
 #   TAG=model-<id> WORK_DIR=<dir> [CARD_SHA256=<sha256>] [ATTEST=true] \
-#     nix shell --inputs-from . nixpkgs-test#nodejs_24 nixpkgs-test#python3 nixpkgs-test#gh \
+#     nix develop .#test -c nix shell --inputs-from . nixpkgs-test#gh \
 #     -c bash ci/release/verify-model-release.sh
+# (.#test supplies node and a python with torch, which the .pt check needs.)
 # Downloads into $WORK_DIR/assets (which must not exist yet), then writes
 # $WORK_DIR/release.json (the release as the GitHub API returns it),
 # $WORK_DIR/summary.json and $WORK_DIR/checksums.txt (sha256sum format: every
@@ -52,7 +53,8 @@ if [ -n "$CARD_SHA256" ]; then
 fi
 node ci/release/verify-model-release.mjs "${args[@]}" > "$WORK_DIR/summary.json"
 
-# The .pt is a pickle: check it names nothing beyond tensors and plain data.
+# The .pt is a pickle: check it, as zipfile and as torch's own reader read it,
+# for nothing beyond tensors and plain data.
 pt="$WORK_DIR/assets/${TAG#model-}.pt"
 if [ -f "$pt" ]; then
   python3 -I tools/check_release_pt.py "$pt"

@@ -1,9 +1,14 @@
 """tools/check_release_pt.py: a release ``.pt`` passes only as a ``torch.save``
-zip archive whose pickle names nothing beyond tensors and plain data.
+zip archive whose pickle names nothing beyond tensors and plain data, read
+both by Python's zipfile (the zip layer) and by torch's own zip reader (the
+torch layer).
 
 Accepted files are written by ``torch.save`` itself (a payload shaped like
-``release_model.release_payload_bytes``'s, and that function's own output);
-refused ones are hand-built archives and pickles.
+``release_model.release_payload_bytes``'s, that function's own output, a
+64 MiB tensor, more members than the 16-bit end record count, an unseekable
+writer); refused ones are hand-built archives and pickles, among them every
+known way to make zipfile and torch read different contents, which each
+layer must refuse on its own.
 """
 
 from __future__ import annotations
@@ -13,7 +18,10 @@ import os
 import pickle
 import re
 import struct
+import sys
 import zipfile
+import zlib
+from typing import IO, Callable, cast
 from collections import OrderedDict
 from pathlib import Path
 
@@ -189,15 +197,13 @@ def test_a_pickle_prefixed_to_a_zip_archive_is_refused(
     assert "not a zip archive" in _refused(path, capsys)
 
 
-def test_a_central_directory_offset_differential_is_refused(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
-) -> None:
-    # Archive A (data.pkl calls print), then archive B (harmless), then one
-    # end record whose central-directory offset is A's. torch's reader uses
-    # that offset as is and reads A; zipfile adds its "concat" correction
-    # (end record position - directory size - offset) to every offset and
-    # reads B, whose offsets are rebased for it.
-    a_local, a_dir, count = _split(_zip_bytes(_CALLS_PRINT + b"\x00" * 256))
+def _directory_offset_differential(a_pickle: bytes = _CALLS_PRINT) -> bytes:
+    """Archive A (data.pkl is `a_pickle`, by default one that calls print),
+    then archive B (harmless), then one end record whose central-directory
+    offset is A's. torch's reader uses that offset as is and reads A; zipfile
+    adds its "concat" correction (end record position - directory size -
+    offset) to every offset and reads B, whose offsets are rebased for it."""
+    a_local, a_dir, count = _split(_zip_bytes(a_pickle + b"\x00" * 256))
     b_local, b_dir, b_count = _split(_zip_bytes(_HARMLESS))
     assert count == b_count and len(a_dir) == len(b_dir)
     concat = len(a_dir) + len(b_local)
@@ -207,8 +213,14 @@ def test_a_central_directory_offset_differential_is_refused(
         (offset,) = struct.unpack("<I", entry[42:46])
         struct.pack_into("<I", entry, 42, len(a_local) + len(a_dir) + offset - concat)
         rebased += entry
+    return a_local + a_dir + b_local + bytes(rebased) + _eocd(count, len(a_dir), len(a_local))
+
+
+def test_a_central_directory_offset_differential_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
     path = tmp_path / "model.pt"
-    path.write_bytes(a_local + a_dir + b_local + bytes(rebased) + _eocd(count, len(a_dir), len(a_local)))
+    path.write_bytes(_directory_offset_differential())
     assert zipfile.ZipFile(path).read("archive/data.pkl") == _HARMLESS
     assert torch._C.PyTorchFileReader(str(path)).get_record("data.pkl").startswith(_CALLS_PRINT)
     assert "does not end where the end records begin" in _refused(path, capsys)
@@ -276,3 +288,239 @@ def test_zipfile_reading_another_central_directory_is_refused(
     monkeypatch.setattr(check_release_pt, "read_end_records", shifted)
     path = _save(tmp_path, _release_like_payload())
     assert "zipfile reads the central directory at byte" in _refused(path, capsys)
+
+
+def _calls_print(tag: bytes) -> bytes:
+    return b"\x80\x02cbuiltins\nprint\nX" + struct.pack("<I", len(tag)) + tag + b"\x85R."
+
+
+def _unicode_path(name: bytes, raw: bytes) -> bytes:
+    """An Info-ZIP Unicode Path extra field (0x7075) renaming `raw` to `name`."""
+    body = struct.pack("<BI", 1, zlib.crc32(raw)) + name
+    return struct.pack("<HH", 0x7075, len(body)) + body
+
+
+def _raw_zip(entries: list[dict[str, bytes]], zip64: bool = False, base: int = 0) -> bytes:
+    """A stored archive built byte by byte, with every offset shifted by
+    `base` (for placing it after `base` bytes of other data). Each entry has
+    `raw` (the name) and `data`, optionally `cd_extra` (also written to the
+    local header) and `lh_name` (a different local header name)."""
+    out = bytearray()
+    directory = bytearray()
+    for entry in entries:
+        raw, data = entry["raw"], entry["data"]
+        lh_name = entry.get("lh_name", raw)
+        extra = entry.get("cd_extra", b"")
+        crc = zlib.crc32(data)
+        offset = base + len(out)
+        out += struct.pack("<4sHHHHHIIIHH", b"PK\x03\x04", 20, 0, 0, 0, 0x21, crc, len(data), len(data), len(lh_name), len(extra))
+        out += lh_name + extra + data
+        directory += struct.pack(
+            "<4sHHHHHHIIIHHHHHII", b"PK\x01\x02", 20, 20, 0, 0, 0, 0x21, crc, len(data), len(data),
+            len(raw), len(extra), 0, 0, 0, 0, offset,
+        )
+        directory += raw + extra
+    directory_offset = base + len(out)
+    out += directory
+    count = len(entries)
+    if zip64:
+        zip64_offset = base + len(out)
+        out += struct.pack("<4sQHHIIQQQQ", b"PK\x06\x06", 44, 45, 45, 0, 0, count, count, len(directory), directory_offset)
+        out += struct.pack("<4sIQI", b"PK\x06\x07", 0, zip64_offset, 1)
+        out += struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+    else:
+        out += struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, count, count, len(directory), directory_offset, 0)
+    return bytes(out)
+
+
+_BOOKKEEPING = [{"raw": b"archive/version", "data": b"3\n"}, {"raw": b"archive/byteorder", "data": b"little"}]
+
+
+def _unicode_path_differential(zip64: bool, raw_pickle: bytes = _calls_print(b"PWNED_UPATH")) -> bytes:
+    """zipfile (3.12+) renames each entry to its Unicode Path name when the
+    CRC matches: the raw archive/data.pkl (`raw_pickle`, by default one that
+    calls print) becomes archive/data/0, and a harmless entry becomes
+    archive/data.pkl. Torch's reader ignores the field and unpickles the raw
+    archive/data.pkl."""
+    return _raw_zip([
+        {"raw": b"archive/data.pkl", "data": raw_pickle,
+         "cd_extra": _unicode_path(b"archive/data/0", b"archive/data.pkl")},
+        {"raw": b"archive/zzzzzzzz", "data": _HARMLESS,
+         "cd_extra": _unicode_path(b"archive/data.pkl", b"archive/zzzzzzzz")},
+        *_BOOKKEEPING,
+    ], zip64=zip64)
+
+
+@pytest.mark.parametrize("zip64", [False, True], ids=["zip32", "zip64"])
+def test_a_unicode_path_rename_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], zip64: bool,
+) -> None:
+    path = tmp_path / "model.pt"
+    path.write_bytes(_unicode_path_differential(zip64))
+    assert zipfile.ZipFile(path).read("archive/data.pkl") == _HARMLESS
+    assert torch._C.PyTorchFileReader(str(path)).get_record("data.pkl").startswith(_calls_print(b"PWNED_UPATH")[:20])
+    _refused(path, capsys)
+
+
+def test_a_local_header_name_mismatch_is_refused_not_a_crash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = tmp_path / "model.pt"
+    path.write_bytes(_raw_zip([{"raw": b"archive/data.pkl", "lh_name": b"archive/data.pkx", "data": _HARMLESS}, *_BOOKKEEPING]))
+    assert "refused" in _refused(path, capsys)
+
+
+_OTHER_HARMLESS = pickle.dumps({"step": 2}, protocol=2)
+
+
+def _legacy_prefixed_zip() -> bytes:
+    legacy = io.BytesIO()
+    torch.save({"step": 3}, legacy, _use_new_zipfile_serialization=False)
+    prefix = legacy.getvalue()
+    return prefix + _raw_zip([{"raw": b"archive/data.pkl", "data": _HARMLESS}, *_BOOKKEEPING], base=len(prefix))
+
+
+#: Files on which torch's reader and zipfile disagree (or zipfile fails),
+#: each of which both layers must refuse on their own.
+_READER_DIFFERENTIALS: dict[str, Callable[[], bytes]] = {
+    "prefix_polyglot": lambda: _CALLS_PRINT + _zip_bytes(_HARMLESS),
+    # The same with offsets that count the prefix, so torch's reader can open
+    # it too; torch.load still unpickles it from byte 0.
+    "prefix_polyglot_absolute": lambda: _CALLS_PRINT + _raw_zip(
+        [{"raw": b"archive/data.pkl", "data": _HARMLESS}, *_BOOKKEEPING], base=len(_CALLS_PRINT),
+    ),
+    "directory_offset": _directory_offset_differential,
+    "unicode_path": lambda: _unicode_path_differential(zip64=False),
+    "unicode_path_zip64": lambda: _unicode_path_differential(zip64=True),
+    # zipfile cuts a name at NUL; torch's lookup compares the whole raw name.
+    "nul_in_name": lambda: _raw_zip([
+        {"raw": b"archive/data.pkl\x00x", "data": _HARMLESS},
+        {"raw": b"archive/data.pkl", "data": _calls_print(b"PWNED_NUL")},
+        *_BOOKKEEPING,
+    ]),
+    # torch's record lookup ignores case.
+    "name_case": lambda: _raw_zip([{"raw": b"archive/DATA.PKL", "data": _calls_print(b"PWNED_CASE")}, *_BOOKKEEPING]),
+    "duplicate_name": lambda: _raw_zip([
+        {"raw": b"archive/data.pkl", "data": _HARMLESS},
+        {"raw": b"archive/data.pkl", "data": _calls_print(b"PWNED_DUP")},
+        *_BOOKKEEPING,
+    ]),
+    # The same differentials with only harmless pickles: each torch-layer
+    # check must hold without the pickle policy or torch.load behind it.
+    "directory_offset_harmless": lambda: _directory_offset_differential(_OTHER_HARMLESS),
+    "unicode_path_harmless": lambda: _unicode_path_differential(zip64=False, raw_pickle=_OTHER_HARMLESS),
+    "duplicate_name_identical": lambda: _raw_zip([
+        {"raw": b"archive/data.pkl", "data": _HARMLESS}, {"raw": b"archive/data.pkl", "data": _HARMLESS}, *_BOOKKEEPING,
+    ]),
+    # A legacy (non-zip) torch.save file followed by a zip archive whose
+    # offsets count it: torch.load reads the legacy part, not the zip.
+    "legacy_prefix": lambda: _legacy_prefixed_zip(),
+    # zipfile refuses to read a member whose local header names another file.
+    "local_header_name": lambda: _raw_zip([
+        {"raw": b"archive/data.pkl", "lh_name": b"archive/data.pkx", "data": _HARMLESS}, *_BOOKKEEPING,
+    ]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_READER_DIFFERENTIALS))
+def test_each_layer_alone_refuses_a_reader_differential(tmp_path: Path, case: str) -> None:
+    path = tmp_path / "model.pt"
+    path.write_bytes(_READER_DIFFERENTIALS[case]())
+    with pytest.raises(check_release_pt.PtCheckError):
+        check_release_pt.check_zip_layer(path.read_bytes())
+    with pytest.raises(check_release_pt.PtCheckError):
+        check_release_pt.check_torch_layer(path)
+
+
+class _UnseekableWriter:
+    def __init__(self) -> None:
+        self.data = bytearray()
+
+    def write(self, chunk: bytes) -> int:
+        self.data += chunk
+        return len(chunk)
+
+    def flush(self) -> None:
+        pass
+
+
+def _saved_unseekable(tmp_path: Path) -> Path:
+    writer = _UnseekableWriter()
+    torch.save({"model": {"w": torch.zeros(5)}}, cast(IO[bytes], writer))  # write and flush only
+    path = tmp_path / "model.pt"
+    path.write_bytes(bytes(writer.data))
+    return path
+
+
+@pytest.mark.parametrize("case", ["release_shaped", "tensor_64mib", "members_70000", "unseekable_writer"])
+def test_real_torch_save_output_passes_both_layers(tmp_path: Path, case: str) -> None:
+    if case == "release_shaped":
+        path = _save(tmp_path, _release_like_payload())
+    elif case == "tensor_64mib":
+        path = _save(tmp_path, {"model": {"w": torch.randn(16 * 1024 * 1024)}, "step": 1})
+        assert path.stat().st_size > 64 * 1024 * 1024
+    elif case == "members_70000":
+        # More members than the 16-bit end record count holds: only the
+        # zip64 record has the real count.
+        path = _save(tmp_path, {"model": OrderedDict((f"t{i}", torch.zeros(1)) for i in range(70000))})
+        assert path.read_bytes()[-12:-10] == b"\xff\xff"
+    else:
+        path = _saved_unseekable(tmp_path)
+    assert check_release_pt.main([str(path)]) == 0  # both layers
+
+
+def test_without_torch_the_check_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = _save(tmp_path, _release_like_payload())
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert "torch is not importable" in _refused(path, capsys)
+
+
+def test_a_central_directory_extra_field_other_than_zip64_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    extra = struct.pack("<HH", 0x5455, 5) + b"\x01\x00\x00\x00\x00"  # extended timestamp
+    path = tmp_path / "model.pt"
+    path.write_bytes(_raw_zip([{"raw": b"archive/data.pkl", "data": _HARMLESS, "cd_extra": extra}, *_BOOKKEEPING]))
+    assert "only zip64 (0x0001) is allowed" in _refused(path, capsys)
+
+
+def test_a_member_name_with_a_nul_is_refused_by_the_zip_layer(tmp_path: Path) -> None:
+    # One harmless member whose raw name zipfile cuts at the NUL.
+    path = tmp_path / "model.pt"
+    path.write_bytes(_raw_zip([{"raw": b"archive/data.pkl\x00x", "data": _HARMLESS}, *_BOOKKEEPING]))
+    assert zipfile.ZipFile(path).namelist()[0] == "archive/data.pkl"
+    with pytest.raises(check_release_pt.PtCheckError, match="reads the member named"):
+        check_release_pt.check_zip_layer(path.read_bytes())
+
+
+def test_the_torch_layer_applies_the_pickle_policy_to_torchs_data_pkl(tmp_path: Path) -> None:
+    # A float16 tensor: weights_only=True accepts torch.HalfStorage, the
+    # release policy does not.
+    path = _save(tmp_path, {"w": torch.zeros(2, dtype=torch.float16)})
+    with pytest.raises(check_release_pt.PtCheckError, match="global 'torch HalfStorage'"):
+        check_release_pt.check_torch_layer(path)
+
+
+def test_the_torch_layer_requires_torch_load_to_succeed(tmp_path: Path) -> None:
+    # The pickle refers to a tensor storage record that is missing.
+    saved = _save(tmp_path, {"w": torch.zeros(2)})
+    with zipfile.ZipFile(saved) as source:
+        members = {info.filename: source.read(info) for info in source.infolist() if not info.filename.endswith("/data/0")}
+    path = _archive(tmp_path, members)
+    with pytest.raises(check_release_pt.PtCheckError, match=r"torch\.load\(weights_only=True\) fails"):
+        check_release_pt.check_torch_layer(path)
+
+
+@pytest.mark.parametrize(("case", "message"), [
+    ("directory_offset_harmless", "read different bytes for 'data.pkl'"),
+    ("unicode_path_harmless", "disagree on the members"),
+    ("duplicate_name_identical", "lists duplicate records"),
+    ("legacy_prefix", "would not read the file as a zip archive"),
+])
+def test_the_torch_layer_refuses_harmless_differentials(tmp_path: Path, case: str, message: str) -> None:
+    path = tmp_path / "model.pt"
+    path.write_bytes(_READER_DIFFERENTIALS[case]())
+    with pytest.raises(check_release_pt.PtCheckError, match=re.escape(message)):
+        check_release_pt.check_torch_layer(path)

@@ -69,9 +69,10 @@ jobs:
           CARD_SHA256: ${{ inputs.card_sha256 }}
           ATTEST: ${{ inputs.attest }}
           WORK_DIR: ${{ runner.temp }}/model-release
-        # node, python and gh from the flake's locked nixpkgs-test input (the node publish-engine.yml uses).
+        # .#test (node, and a python with torch for the .pt check) plus gh, all from the flake's locked
+        # nixpkgs-test input.
         run: |
-          nix shell --inputs-from . nixpkgs-test#nodejs_24 nixpkgs-test#python3 nixpkgs-test#gh \
+          nix develop .#test -c nix shell --inputs-from . nixpkgs-test#gh \
             -c bash ci/release/verify-model-release.sh
           license_missing=$(jq -r .licenseMissing "$WORK_DIR/summary.json")
           immutable=$(jq -r .immutable "$WORK_DIR/summary.json")

@@ -1,36 +1,46 @@
 #!/usr/bin/env python3
 """check_release_pt.py -- check that a model release's ``.pt`` holds only
-tensors and plain data.
+tensors and plain data, read both as Python's zipfile and as torch reads it.
 
 A release ``.pt`` (``release_model.release_payload_bytes``) is a
 ``torch.save`` zip archive whose ``data.pkl`` is a pickle, and unpickling can
 call any Python callable the pickle names. The engine never reads the
 ``.pt``; it is there for Python users. What protects them is loading it with
 ``torch.load(path, weights_only=True)`` (the default since torch 2.6). This
-check is defence in depth: it reads the archive the way Python's zipfile
-does, so it first refuses the layouts known to let another zip reader, such
-as torch's, read different contents. It refuses the file unless:
+check is defence in depth for releases. It refuses the file unless both of
+its layers pass:
 
-* it starts with a zip local file header (torch.load unpickles any other
-  file from byte 0), and its end records close the file: the end of central
-  directory record is the last 22 bytes (no comment, no trailing data), a
-  zip64 locator points at the zip64 record just before it, and the central
-  directory ends where those records begin. Torch's reader uses the
-  recorded directory offset as is while zipfile corrects it by any gap it
-  finds, so the two read the same directory only when that gap is zero;
-* the central directory holds the number of entries the end records state,
-  and its first member starts at byte 0;
-* its member names are unique, all under one top-level directory, and
-  limited to ``data.pkl`` and the bookkeeping and tensor storage members
-  ``torch.save`` writes;
-* every opcode in ``data.pkl`` builds plain data (:data:`ALLOWED_OPCODES`:
-  no ``INST``, ``OBJ``, ``NEWOBJ``, ``BUILD``, ``STACK_GLOBAL`` or extension
-  codes);
-* every ``GLOBAL`` it names is in :data:`ALLOWED_GLOBALS` (``OrderedDict``,
-  the tensor rebuild function, the float32 and int64 storage types), a
-  subset of what ``torch.load(..., weights_only=True)`` accepts.
+1. The zip layer (:func:`check_zip_layer`, standard library only) reads the
+   archive with Python's zipfile. It refuses any read error, and the layouts
+   known to make zip readers disagree: no local file header at byte 0
+   (torch.load unpickles such a file from byte 0); end records that do not
+   close the file (the end of central directory record must be the last 22
+   bytes, a zip64 locator must point at the zip64 record just before it, and
+   the central directory must end where those records begin, so that
+   zipfile's offset correction is zero); an entry count other than the
+   recorded one; a first member not at byte 0; a member zipfile renames (NUL
+   truncation, an Info-ZIP Unicode Path field); and central directory extra
+   fields other than zip64 (0x0001). It then refuses duplicate names, more
+   than one top-level directory, and members other than ``data.pkl`` and the
+   bookkeeping and storage members ``torch.save`` writes, and checks
+   zipfile's ``data.pkl`` with :func:`check_pickle`.
+2. The torch layer (:func:`check_torch_layer`) reads the archive with torch's
+   own zip reader, the one ``torch.load`` uses, so it does not depend on
+   matching that reader by hand. ``torch.load`` must take its zip path for
+   the file; the reader's records must equal zipfile's members one for one,
+   in name and bytes, with unique names and a ``data.pkl``; that ``data.pkl``,
+   as torch reads it, must pass :func:`check_pickle`; and
+   ``torch.load(path, weights_only=True)`` must succeed. Without torch the
+   check fails.
 
-Standard library only (no torch). Run by ci/release/verify-model-release.sh.
+:func:`check_pickle` refuses a pickle unless every opcode builds plain data
+(:data:`ALLOWED_OPCODES`: no ``INST``, ``OBJ``, ``NEWOBJ``, ``BUILD``,
+``STACK_GLOBAL`` or extension codes) and every ``GLOBAL`` it names is in
+:data:`ALLOWED_GLOBALS` (``OrderedDict``, the tensor rebuild function, the
+float32 and int64 storage types), a subset of what
+``torch.load(..., weights_only=True)`` accepts.
+
+Run by ci/release/verify-model-release.sh inside ``nix develop .#test``.
 
 Usage: check_release_pt.py PT_PATH
 """
@@ -159,45 +169,135 @@ def check_pickle(data: bytes) -> None:
         raise PtCheckError(f"data.pkl: not a well-formed pickle ({exc})") from exc
 
 
-def check_pt(path: Path) -> None:
-    """Refuse `path` unless it is a zip archive laid out as described above,
-    of the expected members, whose ``data.pkl`` passes :func:`check_pickle`."""
-    data = path.read_bytes()
+#: Central directory extra field types a member may carry: zip64 only.
+ALLOWED_EXTRA_FIELDS: Final[frozenset[int]] = frozenset({0x0001})
+
+
+def _extra_field_types(extra: bytes) -> list[int]:
+    kinds = []
+    pos = 0
+    while pos < len(extra):
+        if pos + 4 > len(extra):
+            raise PtCheckError("a central directory extra field is truncated")
+        kind, size = struct.unpack("<HH", extra[pos:pos + 4])
+        pos += 4 + size
+        if pos > len(extra):
+            raise PtCheckError("a central directory extra field is truncated")
+        kinds.append(kind)
+    return kinds
+
+
+@dataclass(frozen=True)
+class ZipfileView:
+    """The archive as Python's zipfile reads it, in central directory order."""
+
+    start_dir: int
+    infos: list[zipfile.ZipInfo]
+    contents: list[bytes]
+
+
+def read_with_zipfile(data: bytes) -> ZipfileView:
+    """Every member and its bytes (CRC checked) as zipfile reads them; any
+    error zipfile raises becomes a refusal."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            infos = archive.infolist()
+            contents = [archive.read(info) for info in infos]
+            return ZipfileView(start_dir=archive.start_dir, infos=infos, contents=contents)
+    except Exception as exc:  # BadZipFile, RuntimeError, UnicodeDecodeError, ValueError, NotImplementedError, ...
+        raise PtCheckError(f"zipfile cannot read the archive ({type(exc).__name__}: {exc})") from exc
+
+
+def check_zip_layer(data: bytes) -> None:
+    """The zip layer: refuse `data` unless zipfile reads it as a ``torch.save``
+    archive in the layout described above, with an allowed ``data.pkl``."""
     if not data.startswith(LOCAL_HEADER_SIG):
         raise PtCheckError("not a zip archive: it does not start with a local file header")
     directory = read_end_records(data)
+    view = read_with_zipfile(data)
+    if view.start_dir != directory.offset:
+        raise PtCheckError(
+            f"zipfile reads the central directory at byte {view.start_dir}, "
+            f"the end records put it at byte {directory.offset}"
+        )
+    if len(view.infos) != directory.entries:
+        raise PtCheckError(
+            f"the central directory holds {len(view.infos)} entries, the end records say {directory.entries}"
+        )
+    if not view.infos or view.infos[0].header_offset != 0:
+        raise PtCheckError("the central directory's first member does not start at byte 0")
+    for info in view.infos:
+        if info.filename != info.orig_filename:
+            raise PtCheckError(f"zipfile reads the member named {info.orig_filename!r} as {info.filename!r}")
+        others = sorted(f"0x{kind:04x}" for kind in _extra_field_types(info.extra) if kind not in ALLOWED_EXTRA_FIELDS)
+        if others:
+            raise PtCheckError(f"member {info.filename!r} has central directory extra fields {others}; only zip64 (0x0001) is allowed")
+    names = [info.filename for info in view.infos]
+    if len(set(names)) != len(names):
+        raise PtCheckError("zip archive has duplicate member names")
+    prefixes = {name.split("/", 1)[0] for name in names}
+    if len(prefixes) != 1:
+        raise PtCheckError(f"zip archive has {len(prefixes)} top-level directories, expected 1")
+    (prefix,) = prefixes
+    for name in names:
+        rest = name[len(prefix) + 1:] if name.startswith(prefix + "/") else ""
+        if MEMBER_RE.fullmatch(rest) is None:
+            raise PtCheckError(f"zip archive has an unexpected member {name!r}")
+    pickle_name = f"{prefix}/data.pkl"
+    if pickle_name not in names:
+        raise PtCheckError(f"zip archive has no {pickle_name!r}")
+    check_pickle(view.contents[names.index(pickle_name)])
+
+
+def check_torch_layer(path: Path) -> None:
+    """The torch layer: refuse `path` unless torch's own zip reader reads the
+    same members and bytes as zipfile, its ``data.pkl`` passes
+    :func:`check_pickle`, and ``torch.load(path, weights_only=True)`` works."""
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
-    except (zipfile.BadZipFile, OSError) as exc:
-        raise PtCheckError(f"not a zip archive ({exc})") from exc
-    with archive:
-        if archive.start_dir != directory.offset:
-            raise PtCheckError(
-                f"zipfile reads the central directory at byte {archive.start_dir}, "
-                f"the end records put it at byte {directory.offset}"
-            )
-        infos = archive.infolist()
-        if len(infos) != directory.entries:
-            raise PtCheckError(
-                f"the central directory holds {len(infos)} entries, the end records say {directory.entries}"
-            )
-        if not infos or infos[0].header_offset != 0:
-            raise PtCheckError("the central directory's first member does not start at byte 0")
-        names = archive.namelist()
-        if len(set(names)) != len(names):
-            raise PtCheckError("zip archive has duplicate member names")
-        prefixes = {name.split("/", 1)[0] for name in names}
-        if len(prefixes) != 1:
-            raise PtCheckError(f"zip archive has {len(prefixes)} top-level directories, expected 1")
-        (prefix,) = prefixes
-        for name in names:
-            rest = name[len(prefix) + 1:] if name.startswith(prefix + "/") else ""
-            if MEMBER_RE.fullmatch(rest) is None:
-                raise PtCheckError(f"zip archive has an unexpected member {name!r}")
-        pickle_name = f"{prefix}/data.pkl"
-        if pickle_name not in names:
-            raise PtCheckError(f"zip archive has no {pickle_name!r}")
-        check_pickle(archive.read(pickle_name))
+        import torch
+    except ImportError as exc:
+        raise PtCheckError("torch is not importable, so its own zip reader cannot check the file") from exc
+    try:
+        with path.open("rb") as handle:
+            takes_zip_path = torch.serialization._is_zipfile(handle)
+    except Exception as exc:
+        raise PtCheckError(f"torch cannot tell whether the file is a zip archive ({type(exc).__name__}: {exc})") from exc
+    if not takes_zip_path:
+        raise PtCheckError("torch.load would not read the file as a zip archive (it would unpickle it from byte 0)")
+    try:
+        reader = torch._C.PyTorchFileReader(str(path))
+        records = list(reader.get_all_records())
+        torch_contents = [bytes(reader.get_record(name)) for name in records]
+    except Exception as exc:  # RuntimeError from miniz, UnicodeDecodeError on names, ...
+        raise PtCheckError(f"torch's zip reader cannot read the archive ({type(exc).__name__}: {exc})") from exc
+    if len(set(records)) != len(records):
+        raise PtCheckError("torch's zip reader lists duplicate records")
+    view = read_with_zipfile(path.read_bytes())
+    zip_names = [info.filename for info in view.infos]
+    prefix = zip_names[0].split("/", 1)[0] if zip_names else ""
+    torch_names = [f"{prefix}/{name}" for name in records]
+    if torch_names != zip_names:
+        mismatch = next(
+            (f"{t!r} where zipfile reads {z!r}" for t, z in zip(torch_names, zip_names) if t != z),
+            f"{len(torch_names)} records where zipfile reads {len(zip_names)} members",
+        )
+        raise PtCheckError(f"torch's zip reader and zipfile disagree on the members: torch reads {mismatch}")
+    for name, torch_bytes, zip_bytes in zip(records, torch_contents, view.contents):
+        if torch_bytes != zip_bytes:
+            raise PtCheckError(f"torch's zip reader and zipfile read different bytes for {name!r}")
+    if "data.pkl" not in records:
+        raise PtCheckError("torch's zip reader finds no data.pkl record")
+    check_pickle(torch_contents[records.index("data.pkl")])
+    try:
+        torch.load(path, map_location="cpu", weights_only=True)
+    except Exception as exc:
+        raise PtCheckError(f"torch.load(weights_only=True) fails ({type(exc).__name__}: {exc})") from exc
+
+
+def check_pt(path: Path) -> None:
+    """Refuse `path` unless both layers pass."""
+    check_zip_layer(path.read_bytes())
+    check_torch_layer(path)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

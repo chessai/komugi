@@ -93,11 +93,13 @@ Load the `.pt` with `torch.load(path, weights_only=True)`, the default since
 torch 2.6 (and use a current torch): that, not the release check, is what
 stops a tampered file from running code. Before a release is attested,
 [`tools/check_release_pt.py`](tools/check_release_pt.py) also checks the
-file, as defence in depth rather than a guarantee: it refuses the zip layouts
-known to make torch and Python's zipfile read different contents, then
-checks, in the archive as Python's zipfile reads it, that the pickle names
-nothing but `OrderedDict`, torch's tensor rebuild function and its float32
-and int64 storage types.
+file, as defence in depth rather than a guarantee, in two layers. The zip
+layer reads it with Python's zipfile and refuses the zip layouts known to
+make zip readers disagree. The torch layer reads it with torch's own zip
+reader, the one `torch.load` uses, requires the same members and bytes as
+zipfile, and requires `torch.load(path, weights_only=True)` to succeed. In
+both, the pickle may name nothing but `OrderedDict`, torch's tensor rebuild
+function and its float32 and int64 storage types.
 
 A workflow in this repository verifies each release's files and attests
 them. [CONTRIBUTING.md](CONTRIBUTING.md#verifying-a-model-release) shows how

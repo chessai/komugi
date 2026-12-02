@@ -183,11 +183,15 @@ The workflow refuses the release unless:
 - the `.onnx`, and the `.pt` when present, hash to the sha256 and size in
   the card, and the `.onnx`'s `komugi.plane_map_version` metadata equals
   the card's `planeMapVersion`;
-- the `.pt` is a zip archive with none of the layouts known to make torch
-  and Python's zipfile read different contents, and its pickle, as zipfile
-  reads it, names nothing beyond tensors and plain data
-  ([`tools/check_release_pt.py`](tools/check_release_pt.py)). This is
-  defence in depth: what protects users is loading the `.pt` with
+- the `.pt` passes both layers of
+  [`tools/check_release_pt.py`](tools/check_release_pt.py). The zip layer
+  reads it with Python's zipfile and refuses the zip layouts known to make
+  zip readers disagree (and any read error). The torch layer reads it with
+  torch's own zip reader, the one `torch.load` uses: its members must be
+  zipfile's, name for name and byte for byte, and `torch.load` with
+  `weights_only=True` must succeed. In both layers the pickle in `data.pkl`
+  may name nothing beyond tensors and plain data. This is defence in depth:
+  what protects users is loading the `.pt` with
   `torch.load(path, weights_only=True)`, the default since torch 2.6;
 - a `LICENSE` asset, if present, is byte-identical to
   `ci/release/model-release/LICENSE`;
@@ -199,7 +203,7 @@ The verification also runs locally, against any published release:
 
 ```sh
 TAG=model-<id> WORK_DIR=<new directory> CARD_SHA256=<sha256> \
-  nix shell --inputs-from . nixpkgs-test#nodejs_24 nixpkgs-test#python3 nixpkgs-test#gh \
+  nix develop .#test -c nix shell --inputs-from . nixpkgs-test#gh \
   -c bash ci/release/verify-model-release.sh
 ```
 
