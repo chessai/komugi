@@ -49,6 +49,8 @@ strict mode (`npm run typecheck:strict`).
 
 ## Pull requests
 
+- Security problems are reported privately, not in an issue or pull
+  request: see [SECURITY.md](SECURITY.md).
 - Any behaviour change needs a test. Bug fixes should add a test that fails
   without the fix.
 - Several suites compare output against recorded fixtures checked into the

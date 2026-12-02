@@ -114,6 +114,11 @@ from the `KOMUGI_V1_REFERENCE_ROOT` environment variable; without it (or
 against a tree that does not look like that engine), it reports a specific
 reason it cannot run rather than failing silently.
 
+## Security
+
+Report vulnerabilities privately, as described in [SECURITY.md](./SECURITY.md),
+not in a public issue.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE). See [NOTICE](./NOTICE) for the MIT notices
