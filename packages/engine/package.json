@@ -29,7 +29,7 @@
     "./package.json": "./package.json"
   },
   "peerDependencies": {
-    "onnxruntime-web": "^1.31.0"
+    "onnxruntime-web": "~1.31.1"
   },
   "peerDependenciesMeta": {
     "onnxruntime-web": { "optional": true }

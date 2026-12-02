@@ -12,7 +12,14 @@ npm install @komugi-ai/engine
 
 `onnxruntime-web` is an optional peer dependency, needed only if you use
 the neural search (the worker entry or the ORT helpers on the core entry).
-If you only need the rules entry, no peer dependency is required.
+If you only need the rules entry, no peer dependency is required. The
+supported range is `~1.31.1` (1.31.x from 1.31.1): that is the release the
+package is tested with, `komugi-assets` copies its runtime files by name,
+and the worker relies on its entry points and module shape.
+
+```sh
+npm install @komugi-ai/engine onnxruntime-web@~1.31.1
+```
 
 ## Entry points
 
