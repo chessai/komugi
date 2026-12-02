@@ -263,15 +263,17 @@ export type WorkerErrorCode = (typeof WORKER_ERROR_CODES)[number];
 
 export type WorkerReply = WorkerReplyOk | WorkerReplyErr;
 
-// The worker's answer to a message it could not read as a request: an
-// engine message (one with an `id` key, an engine `type` or a `fen`)
-// without a string or number `id`, or a `messageerror` (the message could
-// not be deserialized). There is no id to answer, so `id` is null; a page
-// that matches replies by id ignores it. Messages that are not engine
-// requests get no reply (a host's own listeners may handle them).
+// The worker's answer to a message it could not read as a request. There is
+// no id to answer, so `id` is null; a page that matches replies by id
+// ignores it. Sent for a `messageerror` (a message that could not be
+// deserialized), tagged `reason: 'messageerror'`, and, untagged, for a
+// message with an engine `type` ('init', 'stop', 'ponderSettings',
+// 'ponderNow') but no string or number `id`. Any other message gets no
+// reply: a host's own listeners may handle it.
 export interface WorkerUnreadableReply {
   id: null;
   err: string;
+  reason?: 'messageerror';
 }
 
 // KOM-1195 design section 2/3: `stop` is a new message shape, dispatched

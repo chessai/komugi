@@ -3,11 +3,13 @@
 // message without a string or number `id`, and had no `messageerror`
 // listener, so an init whose `modelBytes` could not be deserialized was
 // lost and KomugiClient waited out its whole init timeout. The worker now
-// answers both with `{ id: null, err }` (protocol.ts's
-// WorkerUnreadableReply), and the client fails the request that reply can
-// stand for at once: a pending init, else a search already sent. Messages
-// that are not engine requests (no `id` key, no engine `type`, no `fen`)
-// still go only to a host's own listeners.
+// answers a `messageerror` with `{ id: null, err, reason: 'messageerror' }`
+// and a message with an engine `type` but no usable id with an untagged
+// `{ id: null, err }` (protocol.ts's WorkerUnreadableReply). Any other
+// message, including a host's own `{ fen }` or `{ id }` objects, goes only
+// to a host's own listeners. The client acts only on the tagged reply, and
+// only while an init is pending (the one message it sends with a transfer
+// that can fail to deserialize); it ignores every other `{ id: null }`.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -94,13 +96,12 @@ function isUnreadableReply(value: unknown): value is { id: null; err: string } {
   return typeof value === 'object' && value !== null && (value as { id?: unknown }).id === null && typeof (value as { err?: unknown }).err === 'string';
 }
 
-test('worker: an engine message without a string or number id gets an { id: null, err } reply', () => {
+test('worker: a message with an engine type but no string or number id gets an untagged { id: null, err } reply', () => {
   const messages: unknown[] = [
     { type: 'init', modelUrl: 'model.onnx', modelSha256: 'sha-a' },
-    { fen: ADVANCED_POSITION, sims: 4 },
     { id: { nested: 1 }, type: 'stop', target: 's1' },
-    { id: true, fen: ADVANCED_POSITION, sims: 4 },
     { id: undefined, type: 'ponderSettings', enabled: false },
+    { type: 'ponderNow', fen: ADVANCED_POSITION },
   ];
   for (const message of messages) {
     const { scope, posted, send } = routingScope();
@@ -109,10 +110,11 @@ test('worker: an engine message without a string or number id gets an { id: null
     assert.equal(posted.length, 1, `${JSON.stringify(message)}: expected one reply, got ${JSON.stringify(posted)}`);
     assert.ok(isUnreadableReply(posted[0]), `${JSON.stringify(message)}: expected { id: null, err }, got ${JSON.stringify(posted[0])}`);
     assert.match((posted[0] as { err: string }).err, /no string or number id/);
+    assert.ok(!('reason' in (posted[0] as object)), `${JSON.stringify(message)}: only a messageerror reply is tagged`);
   }
 });
 
-test('worker: a messageerror gets an { id: null, err } reply', () => {
+test('worker: a messageerror gets an { id: null, err, reason: "messageerror" } reply', () => {
   const { scope, posted, messageError, listenerTypes } = routingScope();
   installWorkerHost(scope, HOST_OPTIONS);
   assert.deepEqual(listenerTypes, ['message', 'messageerror']);
@@ -120,12 +122,25 @@ test('worker: a messageerror gets an { id: null, err } reply', () => {
   assert.equal(posted.length, 1, `expected one reply, got ${JSON.stringify(posted)}`);
   assert.ok(isUnreadableReply(posted[0]), `expected { id: null, err }, got ${JSON.stringify(posted[0])}`);
   assert.match((posted[0] as { err: string }).err, /could not be deserialized/);
+  assert.equal((posted[0] as { reason?: unknown }).reason, 'messageerror');
 });
 
-test("worker: a message that is not an engine request is still left to the host's own listeners", () => {
+test("worker: a message without an engine type and without a usable id is left to the host's own listeners", () => {
   const { scope, posted, send } = routingScope();
   installWorkerHost(scope, HOST_OPTIONS);
-  for (const message of ['ping', null, 42, [1, 2], { kind: 'host-own' }, { type: 'host-own', payload: 1 }]) send(message);
+  const hostMessages: unknown[] = [
+    'ping',
+    null,
+    42,
+    [1, 2],
+    { kind: 'host-own' },
+    { type: 'host-own', payload: 1 },
+    { kind: 'legal', fen: ADVANCED_POSITION },
+    { fen: ADVANCED_POSITION, sims: 4 },
+    { id: { nested: 1 }, kind: 'host-own' },
+    { id: true, fen: ADVANCED_POSITION, sims: 4 },
+  ];
+  for (const message of hostMessages) send(message);
   assert.deepEqual(posted, []);
 });
 
@@ -201,9 +216,14 @@ function track<T>(promise: Promise<T>): { result: () => T | undefined } {
   return { result: () => result };
 }
 
-const UNREADABLE = { id: null, err: 'the worker could not read a message: the message could not be deserialized (messageerror)' };
+const UNREADABLE = { id: null, err: 'a message to the worker could not be deserialized (messageerror)', reason: 'messageerror' };
+const UNTAGGED = { id: null, err: 'init message has no string or number id' };
 
-test('client: an { id: null } reply fails a pending init at once, not at the init timeout', async () => {
+function moveReply(id: unknown): Record<string, unknown> {
+  return { id, san: 'P-5e', action: 0, stamp: 'match', stats: {}, descriptor: {} };
+}
+
+test('client: a messageerror reply fails a pending init at once, not at the init timeout', async () => {
   const w = drivenWorkers();
   const client = makeClient(w.factory);
   try {
@@ -242,27 +262,46 @@ test('client: a play waiting on init fails at once when the init is lost', async
   }
 });
 
-test('client: an { id: null } reply during a search fails that play at once; the next play starts a new worker', async () => {
+test('client: an untagged { id: null } reply during a pending init is ignored', async () => {
   const w = drivenWorkers();
   const client = makeClient(w.factory);
   try {
-    const play = track<PlayResult>(client.play({ fen: ADVANCED_POSITION, sims: 4 }));
+    const init = track<InitResult>(client.init());
+    w.deliver(UNTAGGED);
+    await tick();
+    assert.equal(init.result(), undefined, 'the init must still be pending');
+    assert.equal(client.state, 'starting');
+    w.deliver(lastInitReply(w.posted));
+    await tick();
+    assert.equal(init.result()?.status, 'ready');
+    assert.equal(w.terminated(), 0);
+  } finally {
+    client.dispose();
+  }
+});
+
+test('client: { id: null } replies during a search (tagged or not, before or after moveNow) are ignored', async () => {
+  const w = drivenWorkers();
+  const client = makeClient(w.factory);
+  try {
+    const play = track<PlayResult>(client.play({ fen: ADVANCED_POSITION, sims: 4, stoppable: true }));
     w.deliver(lastInitReply(w.posted));
     await tick();
     assert.equal(client.state, 'searching');
     w.deliver(UNREADABLE);
+    w.deliver(UNTAGGED);
     await tick();
-    const result = play.result();
-    assert.ok(result !== undefined, 'play still pending: the client is waiting for its move timer');
-    assert.equal(result.status, 'failed');
-    assert.ok(result.status === 'failed');
-    assert.equal(result.failure.code, 'worker-crash');
-    assert.equal(result.failure.stage, 'search');
-    assert.equal(w.terminated(), 1, 'the worker, which may still be searching, is terminated');
-    assert.equal(client.state, 'idle');
-
-    void client.play({ fen: ADVANCED_POSITION, sims: 4 });
-    assert.equal(w.spawned(), 2, 'the next play starts a fresh worker');
+    assert.equal(client.moveNow(), true);
+    w.deliver(UNREADABLE);
+    await tick();
+    assert.equal(play.result(), undefined, 'the search must still be pending');
+    assert.equal(client.state, 'searching');
+    const search = w.posted.filter((m) => 'fen' in m).at(-1);
+    w.deliver(moveReply(search?.id));
+    await tick();
+    assert.equal(play.result()?.status, 'move');
+    assert.equal(w.terminated(), 0, 'the worker is kept');
+    assert.equal(w.spawned(), 1);
   } finally {
     client.dispose();
   }

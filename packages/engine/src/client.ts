@@ -713,7 +713,7 @@ export class KomugiClient {
     }
     const id = (data as { id?: unknown }).id;
     if (id === null && isErrReply(data)) {
-      this.onUnreadableReply(data.err);
+      this.onUnreadableReply(data);
       return;
     }
     if (typeof id === 'string') {
@@ -789,24 +789,20 @@ export class KomugiClient {
     this.settlePlay(play, { status: 'move', reply: checked.reply });
   }
 
-  // The worker could not read one of this client's messages (protocol.ts's
-  // WorkerUnreadableReply), so that request will never be answered. While
-  // an init is pending it is the only message this worker has been sent.
-  // Otherwise a search already sent may be the lost one (or a stop or
-  // ponder message sent with it): fail it like a crash, since the worker
-  // may still be running it. With neither outstanding there is nothing to
-  // fail.
-  private onUnreadableReply(err: string): void {
-    const message = `the worker could not read a request: ${err}`;
+  // protocol.ts's WorkerUnreadableReply. Only a `messageerror` reply while
+  // an init is pending is acted on: the init is the only message this
+  // worker has been sent then, and the only one this client sends with a
+  // transfer (`modelBytes`) that can fail to deserialize, so it will never
+  // be answered. Every other `{ id: null }` reply is ignored: an untagged
+  // one answers a message this client never sends (an engine `type`
+  // without an id), and a `messageerror` outside init cannot be tied to
+  // this client's JSON-safe messages (a host may post to the same worker).
+  private onUnreadableReply(data: object): void {
+    if ((data as { reason?: unknown }).reason !== 'messageerror') return;
     const init = this.pendingInit;
-    if (init !== null && !init.settled) {
-      this.failInit(init, { code: 'worker-crash', stage: 'init', message });
-      return;
-    }
-    const play = this.pendingPlay;
-    if (play !== null && !play.settled && play.id !== null) {
-      this.failSearch(play, { code: 'worker-crash', stage: 'search', message });
-    }
+    if (init === null || init.settled) return;
+    const err = (data as { err: string }).err;
+    this.failInit(init, { code: 'worker-crash', stage: 'init', message: `the worker could not read the init message: ${err}` });
   }
 
   private onCrash(event: unknown): void {

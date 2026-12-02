@@ -148,12 +148,14 @@ function isEngineMessage(data: unknown): data is IncomingMessage {
 
 const ENGINE_MESSAGE_TYPES: ReadonlySet<unknown> = new Set(['init', 'ponderSettings', 'ponderNow', 'stop']);
 
-// An object meant as an engine request even though its `id` is unusable:
-// it has an `id` key, an engine `type`, or a search's `fen`. Anything else
-// is left to a host's own listeners, as the README allows.
-function looksLikeEngineMessage(data: unknown): data is Record<string, unknown> {
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) return false;
-  return 'id' in data || 'fen' in data || ENGINE_MESSAGE_TYPES.has((data as { type?: unknown }).type);
+// The engine's typed messages ('init', 'stop', ...) without a usable `id`
+// get an error reply. Only the `type` decides: a host's own messages may
+// carry a `fen` or an `id` key, and are left to its own listeners, as the
+// README allows.
+function engineTypeOf(data: unknown): string | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const type = (data as { type?: unknown }).type;
+  return ENGINE_MESSAGE_TYPES.has(type) ? (type as string) : null;
 }
 
 // A thrown `makeInitEnv` error may carry its own `code` (section 8's
@@ -393,9 +395,9 @@ export function installWorkerHost(scope: WorkerScopeLike, options: WorkerHostOpt
   scope.addEventListener('message', (event) => {
     const data = event.data;
     if (!isEngineMessage(data)) {
-      if (looksLikeEngineMessage(data)) {
-        const kind = typeof data.type === 'string' ? data.type : 'search';
-        const reply: WorkerUnreadableReply = { id: null, err: `${kind} message has no string or number id` };
+      const type = engineTypeOf(data);
+      if (type !== null) {
+        const reply: WorkerUnreadableReply = { id: null, err: `${type} message has no string or number id` };
         scope.postMessage(reply);
       }
       return;
@@ -448,7 +450,11 @@ export function installWorkerHost(scope: WorkerScopeLike, options: WorkerHostOpt
   // so the page does not wait out a timeout for it.
   scope.addEventListener('messageerror', (event) => {
     if ((event as { type?: unknown }).type !== 'messageerror') return;
-    const reply: WorkerUnreadableReply = { id: null, err: 'a message to the worker could not be deserialized (messageerror)' };
+    const reply: WorkerUnreadableReply = {
+      id: null,
+      err: 'a message to the worker could not be deserialized (messageerror)',
+      reason: 'messageerror',
+    };
     scope.postMessage(reply);
   });
 }

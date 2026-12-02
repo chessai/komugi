@@ -66,8 +66,10 @@ composing its own worker module instead (for example, to add its own
 message types alongside the engine's) can call `installWorkerHost(self,
 options)` (from the core entry) directly; it has no side effects of its
 own, so it can be combined with the host's own message types in the same
-file (give those messages no `id`, `fen` or engine `type`, or the engine
-answers them too; see Failure codes). `options` lets a host inject its own
+file. The engine takes any message with a string or number `id` as its
+own, and answers one whose `type` is `'init'`, `'stop'`, `'ponderSettings'`
+or `'ponderNow'` (see Failure codes); it leaves every other message to the
+host's listeners. `options` lets a host inject its own
 model fetcher, its own `onnxruntime-web` loader, or its own GPU adapter in
 place of the defaults (used by this package's own tests to run without a
 real network or a real browser).
@@ -510,7 +512,7 @@ A search sent after a failed `init` gets that `init`'s own code back
 
 - `timeout` — `init` or a search did not answer within its time budget.
 - `worker-crash` — the worker errored, could not be created, was stopped
-  mid-`init`, or could not read a request the client sent it (below).
+  mid-`init`, or could not deserialize the client's `init` message (below).
 - `illegal-reply` — the worker's reply was malformed.
 - `backend-unavailable` — a search failed without a typed worker code.
 - `incompatible-model` — a model card does not fit this engine build (wrong
@@ -526,21 +528,25 @@ A failure reply carries both a human-readable message and its code:
 { id, err: 'no init was ever sent', code: 'not-initialized' }
 ```
 
-A request to the worker never throws and never crashes the worker — every
-failure, typed or not, comes back as a reply on the same channel.
+A request with a string or number `id` never throws and never crashes the
+worker — every failure, typed or not, comes back as a reply with that `id`
+on the same channel.
 
-That includes a request the worker cannot read. An engine message without a
-string or number `id` (a message with an `id` key, an engine `type` such as
-`'init'`, or a `fen`), and a message that arrives as a `messageerror`
-because it could not be deserialized (an init whose `modelBytes` failed to
-arrive, say), are answered with `{ id: null, err }`
-(`WorkerUnreadableReply`), since there is no id to answer. Any other
-message gets no reply, so a host's own message types can share the worker.
-`KomugiClient` fails its pending `init` on such a reply at once, with
-`worker-crash`, instead of waiting out `initTimeoutMs`. With no init
-pending, it fails a search it has already sent the same way and restarts
-the worker on the next `play()`, as after a crash, because it cannot tell
-which of its messages was lost. With neither pending it ignores the reply.
+Two kinds of message have no id to answer, and get `{ id: null, err }`
+(`WorkerUnreadableReply`) instead: a message that arrives as a
+`messageerror` because it could not be deserialized (an init whose
+`modelBytes` failed to arrive, say), tagged `reason: 'messageerror'`; and,
+untagged, a message whose `type` is `'init'`, `'stop'`, `'ponderSettings'`
+or `'ponderNow'` but whose `id` is missing or not a string or number. Any
+other message without a usable `id`, including a search (`{ fen, ... }`)
+sent without one, gets no reply and is left to a host's own listeners.
+
+`KomugiClient` always sends an `id`. It acts only on a `messageerror`
+reply that arrives while its `init` is pending (the init is then the only
+message it has sent that worker, and the only one with a transfer):
+it fails that init at once with `worker-crash` instead of waiting out
+`initTimeoutMs`. It ignores every other `{ id: null }` reply, since that
+cannot be tied to one of its own messages.
 
 ## Hosting requirements
 
