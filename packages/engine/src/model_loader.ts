@@ -11,7 +11,7 @@ import type { ModelAsset, ModelCard, ModelResolution, ResolveAssetUrl, EngineCom
 import { resolveModelCard, resolveModelById } from './model_registry.ts';
 import type { KomugiModel } from './client.ts';
 import type { KomugiFailure } from './client_failures.ts';
-import { BodyCollector, MAX_UNSIZED_MODEL_BYTES, cancelInBackground } from './model_download.ts';
+import { BodyCollector, MAX_UNSIZED_MODEL_BYTES, cancelInBackground, readerOf } from './model_download.ts';
 
 export interface StreamFetchLike {
   (url: string): Promise<{
@@ -167,7 +167,7 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
     cancelInBackground(response.body);
     return tooLargeFailure();
   }
-  const reader = response.body?.getReader();
+  const reader = readerOf(response.body);
 
   if (reader === undefined) {
     let raw: ArrayBuffer;

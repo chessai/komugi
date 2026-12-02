@@ -81,6 +81,14 @@ export class BodyCollector {
   }
 }
 
+// A reader for a WHATWG stream body, or undefined: a missing body, or one
+// that is not such a stream (node-fetch v2 and some polyfills hand back a
+// Node Readable), is read with `arrayBuffer()` instead.
+export function readerOf(body: ReadableStream<Uint8Array> | null | undefined): ReadableStreamDefaultReader<Uint8Array> | undefined {
+  if (body === null || body === undefined || typeof (body as { getReader?: unknown }).getReader !== 'function') return undefined;
+  return body.getReader();
+}
+
 // Starts a stream or reader cancel without waiting for it: a cancel that
 // never settles (an injected or polyfilled stream) must not hang the
 // download. A rejection or throw is ignored.
@@ -120,7 +128,7 @@ export async function readModelBody(response: ModelResponseLike, url: string): P
     cancelInBackground(response.body);
     throw tooLargeError(url);
   }
-  const reader = response.body?.getReader();
+  const reader = readerOf(response.body);
   if (reader === undefined) {
     let raw: ArrayBuffer;
     try {
