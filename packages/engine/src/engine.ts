@@ -1232,6 +1232,11 @@ export class WorkerEngine {
     this.abortPonder();
     const run = this.queue
       .then(() => {
+        // And again once this request leaves the queue: the search ahead of
+        // it may have started a session when it replied, after this request
+        // arrived, and `runFast` would otherwise wait for that whole session.
+        // It is aborted before its first batch (one macrotask away).
+        this.abortPonder();
         // KOM-1105: validated before the ponder cache lookup AND `buildRoot`
         // (the latter re-validates inside `runFast` -> `attemptFast` ->
         // `prepareFast`, harmlessly redundant once this has already passed).

@@ -349,3 +349,71 @@ test('#5 ponderNow after gating aborted a session mid-batch: the new session wai
   assert.equal(engine.ponderCacheSize, 1, 'the resumed session ran once the aborted one had drained');
   assert.equal(session.maxConcurrent, 1, 'two evaluator calls were in flight at once');
 });
+
+// ---- 4. a queued request never waits for a session started after it arrived --
+
+test('#5 queue: a request queued behind a search does not wait for the ponder session that search starts', async () => {
+  // req1 carries history, so its reply starts a ponder session; req2 is
+  // fen-only (it starts none of its own) and is queued behind req1.
+  const req1 = baseRequest(1);
+  const req2: WorkerRequest = { id: 2, fen: BASE.fen, sims: 17, batch: 4 };
+
+  const plain = new WorkerEngine();
+  plain.handlePonderSettings({ id: 's', type: 'ponderSettings', enabled: false });
+  const plainSession = new HeldSession();
+  const plainBoth = Promise.all([plain.handleFast(req1, plainSession.run), plain.handleFast(req2, plainSession.run)]);
+  await drainOneAtATime(plainSession, plainBoth);
+  const [plain1, plain2] = await plainBoth;
+  assert.ok(isOk(plain1) && isOk(plain2));
+
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const both = Promise.all([engine.handleFast(req1, session.run), engine.handleFast(req2, session.run)]);
+  await drainOneAtATime(session, both);
+  const [reply1, reply2] = await both;
+  assert.ok(isOk(reply1) && isOk(reply2));
+  assert.equal(
+    session.calls - plainSession.calls,
+    0,
+    'evaluator calls the ponder session made while req2 waited in the queue',
+  );
+  if (isOk(reply2) && isOk(plain2)) assert.equal(reply2.action, plain2.action);
+  await engine.ponderingPromise();
+  assert.equal(engine.ponderCacheSize, 0);
+  assert.equal(session.maxConcurrent, 1);
+});
+
+test('#5 queue: a request queued behind a ponder hit does not wait for the session the hit starts', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const reply1 = engine.handleFast(baseRequest(1), session.run);
+  await drainOneAtATime(session, reply1);
+  const ok1 = await reply1;
+  assert.ok(isOk(ok1), JSON.stringify(ok1));
+  if (!isOk(ok1)) return;
+  const pondering = engine.ponderingPromise();
+  await drainOneAtATime(session, pondering);
+  assert.equal(engine.ponderCacheSize, 1, 'setup: the predicted reply is cached');
+
+  const board = gameFromHistory([...BASE.history, ok1.san]).board;
+  const predicted = predictReplies(engine.tree!.root!, ok1.action, 1)[0]!;
+  const history = [...BASE.history, ok1.san, buildSan(board, decodeAction(board, predicted).struct)];
+  const fen = boardToFen(gameFromHistory(history).board);
+  // The hit's evaluator is the one the session it starts uses; the queued
+  // request (fen-only, a miss) gets its own, so the two counts separate.
+  let sessionCalls = 0;
+  const hitEvaluator: MlhBatchEvaluator = (states) => {
+    sessionCalls += 1;
+    return session.run(states);
+  };
+  const p2 = engine.handleFast({ ...baseRequest(2), history, fen }, hitEvaluator);
+  const p3 = engine.handleFast({ id: 3, fen, sims: 17, batch: 4 }, session.run);
+  const both = Promise.all([p2, p3]);
+  await drainOneAtATime(session, both);
+  const [reply2, reply3] = await both;
+  assert.ok(isOk(reply2) && isOk(reply3));
+  assert.equal((reply2 as { stats: { pondered?: boolean } }).stats.pondered, true, 'setup: a ponder hit');
+  assert.equal(sessionCalls, 0, 'evaluator calls the hit`s ponder session made while the next request waited');
+  await engine.ponderingPromise();
+  assert.equal(session.maxConcurrent, 1);
+});
