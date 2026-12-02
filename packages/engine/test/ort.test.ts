@@ -20,11 +20,13 @@ import { loadOrtSession } from './support/ort_node.ts';
 import { FULL_REGRESSION, assertNoStrayKomVars } from './fixture.ts';
 import { parsePlaneMapVersion } from '../src/rule_features.ts';
 import type { PlaneMapVersion } from '../src/rule_features.ts';
+import { maxAbsDelta, maxExcess } from './support/tolerance.ts';
 
 const ATOL = 1e-4; // the Python ONNX exporter's / the ORT benchmark's own fixed parity tolerance (KOM-1054/KOM-1056).
 // Plus a relative term, as in numpy's allclose (|got - want| <= ATOL + RTOL * |want|): a released network's policy
-// logits reach a few hundred, where 1e-4 is a handful of float32 ULPs and summation order alone exceeds it.
-const RTOL = 1e-5;
+// logits reach a few hundred, where 1e-4 is a handful of float32 ULPs and summation order alone exceeds it (the
+// released model needs 1.8e-7 against the reference evaluator). A NaN or infinite value never passes.
+const RTOL = 2e-6;
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -63,25 +65,6 @@ function decodeFloat32(base64: string, shape: readonly number[]): Float32Array {
   const expected = shape.reduce((a, b) => a * b, 1);
   assert.equal(data.length, expected, `decodeFloat32: expected ${expected} floats, got ${data.length}`);
   return data;
-}
-
-// The largest amount by which |a - b| exceeds the relative term RTOL * |b|; compared against ATOL.
-function maxExcess(a: ArrayLike<number>, b: ArrayLike<number>): number {
-  let max = -Infinity;
-  for (let i = 0; i < a.length; i++) {
-    const excess = Math.abs(a[i] - b[i]) - RTOL * Math.abs(b[i]);
-    if (excess > max) max = excess;
-  }
-  return max;
-}
-
-function maxAbsDelta(a: ArrayLike<number>, b: ArrayLike<number>): number {
-  let max = 0;
-  for (let i = 0; i < a.length; i++) {
-    const delta = Math.abs(a[i] - b[i]);
-    if (delta > max) max = delta;
-  }
-  return max;
 }
 
 test('ORT evaluator: TS observation matches the fixture bit for bit, ORT outputs agree within 1e-4', async (t) => {
@@ -141,10 +124,10 @@ test('ORT evaluator: TS observation matches the fixture bit for bit, ORT outputs
 
     worstPolicyDelta = Math.max(worstPolicyDelta, maxAbsDelta(raw.policy, wantPolicy));
     worstWdlDelta = Math.max(worstWdlDelta, maxAbsDelta(raw.wdl, wantWdl));
-    worstMovesLeftDelta = Math.max(worstMovesLeftDelta, Math.abs(raw.movesLeft - wantMovesLeft[0]));
-    worstPolicyExcess = Math.max(worstPolicyExcess, maxExcess(raw.policy, wantPolicy));
-    worstWdlExcess = Math.max(worstWdlExcess, maxExcess(raw.wdl, wantWdl));
-    worstMovesLeftExcess = Math.max(worstMovesLeftExcess, maxExcess([raw.movesLeft], wantMovesLeft));
+    worstMovesLeftDelta = Math.max(worstMovesLeftDelta, maxAbsDelta([raw.movesLeft], wantMovesLeft));
+    worstPolicyExcess = Math.max(worstPolicyExcess, maxExcess(raw.policy, wantPolicy, RTOL));
+    worstWdlExcess = Math.max(worstWdlExcess, maxExcess(raw.wdl, wantWdl, RTOL));
+    worstMovesLeftExcess = Math.max(worstMovesLeftExcess, maxExcess([raw.movesLeft], wantMovesLeft, RTOL));
   }
 
   console.log(
