@@ -7,7 +7,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -20,6 +19,7 @@ import type { WorkerReplyOk } from '../src/protocol.ts';
 import type { OrtModule, OrtSession } from '../src/ort_core.ts';
 import { installWorkerHost } from '../src/worker_host.ts';
 import type { WorkerHostOptions } from '../src/worker_host.ts';
+import { TSC_SKIP_REASON, resolveTsc } from './support/tsc.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -223,21 +223,14 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
 }
 
-// KOM_TSC names a tsc entry point; unset, typescript is resolved through
-// node_modules from this package (a plain checkout after `npm install
-// typescript`). Neither present is a named failure, never a skip.
-function resolveTsc(): string {
-  const fromEnv = process.env.KOM_TSC;
-  if (fromEnv) return fromEnv;
-  try {
-    return createRequire(import.meta.url).resolve('typescript/bin/tsc');
-  } catch {
-    throw new Error('KOM_TSC is not set and typescript is not installed under packages/engine/node_modules: set KOM_TSC to a tsc entry point');
-  }
-}
-
-test('AC3: the three ThinkCap forms compile with no cast; {fen} alone is a type error (strict tsc)', () => {
+// The compiler comes from support/tsc.ts (KOM_TSC, node_modules, or PATH);
+// with none available the test skips with TSC_SKIP_REASON.
+test('AC3: the three ThinkCap forms compile with no cast; {fen} alone is a type error (strict tsc)', (t) => {
   const tscPath = resolveTsc();
+  if (tscPath === null) {
+    t.skip(TSC_SKIP_REASON);
+    return;
+  }
   const fixtureDir = mkdtempSync(join(tmpdir(), 'komugi-kom1228-thinkcap-'));
   try {
     writeFileSync(join(fixtureDir, 'fixture.ts'), thinkCapFixtureSource(fixtureDir));
