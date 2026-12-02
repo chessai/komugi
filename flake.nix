@@ -235,6 +235,20 @@
         mkdir -p $out && tar xzf ${ortWebTgz} -C $out --strip-components=1
       '';
 
+      # onnxruntime-web's Node build (dist/ort.node.min.mjs, which the engine's
+      # real-model tests load through ORTWEB_DIR) imports onnxruntime-common;
+      # the browser builds bundle it. Node resolves that import from the
+      # module's real path, so onnxruntime-common goes inside this copy.
+      ortCommonTgz = testPkgs.fetchurl {
+        url = "https://registry.npmjs.org/onnxruntime-common/-/onnxruntime-common-1.31.1.tgz";
+        hash = "sha512-F+nnYNiQtmNJ95V6R/isBJqiVpdANCrsMEg1OaF+Bkbl3GAtzWLR7Ng17Ld0QtYtYJyotOHPJzOQn1Y6PLZjpg==";
+      };
+      ortWebNode = testPkgs.runCommand "onnxruntime-web-1.31.1-node" { } ''
+        mkdir -p $out/node_modules/onnxruntime-common
+        tar xzf ${ortWebTgz} -C $out --strip-components=1
+        tar xzf ${ortCommonTgz} -C $out/node_modules/onnxruntime-common --strip-components=1
+      '';
+
       ciShell = testPkgs.mkShell {
         packages = [
           ciPython
@@ -247,7 +261,7 @@
         KOM_TSC = "${testPkgs.typescript}/lib/node_modules/typescript/bin/tsc";
         KOM_ORT_WEB_DIR = ortWeb;
         ORTWEB_DIR = testPkgs.linkFarm "ortweb" [
-          { name = "node_modules/onnxruntime-web"; path = ortWeb; }
+          { name = "node_modules/onnxruntime-web"; path = ortWebNode; }
         ];
         PLAYWRIGHT_BROWSERS_PATH = testPkgs.playwright-driver.browsers-chromium;
         PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";

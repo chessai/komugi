@@ -34,6 +34,7 @@ import type {
   KomugiOrtAssets,
   LevelName,
   PlayResult,
+  RulesProfile,
   TerminalReason,
 } from '../../../../packages/engine/dist/index.js';
 
@@ -90,7 +91,7 @@ async function resolveSiteAssets(): Promise<SiteAssets> {
 }
 
 type LoadedSite =
-  | { status: 'ok'; ortAssets: KomugiOrtAssets; model: KomugiModel; rules: string }
+  | { status: 'ok'; ortAssets: KomugiOrtAssets; model: KomugiModel; rules: RulesProfile }
   | { status: 'failed'; failure: KomugiFailure };
 
 async function loadSiteModel(): Promise<LoadedSite> {
@@ -147,6 +148,9 @@ async function runGame(level: LevelName, seed: number, plyCap: number): Promise<
   const log: Record<string, unknown>[] = [];
   const plies: PlyEntry[] = [];
   let reason = 'ply_cap';
+  // A play that failed, was stopped or returned an illegal move ends the game
+  // early, and the game's status is then 'failed'.
+  let failed = false;
   const t0 = performance.now();
   let client: KomugiClient | undefined;
 
@@ -164,7 +168,12 @@ async function runGame(level: LevelName, seed: number, plyCap: number): Promise<
     });
 
     const init = await client.init();
-    log.push({ event: 'init', elapsedMs: performance.now() - t0 });
+    log.push({
+      event: 'init',
+      elapsedMs: performance.now() - t0,
+      crossOriginIsolated: globalThis.crossOriginIsolated === true,
+      ...(init.status === 'ready' ? { backend: init.info.backend, threads: init.info.threads, batch: init.info.batch } : {}),
+    });
     if (init.status === 'failed') {
       log.push({ event: 'end', level, game: seed, reason: init.failure.code, plies: 0 });
       return { plies, log, status: 'failed', reason: init.failure.code };
@@ -191,6 +200,9 @@ async function runGame(level: LevelName, seed: number, plyCap: number): Promise<
         const started = performance.now();
         const playResult: PlayResult = await client.play({
           fen: preFen,
+          // Every move so far, as a host sends it (the worker replays it to
+          // the same position and keeps the repetition history).
+          history: plies.map((entry) => entry.san),
           sims: resolved.sims,
           maxMs: resolved.maxMs,
           batch: resolved.batch,
@@ -200,6 +212,9 @@ async function runGame(level: LevelName, seed: number, plyCap: number): Promise<
 
         if (playResult.status === 'move') {
           const stats = playResult.reply.stats;
+          // The page's own rules engine must agree that the reply is legal
+          // here (under the same rules), before the move is applied.
+          const legal = game.validMoves()[playResult.reply.action] === 1;
           const line: Record<string, unknown> = {
             level,
             game: seed,
@@ -209,6 +224,7 @@ async function runGame(level: LevelName, seed: number, plyCap: number): Promise<
             san: playResult.reply.san,
             rules,
             status: 'move',
+            legal,
             failure: null,
             elapsedMs,
             statsMs: stats.ms,
@@ -217,6 +233,11 @@ async function runGame(level: LevelName, seed: number, plyCap: number): Promise<
             deadlineHit: stats.deadlineHit,
           };
           log.push(line);
+          if (!legal) {
+            failed = true;
+            reason = 'illegal-reply';
+            break;
+          }
           plies.push({ side: 'komugi', preFen, action: playResult.reply.action, san: playResult.reply.san });
           game.play(playResult.reply.action);
         } else {
@@ -238,6 +259,7 @@ async function runGame(level: LevelName, seed: number, plyCap: number): Promise<
             reason = 'stopped';
           }
           log.push(line);
+          failed = true;
           break;
         }
       } else {
@@ -253,7 +275,7 @@ async function runGame(level: LevelName, seed: number, plyCap: number): Promise<
     }
 
     log.push({ event: 'end', level, game: seed, reason, plies: plies.length });
-    return { plies, log, status: 'ok', reason };
+    return { plies, log, status: failed ? 'failed' : 'ok', reason };
   } catch (error) {
     log.push({ event: 'end', level, game: seed, reason: 'error', plies: plies.length });
     return { plies, log, status: 'failed', reason: `error: ${String(error)}` };
@@ -328,10 +350,12 @@ async function crashSequence(): Promise<CrashSequenceResult> {
     const resolved = resolveLevel('casual', init.info);
     const playOpts = { fen: ADVANCED_POSITION, sims: resolved.sims, maxMs: resolved.maxMs, batch: resolved.batch, rules: site.rules };
 
-    // Post the crash mid-flight: no `await` between starting the search and
-    // posting it (crash_worker_entry.ts's own listener fires on a
-    // setTimeout(0), well before a real search on a fixture-sized model
-    // completes).
+    // Post the crash with no `await` after starting the play. play() posts
+    // its search from a microtask, so `__crash` reaches the worker first and
+    // its listener throws at once; the error event reaches the page before
+    // any reply to the search, which by then has been posted. (A crash
+    // deferred with setTimeout would lose that race on single-threaded wasm,
+    // where a search can finish without yielding to the worker's task queue.)
     const firstPlay = client.play(playOpts);
     worker.postMessage({ type: '__crash' });
     const first = await firstPlay;

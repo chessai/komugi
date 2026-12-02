@@ -49,6 +49,36 @@ locally from the repository root:
 | --- | --- |
 | engine | `nix develop .#ci -c bash ci/release/engine.sh` (build, `npm test`, `test:pack`, strict typecheck) |
 | python | `KOMUGI_GATE_SANDBOX=1 nix develop .#test -c bash ci/check.sh` (leaves out the `sandbox_unsafe` tests, which fail on a CPU-only machine) |
+| engine-full | `MODEL_DIR=<dir> nix develop .#ci -c bash ci/release/engine-full.sh` |
+| e2e | `MODEL_DIR=<dir> MOCK_PUBLIC_DIR=<dir> nix develop .#ci -c bash ci/release/e2e.sh` |
+
+The last two test the released model, the one named in
+[`ci/release/released-model.json`](ci/release/released-model.json). They
+download its card, `models.json` and `.onnx` into `MODEL_DIR` and check each
+against the sha256 committed there, and the three against each other, before
+using them (`ci/release/fetch-model.py`).
+
+- engine-full runs the files and environment of `npm run test:full`: the
+  default suite plus the cases that need a real model, against
+  onnxruntime-web 1.31.1 in Node (`test/bench.test.ts`, whose speed floor
+  depends on the machine, runs on its own after the rest). Its ONNX
+  fixture (positions, their observations from the Python encoder, and the
+  model's outputs from the `onnx` package's reference evaluator) is written
+  for the released model by `ci/release/make-onnx-fixture.py`; the other
+  fixture variables point at the samples committed under
+  `packages/engine/test/fixtures/`.
+- e2e serves a small site (`ci/release/mock-site/`) laid out with the
+  package's own `komugi-assets` command, once with the cross-origin
+  isolation headers and once without, and plays games against the model in
+  headless Chromium at the `casual` and `focused` levels
+  (`ci/release/e2e_driver.py`): every reply must be legal, return within
+  the level's time cap plus a margin, and name its backend. It also checks
+  that a forced worker crash is latched and recovered by `retry()`, and that
+  a wrong model sha256 fails `init`.
+
+When a new model release becomes the recommended one, update
+`released-model.json`: its `id`, the release's download URL, and the sha256
+of the three files.
 
 ## Code style
 

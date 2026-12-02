@@ -22,6 +22,9 @@ import { parsePlaneMapVersion } from '../src/rule_features.ts';
 import type { PlaneMapVersion } from '../src/rule_features.ts';
 
 const ATOL = 1e-4; // the Python ONNX exporter's / the ORT benchmark's own fixed parity tolerance (KOM-1054/KOM-1056).
+// Plus a relative term, as in numpy's allclose (|got - want| <= ATOL + RTOL * |want|): a released network's policy
+// logits reach a few hundred, where 1e-4 is a handful of float32 ULPs and summation order alone exceeds it.
+const RTOL = 1e-5;
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -62,6 +65,16 @@ function decodeFloat32(base64: string, shape: readonly number[]): Float32Array {
   return data;
 }
 
+// The largest amount by which |a - b| exceeds the relative term RTOL * |b|; compared against ATOL.
+function maxExcess(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  let max = -Infinity;
+  for (let i = 0; i < a.length; i++) {
+    const excess = Math.abs(a[i] - b[i]) - RTOL * Math.abs(b[i]);
+    if (excess > max) max = excess;
+  }
+  return max;
+}
+
 function maxAbsDelta(a: ArrayLike<number>, b: ArrayLike<number>): number {
   let max = 0;
   for (let i = 0; i < a.length; i++) {
@@ -96,6 +109,9 @@ test('ORT evaluator: TS observation matches the fixture bit for bit, ORT outputs
   let worstPolicyDelta = 0;
   let worstWdlDelta = 0;
   let worstMovesLeftDelta = 0;
+  let worstPolicyExcess = -Infinity;
+  let worstWdlExcess = -Infinity;
+  let worstMovesLeftExcess = -Infinity;
 
   for (const pos of fixture.positions) {
     // The Python match server's own history path (its game_from_history,
@@ -126,13 +142,17 @@ test('ORT evaluator: TS observation matches the fixture bit for bit, ORT outputs
     worstPolicyDelta = Math.max(worstPolicyDelta, maxAbsDelta(raw.policy, wantPolicy));
     worstWdlDelta = Math.max(worstWdlDelta, maxAbsDelta(raw.wdl, wantWdl));
     worstMovesLeftDelta = Math.max(worstMovesLeftDelta, Math.abs(raw.movesLeft - wantMovesLeft[0]));
+    worstPolicyExcess = Math.max(worstPolicyExcess, maxExcess(raw.policy, wantPolicy));
+    worstWdlExcess = Math.max(worstWdlExcess, maxExcess(raw.wdl, wantWdl));
+    worstMovesLeftExcess = Math.max(worstMovesLeftExcess, maxExcess([raw.movesLeft], wantMovesLeft));
   }
 
   console.log(
     `ort: positions=${fixture.positions.length} max|delta| policy=${worstPolicyDelta} ` +
       `wdl=${worstWdlDelta} moves_left=${worstMovesLeftDelta}`,
   );
-  assert.ok(worstPolicyDelta <= ATOL, `policy delta ${worstPolicyDelta} exceeds ${ATOL}`);
-  assert.ok(worstWdlDelta <= ATOL, `wdl delta ${worstWdlDelta} exceeds ${ATOL}`);
-  assert.ok(worstMovesLeftDelta <= ATOL, `moves_left delta ${worstMovesLeftDelta} exceeds ${ATOL}`);
+  const bound = `${ATOL} + ${RTOL} * |want|`;
+  assert.ok(worstPolicyExcess <= ATOL, `policy delta exceeds ${bound} (max|delta| ${worstPolicyDelta})`);
+  assert.ok(worstWdlExcess <= ATOL, `wdl delta exceeds ${bound} (max|delta| ${worstWdlDelta})`);
+  assert.ok(worstMovesLeftExcess <= ATOL, `moves_left delta exceeds ${bound} (max|delta| ${worstMovesLeftDelta})`);
 });

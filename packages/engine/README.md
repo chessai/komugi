@@ -688,9 +688,11 @@ model is committed to this package.
   installed under `node_modules`, else a `tsc` on `PATH`, and skip, saying
   so, when none is found.
 - `npm run test:full` — the same suite with `KOM_FULL_REGRESSION=1` and
-  every fixture environment variable pointed at a freshly generated,
-  full-size fixture (produced by the Komugi repository's own Python
-  tooling); nothing skips.
+  every fixture environment variable set (`KOM_MODEL` to an `.onnx` model
+  and `KOM_ONNX_FIXTURE` to inputs and outputs for it); nothing skips. The
+  repository's CI runs it against the released model with
+  `ci/release/engine-full.sh`, which writes that fixture and points the
+  other variables at the committed samples.
 - `npm run test:pack` — the packaging-only suite under `test/pack/`,
   checking what actually ships in the published tarball.
 
