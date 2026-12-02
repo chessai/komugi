@@ -189,6 +189,9 @@ pauses itself when neither is in the host's favor:
 document.addEventListener('visibilitychange', () => client.setPonder({ hidden: document.hidden }));
 ```
 
+`client.stop()` also ends the pondering, keeping the worker and its model:
+call it when the player abandons a game.
+
 ## 10. Checklist
 
 1. Run `npx @komugi-ai/engine assets <public-dir> --release-dir <dir> [--model <id>] [--webgpu]`.

@@ -216,3 +216,197 @@ test('worker host: ponderAbandon goes to the engine; without an id it gets the u
     { id: null, err: 'ponderAbandon message has no string or number id' },
   ]);
 });
+
+// ---- through KomugiClient and the real worker host, in process ---------------
+
+interface InProcessWorkers {
+  factory: KomugiWorkerFactory;
+  spawned: () => number;
+  terminated: () => number;
+  // Every message the client posted, in order, across workers.
+  posted: unknown[];
+  // Posts a message to the newest worker as a custom host would, and
+  // resolves with its reply.
+  send: (message: { id: string }) => Promise<unknown>;
+}
+
+// `installWorkerHost` behind a `KomugiWorkerLike`, every message delivered
+// one macrotask later in each direction, as a real worker's are. `intercept`
+// lets a test answer a message type itself (an older worker).
+function inProcessWorkers(
+  evaluator: MlhBatchEvaluator,
+  intercept?: (message: { id?: unknown; type?: unknown }, reply: (data: unknown) => void) => boolean,
+): InProcessWorkers {
+  let spawned = 0;
+  let terminated = 0;
+  const posted: unknown[] = [];
+  let newest: { deliver: (message: unknown) => void; waiters: Map<unknown, (data: unknown) => void> } | null = null;
+  const factory: KomugiWorkerFactory = (): KomugiWorkerLike => {
+    spawned += 1;
+    const clientListeners: Array<(event: { data: unknown }) => void> = [];
+    const hostListeners: Array<(event: { data: unknown }) => void> = [];
+    const waiters = new Map<unknown, (data: unknown) => void>();
+    let alive = true;
+    const toClient = (data: unknown): void => {
+      macrotask(() => {
+        if (!alive) return;
+        const waiter = waiters.get((data as { id?: unknown }).id);
+        if (waiter !== undefined) {
+          waiters.delete((data as { id?: unknown }).id);
+          waiter(data);
+          return;
+        }
+        for (const listener of clientListeners) listener({ data });
+      });
+    };
+    installWorkerHost(
+      {
+        addEventListener: (_type, listener) => {
+          hostListeners.push(listener);
+        },
+        postMessage: toClient,
+      },
+      { makeInitEnv: async () => fakeInitEnv(evaluator) },
+    );
+    const deliver = (message: unknown): void => {
+      macrotask(() => {
+        if (!alive) return;
+        if (intercept !== undefined && intercept(message as { id?: unknown; type?: unknown }, toClient)) return;
+        for (const listener of hostListeners) listener({ data: message });
+      });
+    };
+    newest = { deliver, waiters };
+    return {
+      postMessage(message: unknown): void {
+        posted.push(message);
+        deliver(message);
+      },
+      terminate(): void {
+        alive = false;
+        terminated += 1;
+      },
+      addEventListener(type: 'message' | 'error' | 'messageerror', listener: (event: { data: unknown } | unknown) => void): void {
+        if (type === 'message') clientListeners.push(listener as (event: { data: unknown }) => void);
+      },
+    };
+  };
+  return {
+    factory,
+    spawned: () => spawned,
+    terminated: () => terminated,
+    posted,
+    send: (message) =>
+      new Promise((resolve) => {
+        assert.ok(newest !== null, 'no worker spawned');
+        newest.waiters.set(message.id, resolve);
+        newest.deliver(message);
+      }),
+  };
+}
+
+function makeClient(workers: InProcessWorkers): InstanceType<typeof KomugiClient> {
+  return new KomugiClient({
+    createWorker: workers.factory,
+    model: { url: 'model.onnx', sha256: 'aa' },
+    ortAssets: { wasm: { mjs: 'ort.mjs', wasm: 'ort.wasm' } },
+  });
+}
+
+function typesPosted(workers: InProcessWorkers): unknown[] {
+  return workers.posted.map((message) => (message as { type?: unknown }).type ?? 'search');
+}
+
+for (const path of ['setImmediate', 'MessageChannel'] as const) {
+  test(`client stop() with nothing pending (${path}): the reply's ponder session ends within about one batch; the worker is kept`, async () => {
+    await withYieldPath(path, async () => {
+      const { own, fullPonder } = await calibrate();
+      const counted = countingEvaluator();
+      const workers = inProcessWorkers(counted.evaluator);
+      const client = makeClient(workers);
+      try {
+        const result1 = await client.play(PLAY1);
+        assert.equal(result1.status, 'move', JSON.stringify(result1));
+        if (result1.status !== 'move') return;
+        assert.equal(client.state, 'ready');
+
+        const atStop = counted.calls();
+        client.stop();
+        assert.equal(client.state, 'ready', 'stop() with nothing pending keeps the worker');
+        // Let the session run out whatever it still would.
+        for (let i = 0; i < 4 * fullPonder; i++) await nextTurn();
+        const after = counted.calls() - atStop;
+        assert.ok(after <= 2, `${after} ponder batches ran after stop() (the full session is ${fullPonder})`);
+        assert.ok(atStop - own < fullPonder, 'setup: stop() came before the session ended');
+        assert.equal(workers.terminated(), 0);
+
+        // The abandoned position cannot be resumed.
+        const now = await workers.send({ id: 'pn', type: 'ponderNow', ...standingAfter(result1.reply.san) } as { id: string });
+        assert.deepEqual(now, { id: 'pn', started: false, reason: 'no_prior_reply' });
+
+        // The next play gets a reply from the same worker, with no new init.
+        const result2 = await client.play(PLAY2);
+        assert.equal(result2.status, 'move', JSON.stringify(result2));
+        assert.equal(workers.spawned(), 1);
+        assert.deepEqual(
+          typesPosted(workers).filter((type) => type === 'init' || type === 'ponderAbandon'),
+          ['init', 'ponderAbandon'],
+        );
+      } finally {
+        client.dispose();
+      }
+    });
+  });
+}
+
+test('client stop(): while init is pending it posts nothing and the init carries on', async () => {
+  const workers = inProcessWorkers(countingEvaluator().evaluator);
+  const client = makeClient(workers);
+  try {
+    const init = client.init();
+    assert.equal(client.state, 'starting');
+    client.stop();
+    const result = await init;
+    assert.equal(result.status, 'ready', JSON.stringify(result));
+    assert.deepEqual(typesPosted(workers), ['init']);
+    assert.equal(workers.terminated(), 0);
+  } finally {
+    client.dispose();
+  }
+});
+
+test('client stop(): during a sent search it still terminates the worker', async () => {
+  const workers = inProcessWorkers(countingEvaluator().evaluator);
+  const client = makeClient(workers);
+  try {
+    assert.equal((await client.init()).status, 'ready');
+    const play = client.play(PLAY1);
+    for (let i = 0; i < 1000 && client.state !== 'searching'; i++) await nextTurn();
+    assert.equal(client.state, 'searching');
+    client.stop();
+    assert.deepEqual(await play, { status: 'stopped' });
+    assert.equal(workers.terminated(), 1);
+    assert.ok(!typesPosted(workers).includes('ponderAbandon'));
+  } finally {
+    client.dispose();
+  }
+});
+
+test('client stop(): a worker that does not know ponderAbandon (0.1.2) answers an error the client ignores', async () => {
+  const workers = inProcessWorkers(countingEvaluator().evaluator, (message, reply) => {
+    if (message.type !== 'ponderAbandon') return false;
+    reply({ id: message.id, err: `unknown message type: ${String(message.type)}` });
+    return true;
+  });
+  const client = makeClient(workers);
+  try {
+    assert.equal((await client.play(PLAY1)).status, 'move');
+    client.stop();
+    for (let i = 0; i < 20; i++) await nextTurn();
+    assert.equal(client.state, 'ready');
+    assert.equal(client.lastFailure, null);
+    assert.equal((await client.play(PLAY2)).status, 'move');
+    assert.equal(workers.spawned(), 1);
+  } finally {
+    client.dispose();
+  }
+});

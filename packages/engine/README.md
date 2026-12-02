@@ -313,13 +313,19 @@ result early and can watch it while it runs.
   holds up to `topN` entries, each with `action`, `san`, `descriptor`,
   `visits`, `wdlMean`, `prior`, `lcbEligible`, and `lcbScore`.
 - **`stop()`** means *abandon*: it settles the pending play or analysis
-  `{ status: 'stopped' }` immediately and never hands back a move. If the
-  search has already reached the worker, the worker is terminated and the
-  next `play()` starts a fresh one. A play still waiting for the worker's
-  init is settled without touching the init: it keeps running (as does a
-  warm-up `init()` with no play pending), and the next `play()` reuses that
-  worker. If that init later fails, the client latches `failed` as for any
-  failed init, and the next `play()` reports it; call `retry()` to start over.
+  `{ status: 'stopped' }` immediately and never hands back a move, and it
+  ends the worker's pondering. If the search has already reached the worker,
+  the worker is terminated and the next `play()` starts a fresh one. A play
+  still waiting for the worker's init is settled without touching the init:
+  it keeps running (as does a warm-up `init()` with no play pending), and the
+  next `play()` reuses that worker. If that init later fails, the client
+  latches `failed` as for any failed init, and the next `play()` reports it;
+  call `retry()` to start over. With the worker ready and no search sent
+  (including with no play pending, as after a reply), the worker is kept and
+  told to abandon pondering: the ponder session the last reply started ends
+  within about one batch of evaluator calls, and its results are dropped.
+  The model and the ponder settings stay, and the next `play()` needs no new
+  init. So call `stop()` when the host abandons a game, between games too.
   Use `moveNow()` when you want the search's current best move instead.
 
 For time-only play (no `sims`), see "Thinking: sims, time, or both" above.
@@ -385,6 +391,10 @@ and its own reply ponders as usual. It also starts nothing while a ponder
 session is running (`already_pondering`). Once a session has ended,
 `ponderNow` keeps the results it cached and searches only the predicted
 replies still missing, or starts nothing when none is (`already_pondered`).
+`{ id, type: 'ponderAbandon' }`, which `KomugiClient.stop()` sends, ends the
+running ponder session and drops its results and the standing position
+(`ponderNow` then answers `no_prior_reply`); the worker answers
+`{ id, wasPondering }` (see `WorkerPonderAbandonRequest`).
 
 ## Loading a model
 
