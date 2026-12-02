@@ -52,7 +52,46 @@ npm run test:pack      # checks what actually ships in the published tarball
 | `scripts/goldens/` | Generators for committed test fixtures |
 | `scripts/oracle/` | Regenerates the golden corpus under `tests/engine/goldens/` against gungi.js |
 | `tools/release_model.py`, `tools/schema_check.py` | Turn a checkpoint into a model release, and validate its schemas |
+| `tools/check_release_pt.py` | Check that a release's `.pt` pickle holds only tensors and plain data |
 | `ci/release/`, `ci/check.sh` | Release packaging and the CI baseline above |
+
+## Model releases
+
+Trained networks are published as
+[GitHub releases](https://github.com/chessai/komugi/releases) tagged
+`model-<id>`, for example `model-komugi-c6-s716400-f5c5d1a7`. Each holds:
+
+| File | Contents | Read by |
+| --- | --- | --- |
+| `<id>.onnx` | The network, exported to ONNX | `@komugi-ai/engine` |
+| `<id>.card.json` | The model card: compatibility key, sha256 and size of the `.onnx` and `.pt`, license ([schema](schemas/model-card.schema.json)) | `@komugi-ai/engine`, `komugi-assets` |
+| `models.json` | The index: the release's one model and the format it is recommended for ([schema](schemas/models-index.schema.json)) | `@komugi-ai/engine`, `komugi-assets` |
+| `<id>.pt` | The same weights as a PyTorch file | Python code only |
+| `LICENSE` | The license of the release's files: MIT | People |
+
+A host serving the engine needs only the first three files to run it (the
+command below also fetches the LICENSE):
+`npx @komugi-ai/engine assets <public-dir> --release-dir <dir>` copies the
+card, the `.onnx` and `models.json` and never reads the `.pt`, so the `.pt`
+never reaches a browser.
+
+```sh
+gh release download model-<id> --repo chessai/komugi \
+  --pattern '*.onnx' --pattern '*.card.json' --pattern models.json --pattern LICENSE
+```
+
+The `.pt` is a `torch.save` archive whose `data.pkl` member is a Python
+pickle, and unpickling can run code. It is there because the `.onnx` is an
+export: the `.pt` holds the weights in the form this repository's Python
+code loads, for analysing, fine-tuning or re-exporting the network.
+`load_release_weights` in [`tools/release_model.py`](tools/release_model.py)
+reads it with `torch.load(path, weights_only=True)` and checks its metadata,
+and `build_net` turns the result into a `KomugiNet`. Load it only with
+`weights_only=True`. It is not a training checkpoint (it has no optimiser
+state), so training does not resume from it. Before a release is attested,
+[`tools/check_release_pt.py`](tools/check_release_pt.py) checks that the
+pickle names nothing but `OrderedDict`, torch's tensor rebuild function and
+its float32 and int64 storage types.
 
 ## Comparing against an earlier engine
 

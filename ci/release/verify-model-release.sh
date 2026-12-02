@@ -3,7 +3,7 @@
 # .github/workflows/attest-model-release.yml, and the same check run locally.
 # From the repo root:
 #   TAG=model-<id> WORK_DIR=<dir> [CARD_SHA256=<sha256>] \
-#     nix shell --inputs-from . nixpkgs-test#nodejs_24 nixpkgs-test#gh \
+#     nix shell --inputs-from . nixpkgs-test#nodejs_24 nixpkgs-test#python3 nixpkgs-test#gh \
 #     -c bash ci/release/verify-model-release.sh
 # Downloads into $WORK_DIR/assets (which must not exist yet), then writes
 # $WORK_DIR/release.json (the release as the GitHub API returns it),
@@ -45,6 +45,12 @@ if [ -n "$CARD_SHA256" ]; then
   args+=(--card-sha256 "$CARD_SHA256")
 fi
 node ci/release/verify-model-release.mjs "${args[@]}" > "$WORK_DIR/summary.json"
+
+# The .pt is a pickle: check it names nothing beyond tensors and plain data.
+pt="$WORK_DIR/assets/${TAG#model-}.pt"
+if [ -f "$pt" ]; then
+  python3 -I tools/check_release_pt.py "$pt"
+fi
 
 echo "==> verify-model-release: ok, verified sha256s:"
 cat "$WORK_DIR/checksums.txt"
