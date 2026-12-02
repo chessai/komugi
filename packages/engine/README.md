@@ -149,7 +149,9 @@ uses the request's `rules` (or the engine default) exactly as before.
 Two behaviours worth knowing before wiring up a host UI:
 
 - **Threads-timeout recovery.** If a worker's threaded wasm startup does not
-  finish within `threadsTimeoutMs` (see "Hosting requirements" above), the
+  finish within the client's `threadsTimeoutMs` option (default 10 s, sent
+  with every init; it applies only with more than one thread, so only on a
+  cross-origin isolated page; see "Hosting requirements" below), the
   client relays that reply's `probeRecord` to `onProbeRecord` exactly as it
   would on a normal init, then transparently starts one fresh worker capped
   at `maxThreads: 1` and retries the same `init` — a host sees this as a
@@ -172,8 +174,8 @@ search. `{ fen }` with neither is a type error, and also a runtime rejection
 `maxMs` must be a finite number of at most 2,147,483,647 (the largest timer
 delay), and above 0 when it is the only budget; `play()` rejects anything
 else. Likewise the constructor throws a `RangeError` for an `initTimeoutMs`,
-`moveTimeoutMs` or `stopGraceMs` outside 1 to 2,147,483,647, or a
-`moveTimeoutGraceMs` outside 0 to 2,147,483,647.
+`moveTimeoutMs`, `stopGraceMs` or `threadsTimeoutMs` outside 1 to
+2,147,483,647, or a `moveTimeoutGraceMs` outside 0 to 2,147,483,647.
 
 A time-only request is resolved on the client to a node ceiling,
 `TIME_ONLY_NODE_CEILING` (20,000): the real stop is still the `maxMs`
@@ -552,7 +554,9 @@ which of its messages was lost. With neither pending it ignores the reply.
   instead of hanging forever. The host should persist the reply's
   `probeRecord` and start a *new* worker with `maxThreads: 1` — the failed
   worker cannot usefully retry itself, since the wasm runtime only reads
-  its thread count once per worker.
+  its thread count once per worker. `KomugiClient` does this itself (see
+  "Threads-timeout recovery" above) and takes `threadsTimeoutMs` as an
+  option; with the raw protocol it is a field of the `init` message.
 - A WebGPU adapter request, or a WebGPU session start (creation, warm-up
   and the probe's timing runs), that does not finish within 10 s counts as
   a WebGPU failure: `init` continues on wasm in the same worker. Importing

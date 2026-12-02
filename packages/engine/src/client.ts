@@ -115,6 +115,11 @@ export interface KomugiClientOptions {
   ortLogSeverityLevel?: number;
   onProbeRecord?: (record: BackendRecord) => void; // host persists it
   initTimeoutMs?: number; // default 60_000
+  // Forwarded as WorkerInitRequest.threadsTimeoutMs, with every init: how
+  // long a wasm start with more than one thread may take before init
+  // fails threads-timeout and the client restarts on one thread. Absent
+  // keeps the worker's default (10_000).
+  threadsTimeoutMs?: number;
   moveTimeoutGraceMs?: number; // default 5_000, added to maxMs
   moveTimeoutMs?: number; // default 60_000, used when maxMs absent
   maxConsecutiveCrashes?: number; // default 3, then the crash is latched (U3b)
@@ -295,6 +300,7 @@ export class KomugiClient {
     checkTimerOption('initTimeoutMs', options.initTimeoutMs, 1);
     checkTimerOption('moveTimeoutMs', options.moveTimeoutMs, 1);
     checkTimerOption('stopGraceMs', options.stopGraceMs, 1);
+    checkTimerOption('threadsTimeoutMs', options.threadsTimeoutMs, 1);
     checkTimerOption('moveTimeoutGraceMs', options.moveTimeoutGraceMs, 0);
     this.options = options;
     this.ponderStored = options.ponder !== undefined ? { ...options.ponder } : {};
@@ -567,6 +573,7 @@ export class KomugiClient {
     if (this.options.threads !== undefined) message.threads = this.options.threads;
     if (this.options.ortLogSeverityLevel !== undefined) message.ortLogSeverityLevel = this.options.ortLogSeverityLevel;
     if (this.maxThreads !== null) message.maxThreads = this.maxThreads;
+    if (this.options.threadsTimeoutMs !== undefined) message.threadsTimeoutMs = this.options.threadsTimeoutMs;
     const cachedRecord = this.probeRecord ?? this.options.cachedRecord;
     if (cachedRecord !== undefined) message.cachedRecord = cachedRecord;
     if (modelBytes !== undefined) message.modelBytes = modelBytes;
