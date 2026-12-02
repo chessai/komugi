@@ -1,0 +1,202 @@
+// Issue #5 (search): races in the ponder-session bookkeeping, one section
+// per race. Where ordering matters, the evaluator is a fake "session" whose
+// calls are held until the test releases them (ponder_overlap.test.ts's
+// technique); every test counts evaluator calls, never wall time.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { decodeAction } from '../src/actions.ts';
+import type { MlhBatchEvaluator } from '../src/batch_evaluator.ts';
+import { ACTION_SIZE } from '../src/constants.ts';
+import { makeFakeMlhEvaluator } from '../src/fake_evaluator.ts';
+import { boardToFen } from '../src/fen.ts';
+import { predictReplies } from '../src/ponder.ts';
+import type { WorkerPonderNowRequest, WorkerReply, WorkerRequest } from '../src/protocol.ts';
+import { gameFromHistory } from '../src/root.ts';
+import { buildSan, sanRecords } from '../src/san.ts';
+import type { MlhLeafEval } from '../src/search/mlh.ts';
+import type { MatchState } from '../src/search/state.ts';
+import { WorkerEngine } from '../src/engine.ts';
+
+function isOk(reply: WorkerReply): reply is WorkerReply & { action: number; san: string; stats: Record<string, unknown> } {
+  return !('err' in reply);
+}
+
+function fakeBatchEvaluator(): MlhBatchEvaluator {
+  const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
+  return (states) => states.map((state) => leaf(state));
+}
+
+// Every call is held until the test releases it; `inFlight`/`maxConcurrent`
+// are updated when a call is entered and left, where a real `session.run`
+// would be.
+class HeldSession {
+  calls = 0;
+  inFlight = 0;
+  maxConcurrent = 0;
+  private readonly leaf = makeFakeMlhEvaluator(ACTION_SIZE);
+  private pending: { rows: MlhLeafEval[]; resolve: (rows: MlhLeafEval[]) => void }[] = [];
+
+  run: MlhBatchEvaluator = (states: MatchState[]): Promise<MlhLeafEval[]> => {
+    this.calls += 1;
+    this.inFlight += 1;
+    this.maxConcurrent = Math.max(this.maxConcurrent, this.inFlight);
+    const rows = states.map((state) => this.leaf(state));
+    const promise = new Promise<MlhLeafEval[]>((resolve) => {
+      this.pending.push({ rows, resolve });
+    });
+    return promise.finally(() => {
+      this.inFlight -= 1;
+    });
+  };
+
+  get pendingCount(): number {
+    return this.pending.length;
+  }
+
+  releaseOldest(): void {
+    const next = this.pending.shift();
+    if (next === undefined) throw new Error('releaseOldest: no pending call');
+    next.resolve(next.rows);
+  }
+}
+
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function turns(n: number): Promise<void> {
+  for (let i = 0; i < n; i++) await nextTurn();
+}
+
+// Releases pending calls one at a time, one per macrotask (the ponder driver
+// yields a macrotask before each batch), until `until` settles.
+async function drainOneAtATime(session: HeldSession, until: Promise<unknown>): Promise<void> {
+  let settled = false;
+  until.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  let iterations = 0;
+  while (!settled) {
+    iterations += 1;
+    if (iterations > 20000) throw new Error(`drainOneAtATime: stuck, pendingCount=${session.pendingCount}`);
+    if (session.pendingCount > 0) session.releaseOldest();
+    await nextTurn();
+  }
+}
+
+async function waitForPending(session: HeldSession): Promise<void> {
+  let iterations = 0;
+  while (session.pendingCount === 0) {
+    iterations += 1;
+    if (iterations > 20000) throw new Error('waitForPending: stuck');
+    await nextTurn();
+  }
+}
+
+function buildHistory(n: number): { history: string[]; fen: string } {
+  const history: string[] = [];
+  let board = gameFromHistory(history).board;
+  for (let i = 0; i < n; i++) {
+    const records = sanRecords(board);
+    assert.ok(records.length > 0, `no legal move at ply ${i}`);
+    history.push(records[0].san);
+    board = gameFromHistory(history).board;
+  }
+  return { history, fen: boardToFen(board) };
+}
+
+const BASE = buildHistory(2);
+
+function baseRequest(id: number | string, overrides: Partial<WorkerRequest> = {}): WorkerRequest {
+  return { id, fen: BASE.fen, history: BASE.history, sims: 16, batch: 4, ...overrides };
+}
+
+function standingAfter(engineSan: string): { fen: string; history: string[] } {
+  const history = [...BASE.history, engineSan];
+  return { fen: boardToFen(gameFromHistory(history).board), history };
+}
+
+function ponderNowRequest(id: string, standing: { fen: string; history: string[] }): WorkerPonderNowRequest {
+  return { id, type: 'ponderNow', fen: standing.fen, history: standing.history };
+}
+
+// Evaluator calls `request`'s own search makes, on an engine with pondering off.
+async function countOwnCalls(request: WorkerRequest): Promise<number> {
+  const calib = new WorkerEngine();
+  calib.handlePonderSettings({ id: 'calib', type: 'ponderSettings', enabled: false });
+  const session = new HeldSession();
+  const reply = calib.handleFast(request, session.run);
+  await drainOneAtATime(session, reply);
+  assert.ok(isOk(await reply));
+  return session.calls;
+}
+
+// Runs `request` to its reply, releasing exactly its own calls, so the first
+// batch of the ponder session the reply starts stays held.
+async function replyLeavingPonderHeld(engine: WorkerEngine, session: HeldSession, request: WorkerRequest): Promise<WorkerReply> {
+  const own = await countOwnCalls(request);
+  const reply = engine.handleFast(request, session.run);
+  for (let i = 0; i < own; i++) {
+    await waitForPending(session);
+    session.releaseOldest();
+  }
+  return reply;
+}
+
+// ---- 1. a session that ended no longer counts as pondering ------------------
+
+test('#5 ponderNow: after a ponder session ran to its end, ponderNow starts a new one', async () => {
+  const engine = new WorkerEngine();
+  const reply1 = await engine.handleFast(baseRequest(1), fakeBatchEvaluator());
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await engine.ponderingPromise();
+  assert.equal(engine.ponderCacheSize, 1, 'setup: the reply`s ponder session ran to its end');
+
+  const standing = standingAfter(reply1.san);
+  assert.deepEqual(engine.handlePonderNow(ponderNowRequest('pn1', standing)), { id: 'pn1', started: true });
+  // While that session runs, a second one is still refused.
+  assert.deepEqual(engine.handlePonderNow(ponderNowRequest('pn2', standing)), {
+    id: 'pn2',
+    started: false,
+    reason: 'already_pondering',
+  });
+  await engine.ponderingPromise();
+  assert.equal(engine.ponderCacheSize, 1);
+  assert.deepEqual(engine.handlePonderNow(ponderNowRequest('pn3', standing)), { id: 'pn3', started: true });
+  await engine.ponderingPromise();
+});
+
+test('#5 ponderNow: after a ponder session failed, ponderNow starts a new one', async () => {
+  const engine = new WorkerEngine();
+  const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
+  let failing = false;
+  let failed = 0;
+  const evaluator: MlhBatchEvaluator = (states) => {
+    if (failing) {
+      failed += 1;
+      throw new Error('fake backend failure');
+    }
+    return states.map((state) => leaf(state));
+  };
+  const reply1 = await engine.handleFast(baseRequest(1), evaluator);
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  failing = true;
+  await engine.ponderingPromise();
+  assert.equal(failed, 1, 'setup: the ponder session failed on its first batch');
+  assert.equal(engine.ponderCacheSize, 0);
+
+  failing = false;
+  const now = engine.handlePonderNow(ponderNowRequest('pn', standingAfter(reply1.san)));
+  assert.deepEqual(now, { id: 'pn', started: true });
+  await engine.ponderingPromise();
+  assert.equal(engine.ponderCacheSize, 1);
+});

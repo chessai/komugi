@@ -1781,7 +1781,13 @@ export class WorkerEngine {
       // (design 5.3: an aborted/failed speculative search is just
       // discarded) -- this `catch` is what keeps it from becoming an
       // unhandled rejection, not a reply path.
-      .catch(() => {});
+      .catch(() => {})
+      // A session that ended on its own (every prediction searched, or an
+      // evaluator error) no longer counts as pondering, so `ponderNow` can
+      // start another. A newer session's signal is left alone.
+      .then(() => {
+        if (this._ponderSignal === signal) this._ponderSignal = null;
+      });
   }
 
   // Runs the K predicted-reply searches in sequence (design 5.4: "stops
