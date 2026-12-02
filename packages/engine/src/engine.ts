@@ -1258,17 +1258,8 @@ export class WorkerEngine {
     const opened = target ?? this.openStopTarget(request);
     if ('err' in opened) return Promise.resolve(opened);
     const stopTarget = opened;
-    // Design 5.3/6.3 M-4: "a real request always aborts pondering first via
-    // the same signal" -- synchronously, before this request even joins the
-    // queue, so pondering never races a real search on the one `MatchTree`.
-    this.abortPonder();
     const run = this.queue
       .then(() => {
-        // And again once this request leaves the queue: the search ahead of
-        // it may have started a session when it replied, after this request
-        // arrived, and `runFast` would otherwise wait for that whole session.
-        // It is aborted before its first batch (one macrotask away).
-        this.abortPonder();
         // KOM-1105: validated before the ponder cache lookup AND `buildRoot`
         // (the latter re-validates inside `runFast` -> `attemptFast` ->
         // `prepareFast`, harmlessly redundant once this has already passed).
@@ -1310,6 +1301,15 @@ export class WorkerEngine {
           const message = error instanceof Error ? error.message : String(error);
           return { id: request.id, err: message };
         }
+        // Design 5.3/6.3 M-4: "a real request always aborts pondering first
+        // via the same signal" -- once it has passed validation (a rejected
+        // request leaves the session running) and before anything below
+        // touches the tree, the cache or the evaluator. Done when the request
+        // leaves the queue, not when it arrives, so it also stops a session
+        // the search ahead of it started on replying: that session is aborted
+        // before its first batch (a macrotask away), and `runFast` waits for
+        // nothing more than a batch already in flight.
+        this.abortPonder();
         // Before the forced-move check, the ponder lookup (a new game must
         // never adopt a pondered tree) and `runFast`'s bias snapshot.
         if (!stopTarget.analysis) this.resetBiasOnNewGame(resolved, rulesConfig);
@@ -1411,8 +1411,8 @@ export class WorkerEngine {
     batchEvaluator: MlhBatchEvaluator,
     target: StopTarget,
   ): Promise<WorkerReply> {
-    // KOM-1102 item 3: `abortPonder()` (called synchronously by `handleFast`
-    // before this ever runs) only flips the signal `runBatchedSearchAbortable`
+    // KOM-1102 item 3: `abortPonder()` (called by `handleFast`'s queue
+    // callback before this ever runs) only flips the signal `runBatchedSearchAbortable`
     // checks before its NEXT `gen.next()` -- the batch already in flight on
     // this same ORT session when the real request arrived is still running,
     // and design 5.3's "an in-flight session.run cannot be cancelled and is

@@ -536,7 +536,7 @@ test('#5 ponderNow after gating stopped a session part-way: it searches only the
   assert.equal((ok2 as { stats: { pondered?: boolean } }).stats.pondered, true);
 });
 
-// ---- 4. a queued request never waits for a session started after it arrived --
+// ---- 4. a request aborts pondering as it leaves the queue, once it is valid --
 
 test('#5 queue: a request queued behind a search does not wait for the ponder session that search starts', async () => {
   // req1 carries history, so its reply starts a ponder session; req2 is
@@ -601,6 +601,45 @@ test('#5 queue: a request queued behind a ponder hit does not wait for the sessi
   assert.equal((reply2 as { stats: { pondered?: boolean } }).stats.pondered, true, 'setup: a ponder hit');
   assert.equal(sessionCalls, 0, 'evaluator calls the hit`s ponder session made while the next request waited');
   await engine.ponderingPromise();
+  assert.equal(session.maxConcurrent, 1);
+});
+
+test('#5 rejected request: a play rejected before searching leaves the running ponder session running', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const reply1 = await replyLeavingPonderHeld(engine, session, baseRequest(1));
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await waitForPending(session);
+  assert.equal(session.pendingCount, 1, 'setup: the ponder session`s first batch is held');
+
+  const rejected = await engine.handleFast({ ...baseRequest(2), batch: 0 }, session.run);
+  assert.ok('err' in rejected, JSON.stringify(rejected));
+  const pondering = engine.ponderingPromise();
+  await drainOneAtATime(session, pondering);
+  assert.equal(engine.ponderCacheSize, 1, 'the rejected request stopped the ponder session');
+
+  const reply3 = engine.handleFast({ ...baseRequest(3), ...afterPredictedReply(engine, reply1) }, session.run);
+  await drainOneAtATime(session, reply3);
+  const ok3 = await reply3;
+  assert.ok(isOk(ok3), JSON.stringify(ok3));
+  assert.equal((ok3 as { stats: { pondered?: boolean } }).stats.pondered, true);
+  assert.equal(session.maxConcurrent, 1);
+});
+
+test('#5 rejected request: one queued behind a search leaves the session that search starts running', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const p1 = engine.handleFast(baseRequest(1), session.run);
+  const p2 = engine.handleFast({ ...baseRequest(2), fen: 'not a fen' }, session.run);
+  const both = Promise.all([p1, p2]);
+  await drainOneAtATime(session, both);
+  const [reply1, rejected] = await both;
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  assert.ok('err' in rejected, JSON.stringify(rejected));
+  const pondering = engine.ponderingPromise();
+  await drainOneAtATime(session, pondering);
+  assert.equal(engine.ponderCacheSize, 1, 'the rejected request stopped the ponder session');
   assert.equal(session.maxConcurrent, 1);
 });
 
