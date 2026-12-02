@@ -323,9 +323,11 @@ result early and can watch it while it runs.
   call `retry()` to start over. With the worker ready and no search sent
   (including with no play pending, as after a reply), the worker is kept and
   told to abandon pondering: the ponder session the last reply started ends
-  within about one batch of evaluator calls, and its results are dropped.
+  within about one batch of evaluator calls, and its results are dropped, so
+  the next move gets no pondered result even if it is the predicted reply.
   The model and the ponder settings stay, and the next `play()` needs no new
-  init. So call `stop()` when the host abandons a game, between games too.
+  init. Call `stop()` when the host abandons a game, not between the moves of
+  a game it continues.
   Use `moveNow()` when you want the search's current best move instead.
 
 For time-only play (no `sims`), see "Thinking: sims, time, or both" above.

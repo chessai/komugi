@@ -506,7 +506,8 @@ export interface WorkerPonderNowReply {
 // search and asks for its best move so far; this has no target and drops
 // state. A worker older than this message (0.1.2 and before) answers
 // `{ id, err: 'unknown message type: ponderAbandon' }` and keeps pondering
-// until the next search or its time cap; `KomugiClient` ignores the reply.
+// until the next search or until its searches finish; `KomugiClient`
+// ignores the reply.
 export interface WorkerPonderAbandonRequest {
   id: string | number;
   type: 'ponderAbandon';
