@@ -39,6 +39,17 @@ npm run test:pack        # checks what actually ships in the published tarball
 `npm test` skips the handful of suites backed by a real ONNX model, since
 no model is committed to the package.
 
+## Continuous integration
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull
+request and every push to `main`. Each job is one command you can run
+locally from the repository root:
+
+| Job | Command |
+| --- | --- |
+| engine | `nix develop .#ci -c bash ci/release/engine.sh` (build, `npm test`, `test:pack`, strict typecheck) |
+| python | `KOMUGI_GATE_SANDBOX=1 nix develop .#test -c bash ci/check.sh` (leaves out the `sandbox_unsafe` tests, which fail on a CPU-only machine) |
+
 ## Code style
 
 Python is `mypy --strict` (see `[tool.mypy]` in `pyproject.toml`); new code

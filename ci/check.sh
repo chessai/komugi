@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # komugi CI baseline (KOM-024).
 #
-# Run from the repo root, inside the dev shell:
-#     nix develop -c bash ci/check.sh
+# Run from the repo root, inside a dev shell. CI (.github/workflows/ci.yml)
+# uses the CPU-only test shell, with KOMUGI_GATE_SANDBOX=1 (see below):
+#     nix develop .#test -c bash ci/check.sh
 set -euo pipefail
 
 # src layout: nothing is pip-installed, so the compiled extension and the

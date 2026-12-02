@@ -1,0 +1,57 @@
+# CI for pull requests and pushes to main.
+#
+# Each job runs one repository script inside a Nix dev shell, the same command a contributor runs locally
+# (CONTRIBUTING.md), so a red job reproduces with that one line:
+#   engine: nix develop .#ci -c bash ci/release/engine.sh     build, npm test, test:pack, strict typecheck
+#   python: nix develop .#test -c bash ci/check.sh            Cython build, mypy --strict, pytest, stubtest (KOMUGI_GATE_SANDBOX=1)
+#
+# Read-only token, no secrets, nothing published. Pull requests from forks run the same jobs.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A newer push to a pull request replaces its running checks; runs on main always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  engine:
+    name: engine (build, test, pack, strict typecheck)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: ci/release/engine.sh
+        env:
+          # A 4-core runner is slower than a workstation; give the no-Python meta-test room.
+          KOM_NO_PYTHON_TIMEOUT_MS: '3600000'
+        run: nix develop .#ci -c bash ci/release/engine.sh
+
+  python:
+    name: python (ci/check.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: ci/check.sh
+        env:
+          # Deselects the tests marked sandbox_unsafe (pyproject.toml), which need CUDA or a particular machine
+          # (threading, the v1 bridge's subprocesses) and fail on a CPU-only runner.
+          KOMUGI_GATE_SANDBOX: '1'
+        run: nix develop .#test -c bash ci/check.sh
