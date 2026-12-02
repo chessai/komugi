@@ -173,7 +173,13 @@ Two behaviours worth knowing before wiring up a host UI:
   would on a normal init, then transparently starts one fresh worker capped
   at `maxThreads: 1` and retries the same `init` — a host sees this as a
   slightly slower `init()`/`play()`, not a failure, unless that retry itself
-  fails.
+  fails. The init timer starts before the threads timer, so the restart
+  needs `initTimeoutMs` to be well above the threads timeout. The
+  constructor rejects a `threadsTimeoutMs` you set that is not below
+  `initTimeoutMs`, but it does not reject a short `initTimeoutMs` alone: with
+  more than one thread, an `initTimeoutMs` at or below the worker's default
+  threads timeout (10 s) leaves no time for the restart, and `init` fails
+  `timeout` instead.
 - **Crash cap.** A search-stage timeout, crash, or malformed reply restarts
   the worker automatically and keeps the client usable for the next `play()`;
   the client only gives up after `maxConsecutiveCrashes` (default 3) such
@@ -549,7 +555,10 @@ reply that arrives while its `init` is pending (the init is then the only
 message it has sent that worker, and the only one with a transfer):
 it fails that init at once with `worker-crash` instead of waiting out
 `initTimeoutMs`. It ignores every other `{ id: null }` reply, since that
-cannot be tied to one of its own messages.
+cannot be tied to one of its own messages. A `messageerror` carries no id,
+so a host that posts its own transferable to the same worker cannot be told
+apart from the init: if one of the host's messages fails to deserialize
+while the client's `init` is pending, that `init` fails too.
 
 ## Hosting requirements
 
