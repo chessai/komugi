@@ -50,8 +50,10 @@ function allocate(size: number): Uint8Array<ArrayBuffer> {
 // buffer is allocated in full up front; otherwise (a Content-Length) it
 // starts at min(size, 8 MiB) and doubles as needed, landing on `size` when
 // the body fits it, so a lying header costs at most about twice what
-// arrived. Without a usable size, chunks are kept and joined at the end.
-// `bytes()` is always a tight copy of what arrived. Every allocation
+// arrived. Without a usable size, each chunk is copied as it arrives and
+// the copies are joined at the end. Either way a source may reuse a chunk's
+// buffer once it is pushed, and `bytes()` is a tight copy of what arrived.
+// Every allocation
 // failure is an Error with code 'model-fetch'.
 export class BodyCollector {
   private buffer: Uint8Array<ArrayBuffer> | null;
@@ -71,7 +73,10 @@ export class BodyCollector {
 
   push(chunk: Uint8Array): void {
     if (this.buffer === null) {
-      this.chunks.push(chunk);
+      // Copied now: a source may reuse the chunk's buffer for the next one.
+      const copy = allocate(chunk.byteLength);
+      copy.set(chunk);
+      this.chunks.push(copy);
       this.size += chunk.byteLength;
       return;
     }
