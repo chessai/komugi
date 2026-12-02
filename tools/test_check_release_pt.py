@@ -12,6 +12,7 @@ import io
 import os
 import pickle
 import re
+import struct
 import zipfile
 from collections import OrderedDict
 from pathlib import Path
@@ -132,3 +133,146 @@ def test_a_file_that_is_not_a_zip_archive_is_refused(tmp_path: Path, capsys: pyt
 def test_a_truncated_pickle_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = _archive(tmp_path, {"archive/data.pkl": pickle.dumps({"step": 1}, protocol=2)[:-1]})
     assert "not a well-formed pickle" in _refused(path, capsys)
+
+
+#: PROTO 2, GLOBAL builtins print, BINUNICODE "PWNED", TUPLE1, REDUCE, STOP:
+#: unpickling it calls print, standing in for any callable.
+_CALLS_PRINT = b"\x80\x02cbuiltins\nprint\nX\x05\x00\x00\x00PWNED\x85R."
+_HARMLESS = pickle.dumps({"step": 1}, protocol=2)
+
+
+def _zip_bytes(data_pkl: bytes, extra_first: bool = False) -> bytes:
+    """A stored, non-zip64 archive of archive/data.pkl, byteorder and version
+    (preceded by archive/.format_version when `extra_first`)."""
+    members = [("archive/data.pkl", data_pkl), ("archive/byteorder", b"little"), ("archive/version", b"3\n")]
+    if extra_first:
+        members.insert(0, ("archive/.format_version", b"1"))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as archive:
+        for name, data in members:
+            archive.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), data)
+    return buf.getvalue()
+
+
+def _split(raw: bytes) -> tuple[bytes, bytes, int]:
+    """(local headers and data, central directory, entry count) of a non-zip64 archive."""
+    eocd = raw.rindex(b"PK\x05\x06")
+    count, size, offset = struct.unpack("<HII", raw[eocd + 10:eocd + 20])
+    return raw[:offset], raw[offset:offset + size], count
+
+
+def _directory_records(directory: bytes) -> list[bytes]:
+    records = []
+    pos = 0
+    while pos < len(directory):
+        assert directory[pos:pos + 4] == b"PK\x01\x02"
+        name_len, extra_len, comment_len = struct.unpack("<HHH", directory[pos + 28:pos + 34])
+        end = pos + 46 + name_len + extra_len + comment_len
+        records.append(directory[pos:end])
+        pos = end
+    return records
+
+
+def _eocd(count: int, size: int, offset: int) -> bytes:
+    return b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, count, count, size, offset, 0)
+
+
+def test_a_pickle_prefixed_to_a_zip_archive_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # torch.load only takes its zip path when the first 4 bytes are a local
+    # file header; otherwise it unpickles the file from byte 0. Python's
+    # zipfile skips the prefix and sees a harmless archive.
+    path = tmp_path / "model.pt"
+    path.write_bytes(_CALLS_PRINT + _zip_bytes(_HARMLESS))
+    assert zipfile.ZipFile(path).read("archive/data.pkl") == _HARMLESS
+    assert "not a zip archive" in _refused(path, capsys)
+
+
+def test_a_central_directory_offset_differential_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Archive A (data.pkl calls print), then archive B (harmless), then one
+    # end record whose central-directory offset is A's. torch's reader uses
+    # that offset as is and reads A; zipfile adds its "concat" correction
+    # (end record position - directory size - offset) to every offset and
+    # reads B, whose offsets are rebased for it.
+    a_local, a_dir, count = _split(_zip_bytes(_CALLS_PRINT + b"\x00" * 256))
+    b_local, b_dir, b_count = _split(_zip_bytes(_HARMLESS))
+    assert count == b_count and len(a_dir) == len(b_dir)
+    concat = len(a_dir) + len(b_local)
+    rebased = bytearray()
+    for record in _directory_records(b_dir):
+        entry = bytearray(record)
+        (offset,) = struct.unpack("<I", entry[42:46])
+        struct.pack_into("<I", entry, 42, len(a_local) + len(a_dir) + offset - concat)
+        rebased += entry
+    path = tmp_path / "model.pt"
+    path.write_bytes(a_local + a_dir + b_local + bytes(rebased) + _eocd(count, len(a_dir), len(a_local)))
+    assert zipfile.ZipFile(path).read("archive/data.pkl") == _HARMLESS
+    assert torch._C.PyTorchFileReader(str(path)).get_record("data.pkl").startswith(_CALLS_PRINT)
+    assert "does not end where the end records begin" in _refused(path, capsys)
+
+
+def test_trailing_data_after_the_end_record_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = tmp_path / "model.pt"
+    path.write_bytes(_zip_bytes(_HARMLESS) + b"trailing")
+    assert zipfile.ZipFile(path).read("archive/data.pkl") == _HARMLESS
+    assert "end of central directory record is not the last 22 bytes" in _refused(path, capsys)
+
+
+def test_a_local_entry_missing_from_the_central_directory_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The first local entry is left out of the central directory, so the
+    # directory's first member does not start at byte 0.
+    local, directory, count = _split(_zip_bytes(_HARMLESS, extra_first=True))
+    kept = b"".join(_directory_records(directory)[1:])
+    path = tmp_path / "model.pt"
+    path.write_bytes(local + kept + _eocd(count - 1, len(kept), len(local)))
+    assert zipfile.ZipFile(path).read("archive/data.pkl") == _HARMLESS
+    assert "first member" in _refused(path, capsys)
+
+
+def test_an_end_record_entry_count_that_disagrees_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    local, directory, count = _split(_zip_bytes(_HARMLESS))
+    path = tmp_path / "model.pt"
+    path.write_bytes(local + directory + _eocd(count + 1, len(directory), len(local)))
+    assert zipfile.ZipFile(path).read("archive/data.pkl") == _HARMLESS
+    assert "entries" in _refused(path, capsys)
+
+
+def test_a_zip64_locator_that_points_elsewhere_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # torch.save writes zip64 end records; the locator must point at the
+    # zip64 end record just before it, which is where zipfile assumes it is.
+    path = _save(tmp_path, _release_like_payload())
+    data = bytearray(path.read_bytes())
+    locator = len(data) - 22 - 20
+    assert data[locator:locator + 4] == b"PK\x06\x07"
+    (eocd64,) = struct.unpack("<Q", data[locator + 8:locator + 16])
+    struct.pack_into("<Q", data, locator + 8, eocd64 - 1)
+    path.write_bytes(bytes(data))
+    assert "zip64 locator does not point at a zip64 end record just before it" in _refused(path, capsys)
+
+
+def test_zipfile_reading_another_central_directory_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Consistency check behind read_end_records: zipfile must read the
+    # directory where the end records put it. Simulated by moving the
+    # parsed offset, since the end-record checks rule it out for real files.
+    real = check_release_pt.read_end_records
+
+    def shifted(data: bytes) -> check_release_pt.CentralDirectory:
+        found = real(data)
+        return check_release_pt.CentralDirectory(offset=found.offset + 1, size=found.size, entries=found.entries)
+
+    monkeypatch.setattr(check_release_pt, "read_end_records", shifted)
+    path = _save(tmp_path, _release_like_payload())
+    assert "zipfile reads the central directory at byte" in _refused(path, capsys)

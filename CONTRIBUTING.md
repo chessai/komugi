@@ -182,8 +182,12 @@ The workflow refuses the release unless:
 - the `.onnx`, and the `.pt` when present, hash to the sha256 and size in
   the card, and the `.onnx`'s `komugi.plane_map_version` metadata equals
   the card's `planeMapVersion`;
-- the `.pt`'s pickle names nothing beyond tensors and plain data
-  ([`tools/check_release_pt.py`](tools/check_release_pt.py));
+- the `.pt` is a zip archive with none of the layouts known to make torch
+  and Python's zipfile read different contents, and its pickle, as zipfile
+  reads it, names nothing beyond tensors and plain data
+  ([`tools/check_release_pt.py`](tools/check_release_pt.py)). This is
+  defence in depth: what protects users is loading the `.pt` with
+  `torch.load(path, weights_only=True)`, the default since torch 2.6;
 - a `LICENSE` asset, if present, is byte-identical to
   `ci/release/model-release/LICENSE`;
 - the card hashes to `card_sha256`, when given.

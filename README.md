@@ -86,12 +86,18 @@ export: the `.pt` holds the weights in the form this repository's Python
 code loads, for analysing, fine-tuning or re-exporting the network.
 `load_release_weights` in [`tools/release_model.py`](tools/release_model.py)
 reads it with `torch.load(path, weights_only=True)` and checks its metadata,
-and `build_net` turns the result into a `KomugiNet`. Load it only with
-`weights_only=True`. It is not a training checkpoint (it has no optimiser
-state), so training does not resume from it. Before a release is attested,
-[`tools/check_release_pt.py`](tools/check_release_pt.py) checks that the
-pickle names nothing but `OrderedDict`, torch's tensor rebuild function and
-its float32 and int64 storage types.
+and `build_net` turns the result into a `KomugiNet`. It is not a training
+checkpoint (it has no optimiser state), so training does not resume from it.
+
+Load the `.pt` with `torch.load(path, weights_only=True)`, the default since
+torch 2.6 (and use a current torch): that, not the release check, is what
+stops a tampered file from running code. Before a release is attested,
+[`tools/check_release_pt.py`](tools/check_release_pt.py) also checks the
+file, as defence in depth rather than a guarantee: it refuses the zip layouts
+known to make torch and Python's zipfile read different contents, then
+checks, in the archive as Python's zipfile reads it, that the pickle names
+nothing but `OrderedDict`, torch's tensor rebuild function and its float32
+and int64 storage types.
 
 A workflow in this repository verifies each release's files and attests
 them. [CONTRIBUTING.md](CONTRIBUTING.md#verifying-a-model-release) shows how
