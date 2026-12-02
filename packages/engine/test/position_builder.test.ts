@@ -276,7 +276,9 @@ test('validatePosition/buildPosition throws exactly one case per rule', () => {
 // 1, move number 0 and a drafting side with an empty hand, which the earlier
 // entries 'm8/.../M7M -/- w 3 - 1', '|M:D|8 -/- w 0 w 1' and
 // '|D:D:D|8 D0/- b 1 - 0' relied on. Their replacements keep a missing Black
-// Marshal, a White-only draft in mode 0 and a zero hand count.)
+// Marshal, a White-only draft in mode 0 and a zero hand count. Each
+// replacement was re-recorded from the Python reference: its validate_fen
+// accepts it and canonical_fen returns it unchanged.)
 const CANONICAL_FEN_ACCEPTS_BUT_ILLEGAL: string[] = [
   '9/9/9/9/9/9/9/9/M8 -/- w 3 - 1',
   'm8/9/9/9/9/9/9/9/M8 D1/- w 0 w 1',
