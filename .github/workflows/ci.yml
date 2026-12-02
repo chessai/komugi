@@ -21,7 +21,8 @@ permissions: {}
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  # A newer push to a pull request replaces its running checks; runs on main always finish.
+  # A newer push to a pull request cancels its running checks. On main a started run is not cancelled, but only
+  # the newest of the pushes waiting behind it runs (GitHub keeps one pending run per group).
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -38,8 +39,9 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - name: ci/release/engine.sh
         env:
-          # A 4-core runner is slower than a workstation; give the no-Python meta-test room.
-          KOM_NO_PYTHON_TIMEOUT_MS: '3600000'
+          # A 4-core runner is slower than a workstation; give the no-Python meta-test room (40 min, inside the
+          # job's 60).
+          KOM_NO_PYTHON_TIMEOUT_MS: '2400000'
         run: nix develop .#ci -c bash ci/release/engine.sh
 
   python:
@@ -74,7 +76,7 @@ jobs:
       - name: ci/release/engine-full.sh
         env:
           MODEL_DIR: ${{ runner.temp }}/model
-          KOM_NO_PYTHON_TIMEOUT_MS: '3600000'
+          KOM_NO_PYTHON_TIMEOUT_MS: '2400000'
         run: nix develop .#ci -c bash ci/release/engine-full.sh
 
   e2e:
