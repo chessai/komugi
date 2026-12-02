@@ -38,6 +38,15 @@ const DEFAULT_MOVE_TIMEOUT_GRACE_MS = 5_000;
 const DEFAULT_MOVE_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_CONSECUTIVE_CRASHES = 3;
 const DEFAULT_STOP_GRACE_MS = 5_000;
+// setTimeout runs NaN, Infinity and any delay above this at once.
+const MAX_TIMER_MS = 2_147_483_647;
+
+function checkTimerOption(name: string, value: unknown, min: number): void {
+  if (value === undefined) return;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > MAX_TIMER_MS) {
+    throw new RangeError(`KomugiClient: ${name} must be a number from ${min} to ${MAX_TIMER_MS} (ms), got ${String(value)}`);
+  }
+}
 
 // The minimum of a DOM `Worker` the client touches. A browser `Worker`
 // satisfies it structurally; Node tests wrap `worker_threads.Worker`
@@ -283,6 +292,10 @@ export class KomugiClient {
   private readonly pendingPonder = new Map<string, { resolve: (state: KomugiPonderState | null) => void; reject: (error: Error) => void }>();
 
   constructor(options: KomugiClientOptions) {
+    checkTimerOption('initTimeoutMs', options.initTimeoutMs, 1);
+    checkTimerOption('moveTimeoutMs', options.moveTimeoutMs, 1);
+    checkTimerOption('stopGraceMs', options.stopGraceMs, 1);
+    checkTimerOption('moveTimeoutGraceMs', options.moveTimeoutGraceMs, 0);
     this.options = options;
     this.ponderStored = options.ponder !== undefined ? { ...options.ponder } : {};
   }
@@ -326,8 +339,12 @@ export class KomugiClient {
       if (!Number.isInteger(request.sims) || request.sims <= 0) {
         return Promise.reject(new Error('KomugiClient: play() needs sims to be a positive integer'));
       }
-    } else if (!Number.isFinite(request.maxMs) || request.maxMs <= 0) {
-      return Promise.reject(new Error('KomugiClient: play() needs maxMs to be a finite positive number'));
+      // With sims, maxMs 0 stays valid (the worker accepts a 0 deadline).
+      if (request.maxMs !== undefined && (!Number.isFinite(request.maxMs) || request.maxMs < 0 || request.maxMs > MAX_TIMER_MS)) {
+        return Promise.reject(new Error(`KomugiClient: play() needs maxMs to be a finite number from 0 to ${MAX_TIMER_MS}`));
+      }
+    } else if (!Number.isFinite(request.maxMs) || request.maxMs <= 0 || request.maxMs > MAX_TIMER_MS) {
+      return Promise.reject(new Error(`KomugiClient: play() needs maxMs to be a finite positive number up to ${MAX_TIMER_MS}`));
     }
     const play: PendingPlay = {
       id: null,
@@ -604,7 +621,7 @@ export class KomugiClient {
 
     const budgetMs =
       request.maxMs !== undefined
-        ? request.maxMs + (this.options.moveTimeoutGraceMs ?? DEFAULT_MOVE_TIMEOUT_GRACE_MS)
+        ? Math.min(request.maxMs + (this.options.moveTimeoutGraceMs ?? DEFAULT_MOVE_TIMEOUT_GRACE_MS), MAX_TIMER_MS)
         : (this.options.moveTimeoutMs ?? DEFAULT_MOVE_TIMEOUT_MS);
     play.id = id;
     play.timer = globalThis.setTimeout(() => {

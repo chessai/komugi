@@ -168,6 +168,11 @@ Two behaviours worth knowing before wiring up a host UI:
 `{ maxMs }` alone — whichever of `sims` and `maxMs` is hit first stops the
 search. `{ fen }` with neither is a type error, and also a runtime rejection
 (`play() needs sims, maxMs, or both`) if it somehow reaches `play()` unchecked.
+`maxMs` must be a finite number of at most 2,147,483,647 (the largest timer
+delay), and above 0 when it is the only budget; `play()` rejects anything
+else. Likewise the constructor throws a `RangeError` for an `initTimeoutMs`,
+`moveTimeoutMs` or `stopGraceMs` outside 1 to 2,147,483,647, or a
+`moveTimeoutGraceMs` outside 0 to 2,147,483,647.
 
 A time-only request is resolved on the client to a node ceiling,
 `TIME_ONLY_NODE_CEILING` (20,000): the real stop is still the `maxMs`
