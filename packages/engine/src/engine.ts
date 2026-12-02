@@ -20,8 +20,8 @@
 import { decodeAction } from './actions.ts';
 import { BackendError, wrapMlhBatch } from './batch_evaluator.ts';
 import type { MlhBatchEvaluator } from './batch_evaluator.ts';
-import { ThreadsTimeoutError, backendCacheKey, probeBackend } from './backend.ts';
-import type { BackendKind, BackendRecord, GpuAdapterLike, GpuLike, SessionFactory, StorageLike } from './backend.ts';
+import { ThreadsTimeoutError, probeBackend } from './backend.ts';
+import type { BackendKind, BackendRecord, GpuLike, SessionFactory, StorageLike } from './backend.ts';
 import { ACTION_SIZE, ADVANCED_POSITION } from './constants.ts';
 import { boardToFen } from './fen.ts';
 import { makeFakeMlhEvaluator } from './fake_evaluator.ts';
@@ -315,20 +315,6 @@ function nextLadderRung(backend: BackendKind, threads: number): { backend: Backe
   return null;
 }
 
-// Mirrors backend.ts's own (unexported) `requestRealAdapter` closely enough
-// to recompute the SAME `backendCacheKey` a later fallback write needs --
-// two attempts, a fallback/software adapter rejected outright (design 3.2
-// step 2). Only ever called off the ladder's failure path, never on the
-// happy path, so it costs nothing when every backend keeps working.
-async function resolveAdapterForCache(gpu: GpuLike | undefined): Promise<GpuAdapterLike | null> {
-  if (!gpu) return null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const adapter = await gpu.requestAdapter();
-    if (adapter) return adapter.isFallbackAdapter ? null : adapter;
-  }
-  return null;
-}
-
 // What a successful `fallbackLadder` call hands back: the new backend/
 // threads and the evaluator already built for them, plus enough of the
 // ORIGINAL failure to format either a search reply's `fallback: "<from>:
@@ -568,15 +554,14 @@ export class WorkerEngine {
   private _threads = 1;
   private _fastEvaluator: MlhBatchEvaluator | null = null;
   private _fallbackBuilder: BatchBackendBuilder | null = null;
-  // KOM-1096 item 2: everything `writeFallbackCache` needs to recompute the
-  // SAME `backendCacheKey` `init()`'s own probe used, so a later ladder
-  // fallback (init-time session build, or mid-search) marks the one cache
-  // row that call's `probeBackend` read/wrote. `null` until `init()` runs.
+  // KOM-1096 item 2: what `writeFallbackCache` needs to mark the one cache
+  // row `init()`'s own probe read/wrote (`key` is that probe's cacheKey, so
+  // a later ladder fallback never has to ask for the adapter again; its
+  // marks keep the probe record's one-day `webgpuTimedOut` lifetime).
+  // `null` until `init()` runs.
   private _cacheCtx: {
-    gpu?: GpuLike | undefined;
-    isolated: boolean;
-    hardwareConcurrency: number;
-    modelSha256: string;
+    key: string;
+    webgpuTimedOut: boolean;
     storage?: StorageLike | undefined;
     now: () => number;
   } | null = null;
@@ -737,10 +722,8 @@ export class WorkerEngine {
       });
       this._fallbackBuilder = env.createBatchBackend;
       this._cacheCtx = {
-        gpu,
-        isolated,
-        hardwareConcurrency,
-        modelSha256: request.modelSha256,
+        key: probe.cacheKey,
+        webgpuTimedOut: probe.record.webgpuTimedOut === true,
         storage: env.storage,
         now: env.now ?? Date.now,
       };
@@ -1434,40 +1417,26 @@ export class WorkerEngine {
   }
 
   // KOM-1096 item 2 / KOM-1101: builds the record this fallback rung marks --
-  // same `backendCacheKey` `init()`'s own probe read (keyed by device shape,
-  // not by backend), so a stored `storage` row lands the next `init()` on
-  // `next` directly instead of re-probing the backend that just failed. Also
-  // the record a caller with no `storage` (a Web Worker) must relay back as
+  // same cache key `init()`'s own probe read (keyed by device shape, not by
+  // backend), so a stored `storage` row lands the next `init()` on `next`
+  // directly instead of re-probing the backend that just failed. Also the
+  // record a caller with no `storage` (a Web Worker) must relay back as
   // `probeRecord` instead -- so this always computes and returns it, and
   // only ever uses `storage` for the side effect of persisting it here too.
   // `null` only when `init()` was never called (`_cacheCtx` unset).
   private async writeFallbackCache(next: { backend: BackendKind; threads: number }): Promise<BackendRecord | null> {
     const ctx = this._cacheCtx;
     if (ctx === null) return null;
-    let record: BackendRecord;
-    let key: string;
-    try {
-      const adapter = await resolveAdapterForCache(ctx.gpu);
-      key = backendCacheKey({
-        modelSha256: ctx.modelSha256,
-        adapter,
-        hardwareConcurrency: ctx.hardwareConcurrency,
-        isolated: ctx.isolated,
-      });
-      record = {
-        backend: next.backend,
-        threads: next.threads,
-        msPerPosition: {},
-        chosenBatch: next.backend === 'wasm' && next.threads === 1 ? 1 : 4,
-        probedAt: ctx.now(),
-        key,
-      };
-    } catch {
-      // requestAdapter (or key computation) can reject/throw -- losing the
-      // cache mark only costs a re-probe next time, same tolerance as before
-      // KOM-1101 split this out of the single enclosing try/catch.
-      return null;
-    }
+    const key = ctx.key;
+    const record: BackendRecord = {
+      backend: next.backend,
+      threads: next.threads,
+      msPerPosition: {},
+      chosenBatch: next.backend === 'wasm' && next.threads === 1 ? 1 : 4,
+      probedAt: ctx.now(),
+      key,
+      ...(ctx.webgpuTimedOut ? { webgpuTimedOut: true } : {}),
+    };
     if (ctx.storage !== undefined) {
       try {
         ctx.storage.setItem(key, JSON.stringify(record));

@@ -22,6 +22,24 @@ const DEFAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 // against neither resolves nor rejects, so a plain try/catch never sees it).
 const DEFAULT_THREADS_TIMEOUT_MS = 10000;
 
+// How long requestAdapter(), and separately a WebGPU session creation +
+// warm-up + timing runs, may take before WebGPU counts as failed and the
+// probe moves on to wasm. Loading the WebGPU build (SessionFactory.loadWebgpu)
+// is not counted. Its own constant, not threadsTimeoutMs: that one carries
+// the threads-timeout contract (typed error, fresh worker), while a WebGPU
+// stall falls back in place. Same 10 s scale; all three bounded steps
+// together (30 s) stay under KomugiClient's default 60 s init timeout.
+const DEFAULT_WEBGPU_TIMEOUT_MS = 10000;
+
+// Lifetime of a record flagged `webgpuTimedOut`: a stall can be transient
+// (cold GPU process, busy machine), so WebGPU is retried after a day rather
+// than after maxAgeMs.
+const WEBGPU_TIMEOUT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+// backendCacheKey's adapter id when requestAdapter() did not answer in time.
+// Real ids are `vendor/architecture`, so it cannot collide with one.
+const ADAPTER_TIMEOUT_ID = 'timeout';
+
 // Structural shape of a WebGPU adapter -- only the two fields this module
 // reads (navigator.gpu's real GPUAdapter has many more).
 export interface GpuAdapterLike {
@@ -41,6 +59,10 @@ export interface GpuLike {
 export interface ProbeSession {
   warmup(bucket: number): Promise<void>;
   run(batch: number): Promise<void>;
+  // Frees the session. Called only on a WebGPU session the probe gave up on
+  // (it started, or its pending warm-up/timing run settled, after the
+  // WebGPU timeout).
+  release?(): Promise<void> | void;
 }
 
 // Builds the two candidate sessions. `setNumThreads` is called exactly once,
@@ -51,6 +73,10 @@ export interface SessionFactory {
   setNumThreads(threads: number): void;
   createWebgpu(): Promise<ProbeSession>;
   createWasm(): Promise<ProbeSession>;
+  // Optional: loads what `createWebgpu` needs (the WebGPU build). The probe
+  // awaits it before starting the WebGPU timeout, so a slow download is not
+  // taken for a stalled GPU.
+  loadWebgpu?(): Promise<void>;
 }
 
 export interface StorageLike {
@@ -80,6 +106,10 @@ export interface BackendRecord {
   // KOM-1098: the device-shape key this record was probed under, so a
   // relayed record (`cachedRecord`) from another device/model is a miss.
   key?: string;
+  // Set on a record written by a probe in which a WebGPU step timed out (or
+  // that skipped the adapter because an earlier request had timed out).
+  // Such a record expires after one day instead of `maxAgeMs`.
+  webgpuTimedOut?: boolean;
 }
 
 export interface ProbeResult extends BackendRecord {
@@ -113,9 +143,13 @@ export interface ProbeOptions {
   // before it is declared hung. Default DEFAULT_THREADS_TIMEOUT_MS. Never
   // applied at threads === 1 (no timer is even created).
   threadsTimeoutMs?: number | undefined;
-  // Test seam: overrides the timer backing the threads-timeout race, so
-  // tests can observe/short-circuit it without a real setTimeout. Returns a
-  // canceller; the default implementation wraps setTimeout/clearTimeout.
+  // How long requestAdapter(), and separately the WebGPU session creation +
+  // warm-up (fresh or cached), may take before WebGPU counts as failed and
+  // the probe falls back to wasm. Default DEFAULT_WEBGPU_TIMEOUT_MS.
+  webgpuTimeoutMs?: number | undefined;
+  // Test seam: overrides the timer backing the threads-timeout and WebGPU
+  // timeout races, so tests can observe/short-circuit them without a real
+  // setTimeout. Returns a canceller; the default wraps setTimeout/clearTimeout.
   setTimer?: ((callback: () => void, ms: number) => () => void) | undefined;
 }
 
@@ -176,6 +210,7 @@ function defaultSetTimer(callback: () => void, ms: number): () => void {
 // On timeout, builds and persists the KOM-1096 failure mark and rejects with
 // `ThreadsTimeoutError` carrying it; the timer is always cleared on the
 // `work` path, win or lose, so a settled probe never leaves a timer pending.
+// `webgpuTimedOut` is copied onto the mark (see BackendRecord).
 async function withThreadsTimeout<T>(
   threads: number,
   timeoutMs: number,
@@ -183,13 +218,22 @@ async function withThreadsTimeout<T>(
   key: string,
   now: () => number,
   storage: StorageLike | undefined,
+  webgpuTimedOut: boolean,
   work: () => Promise<T>,
 ): Promise<T> {
   if (threads <= 1) return work();
   const timer: { cancel: (() => void) | null } = { cancel: null };
   const timeout = new Promise<never>((_, reject) => {
     timer.cancel = setTimer(() => {
-      const record: BackendRecord = { backend: 'wasm', threads: 1, msPerPosition: {}, chosenBatch: 1, probedAt: now(), key };
+      const record: BackendRecord = {
+        backend: 'wasm',
+        threads: 1,
+        msPerPosition: {},
+        chosenBatch: 1,
+        probedAt: now(),
+        key,
+        ...timeoutFlag(webgpuTimedOut),
+      };
       writeCache(storage, key, record);
       reject(new ThreadsTimeoutError(record));
     }, timeoutMs);
@@ -213,25 +257,114 @@ export function backendCacheKey(opts: {
   const adapterId = opts.adapter
     ? `${opts.adapter.info?.vendor ?? 'unknown'}/${opts.adapter.info?.architecture ?? 'unknown'}`
     : 'none';
+  return cacheKeyWith(opts, adapterId);
+}
+
+function cacheKeyWith(
+  opts: { modelSha256: string; hardwareConcurrency: number; isolated: boolean },
+  adapterId: string,
+): string {
   return `komugi.backend.v1:${opts.modelSha256}:${adapterId}:${opts.hardwareConcurrency}:${opts.isolated}`;
+}
+
+const TIMED_OUT: unique symbol = Symbol('timed out');
+
+// Races `work` against a `ms` timer; the timer is cleared either way.
+// `onTimeout` runs inside the timer callback, before anything awaiting the
+// race resumes.
+async function raceTimer<T>(
+  work: Promise<T>,
+  ms: number,
+  setTimer: (callback: () => void, ms: number) => () => void,
+  onTimeout?: () => void,
+): Promise<T | typeof TIMED_OUT> {
+  const timer: { cancel: (() => void) | null } = { cancel: null };
+  const timeout = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer.cancel = setTimer(() => {
+      onTimeout?.();
+      resolve(TIMED_OUT);
+    }, ms);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    timer.cancel?.();
+  }
 }
 
 // requestAdapter retry (design 3.2 step 2): the first call can return null
 // under headless Chromium and some drivers; a second call after a microtask
 // has been observed to succeed. A fallback/software adapter is never used
 // regardless of which attempt returned it -- it is a real, non-null
-// response, just not one the ladder is allowed to pick.
-async function requestRealAdapter(gpu: GpuLike | undefined): Promise<GpuAdapterLike | null> {
-  if (!gpu) return null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const adapter = await gpu.requestAdapter();
-    if (adapter) return adapter.isFallbackAdapter ? null : adapter;
+// response, just not one the ladder is allowed to pick. Both attempts
+// together are bounded by `timeoutMs`; a rejection or a timeout means "no
+// adapter" (`timedOut` tells the two apart for the cache key).
+async function requestRealAdapter(
+  gpu: GpuLike | undefined,
+  timeoutMs: number,
+  setTimer: (callback: () => void, ms: number) => () => void,
+): Promise<{ adapter: GpuAdapterLike | null; timedOut: boolean }> {
+  if (!gpu) return { adapter: null, timedOut: false };
+  const request = (async (): Promise<GpuAdapterLike | null> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const adapter = await gpu.requestAdapter();
+      if (adapter) return adapter.isFallbackAdapter ? null : adapter;
+    }
+    return null;
+  })();
+  try {
+    const adapter = await raceTimer(request, timeoutMs, setTimer);
+    return adapter === TIMED_OUT ? { adapter: null, timedOut: true } : { adapter, timedOut: false };
+  } catch {
+    return { adapter: null, timedOut: false };
   }
-  return null;
 }
 
 async function warmupAll(session: ProbeSession): Promise<void> {
   for (const bucket of BUCKETS) await session.warmup(bucket);
+}
+
+function releaseQuietly(session: ProbeSession): void {
+  try {
+    void Promise.resolve(session.release?.()).catch(() => undefined);
+  } catch {
+    // best effort: the session is abandoned either way
+  }
+}
+
+function timeoutFlag(webgpuTimedOut: boolean): { webgpuTimedOut?: boolean } {
+  return webgpuTimedOut ? { webgpuTimedOut: true } : {};
+}
+
+// Loads the WebGPU build (untimed), then creates, warms and `measure`s a
+// WebGPU session within `timeoutMs`; TIMED_OUT on timeout. After the timeout
+// no further warm-up or run starts, and the session is released as soon as
+// it exists and nothing of it is pending. Errors propagate as before.
+async function startWebgpu<T>(
+  factory: SessionFactory,
+  timeoutMs: number,
+  setTimer: (callback: () => void, ms: number) => () => void,
+  measure: (session: ProbeSession) => Promise<T>,
+): Promise<T | typeof TIMED_OUT> {
+  await factory.loadWebgpu?.();
+  const state = { timedOut: false };
+  const work = (async (): Promise<T> => {
+    const session = await factory.createWebgpu();
+    const stopped = (): Promise<never> => Promise.reject(new Error('backend.ts: WebGPU start timed out'));
+    const guarded: ProbeSession = {
+      warmup: (bucket) => (state.timedOut ? stopped() : session.warmup(bucket)),
+      run: (batch) => (state.timedOut ? stopped() : session.run(batch)),
+    };
+    try {
+      await warmupAll(guarded);
+      return await measure(guarded);
+    } finally {
+      if (state.timedOut) releaseQuietly(session);
+    }
+  })();
+  return raceTimer(work, timeoutMs, setTimer, () => {
+    state.timedOut = true;
+  });
 }
 
 // Median of 3 per-position timings at `batch` (design 3.2 step 3/4: "times 3
@@ -254,18 +387,6 @@ async function medianMsPerPosition(
   return samples[1]!;
 }
 
-async function createChosenSession(
-  factory: SessionFactory,
-  backend: BackendKind,
-  adapter: GpuAdapterLike | null,
-): Promise<ProbeSession> {
-  if (backend === 'webgpu') {
-    if (!adapter) throw new Error('backend.ts: cached backend is webgpu but no real adapter is available');
-    return factory.createWebgpu();
-  }
-  return factory.createWasm();
-}
-
 // wasm's operating batch: on 1 thread batching buys nothing (design
 // preamble), so B4 only when multi-thread is actually in play.
 function wasmBatch(threads: number): number {
@@ -285,7 +406,10 @@ function isFailureMark(record: BackendRecord): boolean {
 // WebGPU only when a real adapter was obtained. A wasm failure at threads >
 // 1 yields a threads=1 failure mark (numThreads is read once per worker, so
 // the 1-thread retry is the builder's / next start's job) unless WebGPU
-// already measured fine.
+// already measured fine. A WebGPU start (creation, warm-up, timing) that
+// stalls past `webgpuTimeoutMs` counts as a WebGPU failure, and every record
+// this probe returns then carries `webgpuTimedOut` (as it does when the
+// caller passes `webgpuTimedOut` in).
 async function runProbe(
   factory: SessionFactory,
   adapter: GpuAdapterLike | null,
@@ -293,15 +417,20 @@ async function runProbe(
   now: () => number,
   key: string,
   threadsTimeoutMs: number,
+  webgpuTimeoutMs: number,
   setTimer: (callback: () => void, ms: number) => () => void,
   storage: StorageLike | undefined,
+  webgpuTimedOut: boolean,
 ): Promise<BackendRecord> {
   let webgpu: BackendTiming | undefined;
+  let timedOut = webgpuTimedOut;
   if (adapter) {
     try {
-      const session = await factory.createWebgpu();
-      await warmupAll(session);
-      webgpu = { batch: WEBGPU_BATCH, msPerPosition: await medianMsPerPosition(session, WEBGPU_BATCH, now) };
+      const measured = await startWebgpu(factory, webgpuTimeoutMs, setTimer, (session) =>
+        medianMsPerPosition(session, WEBGPU_BATCH, now),
+      );
+      if (measured === TIMED_OUT) timedOut = true;
+      else webgpu = { batch: WEBGPU_BATCH, msPerPosition: measured };
     } catch {
       webgpu = undefined; // session creation, warm-up or timing failed -> fall through to wasm
     }
@@ -310,7 +439,7 @@ async function runProbe(
   let wasm: BackendTiming | undefined;
   const batch = wasmBatch(threads);
   try {
-    const wasmSession = await withThreadsTimeout(threads, threadsTimeoutMs, setTimer, key, now, storage, async () => {
+    const wasmSession = await withThreadsTimeout(threads, threadsTimeoutMs, setTimer, key, now, storage, timedOut, async () => {
       const session = await factory.createWasm();
       await warmupAll(session);
       return session;
@@ -323,7 +452,7 @@ async function runProbe(
     if (error instanceof ThreadsTimeoutError) throw error;
     if (webgpu === undefined) {
       if (threads <= 1) throw error;
-      return { backend: 'wasm', threads: 1, msPerPosition: {}, chosenBatch: 1, probedAt: now(), key };
+      return { backend: 'wasm', threads: 1, msPerPosition: {}, chosenBatch: 1, probedAt: now(), key, ...timeoutFlag(timedOut) };
     }
   }
 
@@ -352,6 +481,7 @@ async function runProbe(
     probedAt: now(),
     timings,
     key,
+    ...timeoutFlag(timedOut),
   };
 }
 
@@ -391,43 +521,65 @@ function relayedRecord(record: BackendRecord | null | undefined, key: string): B
 // change is meant to take effect at the next worker start (S-2), which this
 // call represents. Exception (KOM-1096 known gap, KOM-1098): a failure
 // mark's threads is a ceiling, so after a multi-thread failure the next
-// start stays at 1 thread until the mark expires.
+// start stays at 1 thread until the mark expires. Likewise a requestAdapter()
+// that timed out keys its record ADAPTER_TIMEOUT_ID, and while that record is
+// fresh (one day: it carries `webgpuTimedOut`) the adapter is not asked again.
 export async function probeBackend(opts: ProbeOptions): Promise<ProbeResult> {
   const now = opts.now ?? Date.now;
-  const adapter = await requestRealAdapter(opts.gpu);
-  const key = backendCacheKey({
-    modelSha256: opts.modelSha256,
-    adapter,
-    hardwareConcurrency: opts.hardwareConcurrency,
-    isolated: opts.isolated,
-  });
-
   const maxAge = opts.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
+  const threadsTimeoutMs = opts.threadsTimeoutMs ?? DEFAULT_THREADS_TIMEOUT_MS;
+  const webgpuTimeoutMs = opts.webgpuTimeoutMs ?? DEFAULT_WEBGPU_TIMEOUT_MS;
+  const setTimer = opts.setTimer ?? defaultSetTimer;
   const relayed = opts.cachedRecord !== undefined;
-  const stored = relayed ? relayedRecord(opts.cachedRecord, key) : readCache(opts.storage, key);
-  const cached = stored && now() - stored.probedAt < maxAge ? stored : null;
+  const lookup = (key: string): BackendRecord | null => {
+    const stored = relayed ? relayedRecord(opts.cachedRecord, key) : readCache(opts.storage, key);
+    if (!stored) return null;
+    const age = stored.webgpuTimedOut === true ? Math.min(maxAge, WEBGPU_TIMEOUT_MAX_AGE_MS) : maxAge;
+    return now() - stored.probedAt < age ? stored : null;
+  };
+
+  const stalledKey = cacheKeyWith(opts, ADAPTER_TIMEOUT_ID);
+  let adapter: GpuAdapterLike | null = null;
+  let key: string;
+  if (opts.gpu && lookup(stalledKey)?.key === stalledKey) {
+    key = stalledKey;
+  } else {
+    const outcome = await requestRealAdapter(opts.gpu, webgpuTimeoutMs, setTimer);
+    adapter = outcome.adapter;
+    key = outcome.timedOut
+      ? stalledKey
+      : backendCacheKey({
+          modelSha256: opts.modelSha256,
+          adapter,
+          hardwareConcurrency: opts.hardwareConcurrency,
+          isolated: opts.isolated,
+        });
+  }
+  const cached = lookup(key);
 
   let threads = effectiveThreads(opts);
   if (cached && isFailureMark(cached)) threads = Math.max(1, Math.min(threads, cached.threads));
   // S-2: exactly once, before any session is created.
   opts.factory.setNumThreads(threads);
 
-  const threadsTimeoutMs = opts.threadsTimeoutMs ?? DEFAULT_THREADS_TIMEOUT_MS;
-  const setTimer = opts.setTimer ?? defaultSetTimer;
-
+  // Records under stalledKey always carry the flag.
+  const adapterStalled = key === stalledKey;
+  // A cached webgpu backend whose start stalled: the re-probe below skips
+  // WebGPU (a second attempt would wait on the same stalled start).
+  let webgpuStalled = false;
   if (cached) {
     try {
-      const createAndWarm = async (): Promise<ProbeSession> => {
-        const session = await createChosenSession(opts.factory, cached.backend, adapter);
-        await warmupAll(session);
-        return session;
-      };
-      // KOM-1214: only wasm's session creation races the timeout -- a cached
-      // webgpu backend never does, same as runProbe only ever times wasm.
       if (cached.backend === 'wasm') {
-        await withThreadsTimeout(threads, threadsTimeoutMs, setTimer, key, now, opts.storage, createAndWarm);
+        const flagged = adapterStalled || cached.webgpuTimedOut === true;
+        await withThreadsTimeout(threads, threadsTimeoutMs, setTimer, key, now, opts.storage, flagged, async () => {
+          const session = await opts.factory.createWasm();
+          await warmupAll(session);
+          return session;
+        });
       } else {
-        await createAndWarm();
+        if (!adapter) throw new Error('backend.ts: cached backend is webgpu but no real adapter is available');
+        webgpuStalled = (await startWebgpu(opts.factory, webgpuTimeoutMs, setTimer, async () => undefined)) === TIMED_OUT;
+        if (webgpuStalled) throw new Error('backend.ts: cached webgpu session did not start within the timeout');
       }
       const record: BackendRecord = { ...cached, key };
       // wasm's batch follows the threads in effect now, not the probe's.
@@ -441,7 +593,18 @@ export async function probeBackend(opts: ProbeOptions): Promise<ProbeResult> {
     }
   }
 
-  const record = await runProbe(opts.factory, adapter, threads, now, key, threadsTimeoutMs, setTimer, opts.storage);
+  const record = await runProbe(
+    opts.factory,
+    webgpuStalled ? null : adapter,
+    threads,
+    now,
+    key,
+    threadsTimeoutMs,
+    webgpuTimeoutMs,
+    setTimer,
+    opts.storage,
+    adapterStalled || webgpuStalled,
+  );
   writeCache(opts.storage, key, record);
   return { ...record, fromCache: false, record, cacheKey: key };
 }
@@ -474,6 +637,9 @@ export function makeOrtSessionFactory(
         const data = new Float32Array(rowSize * batch);
         const tensor = new ort.Tensor('float32', data, [batch, ...obsShape]);
         await session.run({ obs: tensor });
+      },
+      async release(): Promise<void> {
+        await session.release?.();
       },
     };
   }
