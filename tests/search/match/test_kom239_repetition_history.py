@@ -38,32 +38,31 @@ only make the same point slower and less reproducibly.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any, Final
 
-# Before the engine is imported: ``Game`` reads ``GUNGI_MODE`` for its start
-# mode, and the fixture replays from the advanced start.
-os.environ.setdefault("GUNGI_MODE", "advanced")
+import numpy as np
+import numpy.typing as npt
+import pytest
 
-import numpy as np  # noqa: E402
-import numpy.typing as npt  # noqa: E402
-import pytest  # noqa: E402
-
-from komugi.engine.action_encoding import encode_move  # noqa: E402
-from komugi.engine.api import Gungi  # noqa: E402
-from komugi.engine.cyboard import board_from_fen  # noqa: E402
-from komugi.engine.fen import ADVANCED_POSITION  # noqa: E402
-from komugi.engine.game import (  # noqa: E402
+# Every game here is built on an explicit ADVANCED_POSITION board, never a bare
+# ``Game()``, so nothing depends on GUNGI_MODE. Setting it at import would leak
+# it to every later test and every process they spawn (collection imports all
+# modules first); tests/test_import_time_environ.py holds that line.
+from komugi.engine.action_encoding import encode_move
+from komugi.engine.api import Gungi
+from komugi.engine.cyboard import board_from_fen
+from komugi.engine.fen import ADVANCED_POSITION
+from komugi.engine.game import (
     TERMINATION_FOURFOLD_REPETITION,
     Game,
 )
-from komugi.engine.repetition import RepetitionRule  # noqa: E402
-from komugi.search.match.adapter import as_match_state  # noqa: E402
-from komugi.search.match.config import MatchConfig  # noqa: E402
-from komugi.search.match.search import MatchResult, MatchSearch  # noqa: E402
-from komugi.search.match.state import MatchState, WdlEval  # noqa: E402
-from komugi.selfplay.adapter import GameState  # noqa: E402
+from komugi.engine.repetition import RepetitionRule
+from komugi.search.match.adapter import as_match_state
+from komugi.search.match.config import MatchConfig
+from komugi.search.match.search import MatchResult, MatchSearch
+from komugi.search.match.state import MatchState, WdlEval
+from komugi.selfplay.adapter import GameState
 
 #: The engine's action-space width, and :class:`MatchConfig`'s own default.
 NUM_ACTIONS: Final[int] = 37341
