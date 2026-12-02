@@ -13,6 +13,11 @@
 // terminalWdl()/toPlay(), the mover-frame one-hot search.py already expects
 // (the GameMarshalCaptureProvider's terminal_winner reads the same absolute
 // outcome by a different route, in the Python tactical-eval helper).
+//
+// One deliberate divergence: the refutation survey checks the move it is
+// about to play first, not every edge in ascending order, and can stop at a
+// deadline. It matches search.py only when the survey completes; see
+// TacticalSurvey.refutationMask.
 
 import type { Game } from '../game.ts';
 import type { MatchNode } from './node.ts';
@@ -35,6 +40,15 @@ const WDL = 3;
 // Reply-survey transitions one move may spend before the scan stops
 // (search.py's MatchSearch.DEFAULT_TRANSITION_CAP).
 export const DEFAULT_TRANSITION_CAP = 20000;
+
+// Reply-survey transitions between two polls of SearchOptions.surveyShouldStop.
+export const SURVEY_POLL_INTERVAL = 32;
+
+// TacticalSurvey.checkEdge's three answers.
+const EDGE_SAFE = 0;
+const EDGE_REFUTED = 1;
+const EDGE_OUT_OF_BUDGET = 2;
+type EdgeOutcome = typeof EDGE_SAFE | typeof EDGE_REFUTED | typeof EDGE_OUT_OF_BUDGET;
 
 // MatchTactical.skipped_reason's only value (search.py's _SKIPPED_DRAFT).
 const SKIPPED_DRAFT = 'draft';
@@ -59,6 +73,9 @@ export interface MatchTactical {
   providerCalls: number;
   candidateTransitions: number;
   skippedReason: string | null;
+  // The refutation survey stopped before checking every root edge: its
+  // transition cap, or SearchOptions.surveyShouldStop (a deadline, a stop,
+  // a ponder search).
   truncated: boolean;
 }
 
@@ -132,6 +149,13 @@ export interface SearchOptions {
   // seen by the next poll. Only the async chunked loop sets this; the
   // generator ignores the resumption value.
   yieldToHost?: () => Promise<WdlEval[]>;
+  // Polled by the refutation survey's ascending sweep every
+  // SURVEY_POLL_INTERVAL transitions; true ends the survey
+  // (tactical.truncated). Never polled while the survey checks the move the
+  // search would play and each replacement for a refuted one: only
+  // tacticalTransitionCap bounds those. Must have no side effects. Absent,
+  // only the cap bounds the survey and it reads no clock.
+  surveyShouldStop?: () => boolean;
 }
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
@@ -308,6 +332,22 @@ function anyTrue(mask: Uint8Array): boolean {
   return false;
 }
 
+// The survey's three-way rule over an `allowed` mask; only the middle case
+// is the filter doing anything. Nothing refuted: the unfiltered choice
+// verbatim. Everything refuted: the unfiltered choice again -- a filter with
+// nothing to offer must not invent a preference. Otherwise the best allowed
+// edge.
+function filteredChoice(
+  root: MatchNode,
+  config: SelectConfig,
+  tree: MatchTree,
+  unfiltered: number,
+  allowed: Uint8Array,
+): number {
+  if (allTrue(allowed) || !anyTrue(allowed)) return unfiltered;
+  return selectAction(root, config, { bias: tree.bias, allowed });
+}
+
 // _TacticalSurvey (search.py:260-423): one move's worth of rules-layer
 // questions and what they cost. Created per `search` call, discarded with
 // it -- nothing here survives a move and the tree never sees it.
@@ -316,13 +356,21 @@ function anyTrue(mask: Uint8Array): boolean {
 // only other callers.
 export class TacticalSurvey {
   private readonly cap: number;
+  private readonly shouldStop: (() => boolean) | null;
   private calls = 0;
   private transitions = 0;
   private refuted: number[] = [];
   private truncated = false;
+  // The refutation pass's own budget: transitions spent, whether
+  // `shouldStop` is polled (sweep only), the next poll, and whether it fired.
+  private spent = 0;
+  private polling = false;
+  private nextPoll = 0;
+  private stopped = false;
 
-  constructor(transitionCap: number) {
+  constructor(transitionCap: number, shouldStop?: () => boolean) {
     this.cap = transitionCap;
+    this.shouldStop = shouldStop ?? null;
   }
 
   private winner(state: MatchState): number | null {
@@ -369,91 +417,125 @@ export class TacticalSurvey {
   }
 
   // refutation_mask (search.py:335-394): `(L,)` over `root`'s edges, false
-  // where a reply ends the game in the opponent's favour. Root edge order
-  // (root.actions, ascending); each reply ascending; stops at the first
-  // winning reply. The 20,000-transition cap is checked before every
-  // transition and counts this pass only.
-  // KOM-1193a: same make/undo swap as rootWin -- two nested plays on the one
-  // shared `game` (the reply undone before the answer, the answer undone
-  // before the next root edge), same probe order and cap accounting as the
-  // clone-per-probe version it replaces.
-  refutationMask(state: MatchState, root: MatchNode): Uint8Array {
+  // where a reply ends the game in the opponent's favour; each edge's
+  // replies ascending, stopping at the first winning reply. search.py walks
+  // the edges in ascending action id. Here, given `pick` (the move the
+  // search would make with the edges refuted so far), the pick chain comes
+  // first: the pick is checked, and re-picked after every refutation until
+  // it lands on a checked edge. Then the ascending sweep checks the other
+  // edges, and a refutation in it that moves the pick runs the chain again.
+  // Only the cap (checked before every transition, counting this pass only)
+  // bounds the chain, so the move the search plays has been checked unless
+  // the cap ran out first. `shouldStop` is polled only in the sweep, at its
+  // first transition and every SURVEY_POLL_INTERVAL after. Either ending the
+  // pass sets `truncated`, and an edge left unchecked stays allowed.
+  // Parity with search.py holds for complete passes only (order-independent:
+  // same mask, calls, transitions and ascending refuted list). A truncated
+  // pass -- most post-draft positions exceed the cap -- checks other edges,
+  // so its refuted list, calls, transitions and chosen move can differ.
+  // Without `pick` or `shouldStop` it is exactly search.py's pass.
+  refutationMask(state: MatchState, root: MatchNode, pick?: (allowed: Uint8Array) => number): Uint8Array {
     const allowed = new Uint8Array(root.width).fill(1);
-    const refuted: number[] = [];
-    let spent = 0;
+    const checked = new Uint8Array(root.width);
     const opponent = 1 - state.toPlay();
-    const game = state.game;
-    if (game === undefined) {
-      for (let index = 0; index < root.width; index++) {
-        if (spent >= this.cap) {
-          this.truncated = true;
-          break;
-        }
-        const action = root.actions[index]!;
-        const answered = state.clone();
-        answered.play(action);
-        this.transitions += 1;
-        spent += 1;
-        if (answered.isTerminal()) continue;
-        const replies = legalActionsOf(answered);
-        for (let r = 0; r < replies.length; r++) {
-          if (spent >= this.cap) {
-            this.truncated = true;
-            break;
-          }
-          const reply = replies[r]!;
-          const refutation = answered.clone();
-          refutation.play(reply);
-          this.transitions += 1;
-          spent += 1;
-          if (refutation.isTerminal() && this.winner(refutation) === opponent) {
-            allowed[index] = 0;
-            refuted.push(action);
-            break;
-          }
-        }
-      }
-      this.refuted = refuted;
-      return allowed;
-    }
-    for (let index = 0; index < root.width; index++) {
-      if (spent >= this.cap) {
+    this.spent = 0;
+    this.nextPoll = 0;
+    this.stopped = false;
+    // False once the pass is out of budget (the edge stays unchecked).
+    const check = (index: number, sweep: boolean): boolean => {
+      this.polling = sweep && this.shouldStop !== null;
+      const outcome = this.checkEdge(state, root.actions[index]!, opponent);
+      if (outcome === EDGE_OUT_OF_BUDGET) {
         this.truncated = true;
-        break;
+        return false;
       }
-      const action = root.actions[index]!;
-      game.play(action);
-      this.transitions += 1;
-      spent += 1;
-      if (!gameIsTerminal(game)) {
-        const replies = gameLegalActions(game);
-        for (let r = 0; r < replies.length; r++) {
-          if (spent >= this.cap) {
-            this.truncated = true;
-            break;
-          }
-          const reply = replies[r]!;
-          game.play(reply);
-          this.transitions += 1;
-          spent += 1;
-          const refutationTerminal = gameIsTerminal(game);
-          let isRefutation = false;
-          if (refutationTerminal) {
-            this.calls += 1;
-            isRefutation = gameWinner(game) === opponent;
-          }
-          game.undo();
-          if (isRefutation) {
-            allowed[index] = 0;
-            refuted.push(action);
-            break;
-          }
-        }
+      checked[index] = 1;
+      if (outcome === EDGE_REFUTED) allowed[index] = 0;
+      return true;
+    };
+    const settle = (): boolean => {
+      if (pick === undefined) return true;
+      for (let index = pick(allowed); !checked[index]; index = pick(allowed)) {
+        if (!check(index, false)) return false;
       }
-      game.undo();
+      return true;
+    };
+    if (settle()) {
+      for (let index = 0; index < root.width; index++) {
+        if (checked[index]) continue;
+        if (!check(index, true)) break;
+        // A refutation can move the pick (the three-way rule's switch to the
+        // filtered choice); check the new pick before going on.
+        if (!allowed[index] && !settle()) break;
+      }
     }
+    const refuted: number[] = [];
+    for (let index = 0; index < root.width; index++) if (!allowed[index]) refuted.push(root.actions[index]!);
     this.refuted = refuted;
     return allowed;
+  }
+
+  // Whether the refutation pass must stop before its next transition.
+  private outOfBudget(): boolean {
+    if (this.stopped || this.spent >= this.cap) return true;
+    if (this.polling && this.spent >= this.nextPoll) {
+      this.nextPoll = this.spent + SURVEY_POLL_INTERVAL;
+      this.stopped = this.shouldStop!();
+    }
+    return this.stopped;
+  }
+
+  // One root edge: play it, then the opponent's replies ascending until one
+  // wins for `opponent`. `state.game` comes back as it went in. A state with
+  // no `game` (defensive only: the interface requires one) clones per probe.
+  private checkEdge(state: MatchState, action: number, opponent: number): EdgeOutcome {
+    if (this.outOfBudget()) return EDGE_OUT_OF_BUDGET;
+    const game = state.game;
+    if (game === undefined) {
+      const answered = state.clone();
+      answered.play(action);
+      this.transitions += 1;
+      this.spent += 1;
+      if (answered.isTerminal()) return EDGE_SAFE;
+      const replies = legalActionsOf(answered);
+      for (let r = 0; r < replies.length; r++) {
+        if (this.outOfBudget()) return EDGE_OUT_OF_BUDGET;
+        const refutation = answered.clone();
+        refutation.play(replies[r]!);
+        this.transitions += 1;
+        this.spent += 1;
+        if (refutation.isTerminal() && this.winner(refutation) === opponent) return EDGE_REFUTED;
+      }
+      return EDGE_SAFE;
+    }
+    game.play(action);
+    this.transitions += 1;
+    this.spent += 1;
+    let outcome: EdgeOutcome = EDGE_SAFE;
+    if (!gameIsTerminal(game)) {
+      const replies = gameLegalActions(game);
+      for (let r = 0; r < replies.length; r++) {
+        if (this.outOfBudget()) {
+          outcome = EDGE_OUT_OF_BUDGET;
+          break;
+        }
+        game.play(replies[r]!);
+        this.transitions += 1;
+        this.spent += 1;
+        let isRefutation = false;
+        if (gameIsTerminal(game)) {
+          this.calls += 1;
+          isRefutation = gameWinner(game) === opponent;
+        }
+        game.undo();
+        if (isRefutation) {
+          outcome = EDGE_REFUTED;
+          break;
+        }
+      }
+    }
+    game.undo();
+    return outcome;
   }
 
   record(opts: {
@@ -560,7 +642,9 @@ function* searchGen(
     throw new Error('the root vanished between expansion and search');
   }
 
-  const survey = opts.discovery ? new TacticalSurvey(opts.tacticalTransitionCap ?? DEFAULT_TRANSITION_CAP) : null;
+  const survey = opts.discovery
+    ? new TacticalSurvey(opts.tacticalTransitionCap ?? DEFAULT_TRANSITION_CAP, opts.surveyShouldStop)
+    : null;
   // Both passes are skipped wholesale inside the draft: the engine suppresses
   // every terminal while either side still has pieces to place (game.ts's
   // winState), so both scans are guaranteed to find nothing and the scan is
@@ -601,19 +685,9 @@ function* searchGen(
   if (survey !== null && drafting) {
     tactical = survey.record({ skippedReason: SKIPPED_DRAFT });
   } else if (survey !== null) {
-    const allowed = survey.refutationMask(state, root);
-    // Three cases, and only the middle one is the filter doing anything.
-    // Nothing refuted: the legacy choice verbatim. Everything refuted: the
-    // legacy choice again -- a filter with nothing to offer must not invent
-    // a preference.
-    let filtered: number;
-    if (allTrue(allowed)) {
-      filtered = index;
-    } else if (anyTrue(allowed)) {
-      filtered = selectAction(root, config, { bias: tree.bias, allowed });
-    } else {
-      filtered = index;
-    }
+    const unfiltered = index;
+    const pick = (allowed: Uint8Array): number => filteredChoice(root, config, tree, unfiltered, allowed);
+    const filtered = pick(survey.refutationMask(state, root, pick));
     tactical = survey.record({
       overridden: filtered !== index ? root.actions[index]! : null,
     });
@@ -704,7 +778,9 @@ export function* searchBatchedGen(
     throw new Error('the root vanished between expansion and search');
   }
 
-  const survey = opts.discovery ? new TacticalSurvey(opts.tacticalTransitionCap ?? DEFAULT_TRANSITION_CAP) : null;
+  const survey = opts.discovery
+    ? new TacticalSurvey(opts.tacticalTransitionCap ?? DEFAULT_TRANSITION_CAP, opts.surveyShouldStop)
+    : null;
   const drafting = survey !== null && draftIsOpen(state);
   if (survey !== null && !drafting) {
     const witness = survey.rootWin(state);
@@ -752,15 +828,9 @@ export function* searchBatchedGen(
   if (survey !== null && drafting) {
     tactical = survey.record({ skippedReason: SKIPPED_DRAFT });
   } else if (survey !== null) {
-    const allowed = survey.refutationMask(state, root);
-    let filtered: number;
-    if (allTrue(allowed)) {
-      filtered = index;
-    } else if (anyTrue(allowed)) {
-      filtered = selectAction(root, config, { bias: tree.bias, allowed });
-    } else {
-      filtered = index;
-    }
+    const unfiltered = index;
+    const pick = (allowed: Uint8Array): number => filteredChoice(root, config, tree, unfiltered, allowed);
+    const filtered = pick(survey.refutationMask(state, root, pick));
     tactical = survey.record({
       overridden: filtered !== index ? root.actions[index]! : null,
     });
