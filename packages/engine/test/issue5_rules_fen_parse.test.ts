@@ -2,7 +2,9 @@
 // must each be exactly one piece letter (the check was a substring test, so
 // `|fd:D|` and `|:|` passed validateFen and then made parseFen throw). And the
 // engine answers every FEN it is sent with a reply, never a throw, including
-// one validateFen accepts that has no legal move.
+// one validateFen accepts that has no legal move or whose search reaches a
+// position with none. validateFen checks each FEN's own consistency, not that
+// a game can reach it.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -11,6 +13,8 @@ import { ACTION_SIZE, ADVANCED_POSITION, BEGINNER_POSITION } from '../src/consta
 import { WorkerEngine } from '../src/engine.ts';
 import { makeFakeMlhEvaluator } from '../src/fake_evaluator.ts';
 import { boardFromFen, parseFen, validateFen } from '../src/fen.ts';
+import { Game } from '../src/game.ts';
+import { RepetitionRule } from '../src/repetition.ts';
 import type { MatchState } from '../src/search/state.ts';
 import type { WorkerReply } from '../src/protocol.ts';
 import { loadOracleFixture, positionRecords } from './oracle_helpers.ts';
@@ -116,4 +120,45 @@ test('the engine replies with an error, never a throw, for a validateFen-accepte
   // The engine is still usable afterwards.
   const ok = engine.handle({ id: 5, fen: '4m4/9/9/9/4g4/9/9/4J4/4M4 -/- w 3 - 1', sims: 8 });
   assert.ok(!isErr(ok), JSON.stringify(ok));
+});
+
+// A position validateFen accepts (each field consistent) that no game reaches:
+// Black's piece sits under White's General in White's home ranks during the
+// draft. White's tactician drop onto that tower converts it and pays with the
+// soldier from hand, leaving White drafting with an empty hand: a child that
+// is not terminal and has no legal move. A small budget never visits it and
+// returns a move; a larger one does, and the engine must answer with an error
+// reply, never a throw.
+const STUCK_FEN = '4m4/9/9/9/9/9/9/9/|d:G|3M4 T1D1/- w 3 w 1';
+
+test('a search that reaches a stuck child of an accepted FEN replies with an error, never a throw', async () => {
+  assert.equal(validateFen(STUCK_FEN).ok, true);
+  // The stuck child exists: not terminal, no legal move.
+  const game = new Game(boardFromFen(STUCK_FEN), RepetitionRule.PLACEMENT);
+  const mask = game.validMoves();
+  let stuck = 0;
+  for (let id = 0; id < mask.length; id++) {
+    if (!mask[id]) continue;
+    game.play(id);
+    const w = game.winState();
+    if (!w[0] && !w[1] && !w[2] && !game.validMoves().some((x) => x !== 0)) stuck += 1;
+    game.undo();
+  }
+  assert.ok(stuck > 0, 'expected a stuck child');
+
+  const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
+  const batch = (states: MatchState[]) => states.map((s) => leaf(s));
+  // 8 simulations stop before the stuck child: a move.
+  const small = new WorkerEngine().handle({ id: 0, fen: STUCK_FEN, sims: 8 });
+  assert.ok(!isErr(small), JSON.stringify(small));
+  // 200 simulations reach it on every entry point: an error reply.
+  const replies: WorkerReply[] = [
+    new WorkerEngine().handle({ id: 1, fen: STUCK_FEN, sims: 200 }),
+    await new WorkerEngine().handleAsync({ id: 2, fen: STUCK_FEN, sims: 200 }),
+    await new WorkerEngine().handleFast({ id: 3, fen: STUCK_FEN, sims: 200, batch: 4 }, batch),
+  ];
+  for (const reply of replies) {
+    assert.ok(isErr(reply), JSON.stringify(reply).slice(0, 300));
+    assert.match(reply.err, /no legal action/);
+  }
 });

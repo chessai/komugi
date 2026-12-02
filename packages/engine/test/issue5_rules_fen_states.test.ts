@@ -1,10 +1,13 @@
-// Issue #5 (Rules module): validateFen rejects well-formed FENs describing a
-// state no game reaches, which reached the engine as positions with no legal
+// Issue #5 (Rules module): validateFen rejects well-formed FENs that
+// contradict themselves, which reached the engine as positions with no legal
 // move or that the move generator assumes away: a move number below 1, an
 // empty drafting field, a tower taller than the mode allows, a marshal under
 // another piece, a marshal on a tower in modes 0-1, the side to move not
-// drafting while the other side is, and a drafting side with an empty hand.
-// (The Python reference's validate_fen accepts all of them.)
+// drafting while the other side is, and a drafting side with an empty hand
+// (the Marshal-count rules: issue5_rules_fen_marshals.test.ts). The Python
+// reference's validate_fen accepts all of them. This checks each FEN on its
+// own, not that a game can reach it (issue5_rules_fen_parse.test.ts pins the
+// engine's error reply for an accepted position it cannot search).
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -46,7 +49,7 @@ const REJECTED: Array<[string, string]> = [
   [`${K}/4M4 D1/d0 b 3 wb 1`, '2nd field (hand pieces) is invalid [Black is drafting with an empty hand]'],
 ];
 
-test('states no game reaches are rejected by validateFen, parseFen, boardFromFen and canonicalFen', () => {
+test('inconsistent states are rejected by validateFen, parseFen, boardFromFen and canonicalFen', () => {
   for (const [fen, error] of REJECTED) {
     assert.deepEqual(validateFen(fen), { ok: false, error }, fen);
     for (const f of [parseFen, boardFromFen, canonicalFen]) {
@@ -55,7 +58,7 @@ test('states no game reaches are rejected by validateFen, parseFen, boardFromFen
   }
 });
 
-test('the reachable neighbours of those states stay valid', () => {
+test('the consistent neighbours of those states stay valid', () => {
   for (const fen of [
     INTRO_POSITION,
     BEGINNER_POSITION,
