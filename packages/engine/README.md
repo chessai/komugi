@@ -336,6 +336,17 @@ discharging; relay that from the page with `setPonder()`'s `hidden`/
 document.addEventListener('visibilitychange', () => client.setPonder({ hidden: document.hidden }));
 ```
 
+A host that talks to the worker directly can also send
+`{ id, type: 'ponderNow', fen, history }`, with the position after the
+engine's last move, to start pondering from it once gating clears instead
+of waiting for the next reply (`KomugiClient` never sends it). The worker
+answers `{ id, started }`, plus a `reason` when nothing started (see
+`WorkerPonderNowReply`). It starts nothing while a search request is
+queued or running (`search_pending`): that search supersedes the position,
+and its own reply ponders as usual. It also starts nothing while a ponder
+session is running (`already_pondering`); once that session has ended,
+`ponderNow` starts a new one for the same position.
+
 ## Loading a model
 
 `loadModel(locator, options?)` fetches a released model once on the main

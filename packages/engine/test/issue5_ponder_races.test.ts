@@ -200,3 +200,55 @@ test('#5 ponderNow: after a ponder session failed, ponderNow starts a new one', 
   await engine.ponderingPromise();
   assert.equal(engine.ponderCacheSize, 1);
 });
+
+// ---- 2. ponderNow while a search is pending --------------------------------
+
+test('#5 ponderNow: refused while a search waits for the in-flight ponder batch; no batches overlap', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const reply1 = await replyLeavingPonderHeld(engine, session, baseRequest(1));
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await waitForPending(session);
+  assert.equal(session.pendingCount, 1, 'setup: the ponder session`s first batch is held');
+
+  // A miss (different sims): it aborts the session and waits for its batch.
+  const p2 = engine.handleFast(baseRequest(2, { sims: 17 }), session.run);
+  await turns(5);
+  assert.equal(session.pendingCount, 1, 'setup: the search waits for the held ponder batch');
+
+  const standing = standingAfter(reply1.san);
+  assert.deepEqual(engine.handlePonderNow(ponderNowRequest('pn', standing)), {
+    id: 'pn',
+    started: false,
+    reason: 'search_pending',
+  });
+  await turns(5);
+  assert.equal(session.pendingCount, 1, 'nothing may start a batch while the ponder batch is held');
+
+  session.releaseOldest();
+  await drainOneAtATime(session, p2);
+  assert.ok(isOk(await p2));
+  assert.equal(session.maxConcurrent, 1, 'two evaluator calls were in flight at once');
+});
+
+test('#5 ponderNow: refused while a search is queued behind another one', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const reply1 = await replyLeavingPonderHeld(engine, session, baseRequest(1));
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  // Fen-only, so neither starts a ponder session of its own.
+  const p2 = engine.handleFast({ id: 2, fen: BASE.fen, sims: 17, batch: 4 }, session.run);
+  const p3 = engine.handleFast({ id: 3, fen: BASE.fen, sims: 18, batch: 4 }, session.run);
+  const standing = standingAfter(reply1.san);
+  assert.equal(engine.handlePonderNow(ponderNowRequest('pn1', standing)).reason, 'search_pending');
+  await drainOneAtATime(session, p2);
+  assert.ok(isOk(await p2));
+  assert.equal(engine.handlePonderNow(ponderNowRequest('pn2', standing)).reason, 'search_pending');
+  await drainOneAtATime(session, p3);
+  assert.ok(isOk(await p3));
+  // Both searches replied: the reason is now the search that ran.
+  assert.equal(engine.handlePonderNow(ponderNowRequest('pn3', standing)).reason, 'real_search_since');
+  assert.equal(session.maxConcurrent, 1);
+});

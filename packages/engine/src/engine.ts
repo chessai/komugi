@@ -599,6 +599,11 @@ export class WorkerEngine {
   // tree the last reply left behind," gated or not. `null` before the first
   // reply that carried a history array.
   private _lastStanding: StandingPonder | null = null;
+  // `handleFast` calls that have arrived and not yet replied (queued or
+  // running). `handlePonderNow` refuses while any is pending: that search
+  // supersedes the standing position, and a session started now would run
+  // alongside it on the same evaluator.
+  private _searchesPending = 0;
   // KOM-1105/KOM-1203: the previous request's effective `rulesConfigKey`,
   // `null` before the first search -- lets `resetBiasOnRulesChange` tell "no
   // prior request" apart from "prior request used the default profile".
@@ -1218,6 +1223,7 @@ export class WorkerEngine {
     const opened = target ?? this.openStopTarget(request);
     if ('err' in opened) return Promise.resolve(opened);
     const stopTarget = opened;
+    this._searchesPending += 1;
     // Design 5.3/6.3 M-4: "a real request always aborts pondering first via
     // the same signal" -- synchronously, before this request even joins the
     // queue, so pondering never races a real search on the one `MatchTree`.
@@ -1292,8 +1298,12 @@ export class WorkerEngine {
       // validation errors, evaluator errors, the `BackendError` fallback
       // retry, and a ponder-cache hit alike -- before the reply above
       // resolves, so no `stop` can be acknowledged for a search that has
-      // already replied.
-      .finally(() => this.closeStopTarget(stopTarget));
+      // already replied. The pending count likewise drops before the reply
+      // is delivered, so a `ponderNow` sent on receiving it is not refused.
+      .finally(() => {
+        this._searchesPending -= 1;
+        this.closeStopTarget(stopTarget);
+      });
     this.queue = run.then(() => undefined);
     return run;
   }
@@ -2027,7 +2037,10 @@ export class WorkerEngine {
   // KOM-1102 item 2 (design 5.1's ponder-start path, reused rather than
   // duplicated): resumes pondering from the standing tree the engine's last
   // reply left behind, for when the page's gating flags clear after that
-  // reply instead of before it. Valid only when a prior reply actually
+  // reply instead of before it. Valid only when no search request is queued
+  // or running (it would supersede the standing position, and its
+  // `runFast` may be waiting on a session it aborted; a session started then
+  // would share the evaluator with it), a prior reply actually
   // built a standing snapshot, nothing has searched the main tree since (the
   // SAME tree instance at the SAME evaluation count `maybeStartPonder`
   // observed -- any intervening real search, or a ponder hit that adopted a
@@ -2041,6 +2054,7 @@ export class WorkerEngine {
   // resume can still find nothing to predict, same as a reply-triggered
   // start would).
   handlePonderNow(request: WorkerPonderNowRequest): WorkerPonderNowReply {
+    if (this._searchesPending > 0) return { id: request.id, started: false, reason: 'search_pending' };
     const standing = this._lastStanding;
     if (standing === null) return { id: request.id, started: false, reason: 'no_prior_reply' };
     if (standing.tree !== this._tree || standing.tree.evaluations !== standing.evaluationsAtReply) {

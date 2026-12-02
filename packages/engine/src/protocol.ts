@@ -464,8 +464,26 @@ export interface WorkerPonderNowRequest {
 export interface WorkerPonderNowReply {
   id: string | number;
   started: boolean;
-  // Present only when `started` is false.
-  reason?: 'no_prior_reply' | 'history_changed' | 'real_search_since' | 'gated' | 'already_pondering' | 'no_prediction';
+  // Present only when `started` is false; the first that applies, in order:
+  // - 'search_pending': a search request has arrived and not yet replied
+  //   (queued or running). It supersedes the standing position, so nothing
+  //   starts; its own reply starts pondering as usual.
+  // - 'no_prior_reply': no reply carrying `history` has left a standing tree.
+  // - 'real_search_since': a search has run since that reply.
+  // - 'history_changed': `fen`/`history` are not the position after that reply.
+  // - 'gated': pondering is disabled, or the page is hidden or discharging.
+  // - 'already_pondering': a ponder session is running. Once it has ended
+  //   (every predicted reply searched, an evaluator error, or aborted),
+  //   `ponderNow` starts a new one for the same position.
+  // - 'no_prediction': the standing tree predicts no reply to ponder.
+  reason?:
+    | 'no_prior_reply'
+    | 'history_changed'
+    | 'real_search_since'
+    | 'gated'
+    | 'already_pondering'
+    | 'no_prediction'
+    | 'search_pending';
 }
 
 // PRODUCTION_IDENTITY: discovery on, DRAFTMIN 10, MLH lam 0.05 / tau0 0.8 /
