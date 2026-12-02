@@ -4,7 +4,8 @@
 Usage: fetch-model.py PIN OUT_DIR
 
 PIN (ci/release/released-model.json) names one model release: its id, the
-release's download URL, and the sha256 of each file CI uses: the model card,
+release's download URL (under this repository's GitHub releases, and only
+redirects to https are followed), and the sha256 of each file CI uses: the model card,
 models.json and the .onnx (never the .pt). Each download is checked against
 its committed sha256 before it is written to OUT_DIR. The files are then
 checked against each other: the card's ``assets.onnx`` and models.json's entry
@@ -25,13 +26,16 @@ import re
 import sys
 import time
 import urllib.request
+from http.client import HTTPMessage
 from pathlib import Path
-from typing import Any, Final
+from typing import IO, Any, Final
 
 _NAME: Final = re.compile(r"^[A-Za-z0-9._-]+$")
 _SHA256: Final = re.compile(r"^[0-9a-f]{64}$")
 _MAX_BYTES: Final = 64 * 1024 * 1024
 _ATTEMPTS: Final = 3
+#: Every pinned release is downloaded from this repository's GitHub releases.
+_BASE_PREFIX: Final = "https://github.com/chessai/komugi/releases/download/"
 
 
 class FetchError(Exception):
@@ -47,8 +51,8 @@ def load_pin(path: Path) -> tuple[str, str, dict[str, str]]:
     model_id, base_url, hashes = pin.get("id"), pin.get("baseUrl"), pin.get("sha256")
     if not isinstance(model_id, str) or not _NAME.match(model_id):
         raise FetchError(f"{path}: id {model_id!r} is not a plain name")
-    if not isinstance(base_url, str) or not base_url.startswith("https://") or not base_url.endswith("/"):
-        raise FetchError(f"{path}: baseUrl {base_url!r} must be an https URL ending in /")
+    if not isinstance(base_url, str) or not base_url.startswith(_BASE_PREFIX) or not base_url.endswith("/"):
+        raise FetchError(f"{path}: baseUrl {base_url!r} must start with {_BASE_PREFIX} and end in /")
     if not isinstance(hashes, dict):
         raise FetchError(f"{path}: sha256 must map file names to hashes")
     expected = {f"{model_id}.card.json", f"{model_id}.onnx", "models.json"}
@@ -60,11 +64,26 @@ def load_pin(path: Path) -> tuple[str, str, dict[str, str]]:
     return model_id, base_url, hashes
 
 
+class HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to another https URL (GitHub sends a release
+    download on to its object storage)."""
+
+    def redirect_request(
+        self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
+    ) -> urllib.request.Request | None:
+        if not newurl.startswith("https://"):
+            raise FetchError(f"{req.full_url}: refusing a redirect to {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER: Final = urllib.request.build_opener(HttpsOnlyRedirectHandler)
+
+
 def download(url: str) -> bytes:
     last: Exception | None = None
     for attempt in range(1, _ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 (https only, checked above)
+            with _OPENER.open(url, timeout=60) as response:
                 data: bytes = response.read(_MAX_BYTES + 1)
             if len(data) > _MAX_BYTES:
                 raise FetchError(f"{url}: larger than {_MAX_BYTES} bytes")
