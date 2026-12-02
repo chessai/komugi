@@ -77,7 +77,9 @@ Once the worker is running, initialize it with an `init` message carrying:
 - `modelUrl` / `modelSha256` — the URL of the ONNX model, and the expected
   SHA-256 digest of its bytes. Without `modelBytes` the worker fetches the
   model itself and verifies the digest before building a session; a
-  mismatch never reaches inference.
+  mismatch never reaches inference. That download stops as soon as it
+  passes `MAX_UNSIZED_MODEL_BYTES` (128 MiB), or before it starts when
+  `Content-Length` is already larger, and `init` fails `model-fetch`.
 - `modelBytes` (optional) — the model itself as an `ArrayBuffer`, best
   moved with the message's transfer list
   (`worker.postMessage(message, [message.modelBytes])`). The worker
@@ -366,7 +368,10 @@ it) is the most `loadModel` reads: a longer body is cut at that size. For a
 card without `bytes`, the download stops as soon as it passes
 `MAX_UNSIZED_MODEL_BYTES` (128 MiB, about 28 times the released model), or
 before it starts when `Content-Length` is already larger, and the load
-fails `model-fetch`. Give a larger model's card its `bytes`.
+fails `model-fetch`. Give a larger model's card its `bytes`. The worker's
+own fetch of `model.url` (for a released model, or one without `bytes`)
+has the same 128 MiB limit, so a larger model must reach the worker as
+`model.bytes`.
 
 **Ownership.** `model.bytes` holds the verified model bytes and `model.url`
 is the model's own asset URL. `KomugiClient` posts a fresh copy of
@@ -482,7 +487,8 @@ of a silent fallback. A host should show the user the failure and offer a
 retry, not paper over it with a different engine or a built-in heuristic.
 
 - `not-initialized` — a search arrived before any `init` was sent.
-- `model-fetch` — fetching `modelUrl` failed or returned a non-2xx status.
+- `model-fetch` — fetching `modelUrl` failed, returned a non-2xx status,
+  or delivered more than `MAX_UNSIZED_MODEL_BYTES` (128 MiB).
   `loadModel` emits it too, for a failed manifest or model fetch, a body
   shorter than the card's declared size, a body larger than
   `MAX_UNSIZED_MODEL_BYTES` (128 MiB) when the card declares no size, or a

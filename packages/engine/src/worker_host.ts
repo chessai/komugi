@@ -19,6 +19,7 @@ import { WorkerEngine } from './engine.ts';
 import type { WorkerInitEnv } from './engine.ts';
 import type { OrtModule } from './ort_core.ts';
 import { makeOrtBackend } from './ort_core.ts';
+import { MAX_UNSIZED_MODEL_BYTES } from './model_limits.ts';
 import { observationSize } from './observation.ts';
 import type { ScoreTerminalHook } from './rules_config.ts';
 import type {
@@ -48,8 +49,71 @@ export interface WorkerScopeLike {
 // What `installWorkerHost`'s default `makeInitEnv` needs to fetch the model
 // -- narrower than the real `fetch`/`Response` DOM types (only the fields
 // this module reads), so a test can inject one with no real network.
+// `headers` and `body` are optional: a response without `body` is read
+// with `arrayBuffer()`.
 export interface FetchLike {
-  (url: string): Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> }>;
+  (url: string): Promise<{
+    ok: boolean;
+    status: number;
+    arrayBuffer(): Promise<ArrayBuffer>;
+    headers?: { get(name: string): string | null };
+    body?: ReadableStream<Uint8Array> | null;
+  }>;
+}
+
+type FetchResponse = Awaited<ReturnType<FetchLike>>;
+
+function tooLargeError(url: string): Error & { code: string } {
+  return typedError('model-fetch', `model at ${url} is larger than ${MAX_UNSIZED_MODEL_BYTES} bytes, the limit for a model fetched by the worker`);
+}
+
+// The worker's own model download, bounded by MAX_UNSIZED_MODEL_BYTES (it
+// has no declared size to stop at): a Content-Length over the limit is
+// refused before reading, a streamed body is cancelled as soon as it
+// passes it, and a non-streamed body over it is rejected. Every failure is
+// 'model-fetch', before anything is hashed.
+async function readModelBody(response: FetchResponse, url: string): Promise<Uint8Array<ArrayBuffer>> {
+  const encoding = response.headers?.get('content-encoding') ?? null;
+  const declared = encoding === null || encoding === 'identity' ? Number(response.headers?.get('content-length') ?? NaN) : NaN;
+  if (Number.isFinite(declared) && declared > MAX_UNSIZED_MODEL_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    throw tooLargeError(url);
+  }
+  const reader = response.body?.getReader();
+  if (reader === undefined) {
+    let raw: ArrayBuffer;
+    try {
+      raw = await response.arrayBuffer();
+    } catch (error) {
+      throw typedError('model-fetch', `model read failed for ${url}: ${errorMessage(error)}`);
+    }
+    if (raw.byteLength > MAX_UNSIZED_MODEL_BYTES) throw tooLargeError(url);
+    return new Uint8Array(raw);
+  }
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  for (;;) {
+    let next: ReadableStreamReadResult<Uint8Array>;
+    try {
+      next = await reader.read();
+    } catch (error) {
+      throw typedError('model-fetch', `model stream failed for ${url}: ${errorMessage(error)}`);
+    }
+    if (next.done) break;
+    if (loaded + next.value.byteLength > MAX_UNSIZED_MODEL_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLargeError(url);
+    }
+    chunks.push(next.value);
+    loaded += next.value.byteLength;
+  }
+  const bytes = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 // `options.makeInitEnv` overrides the default `makeInitEnv` wholesale (a
@@ -209,7 +273,7 @@ function buildDefaultMakeInitEnv(options: WorkerHostOptions): (request: WorkerIn
       }
       modelBytes = new Uint8Array(request.modelBytes);
     } else {
-      let response: { ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> };
+      let response: FetchResponse;
       try {
         response = await doFetch(request.modelUrl);
       } catch (error) {
@@ -218,7 +282,7 @@ function buildDefaultMakeInitEnv(options: WorkerHostOptions): (request: WorkerIn
       if (!response.ok) {
         throw typedError('model-fetch', `model fetch for ${request.modelUrl} returned status ${response.status}`);
       }
-      modelBytes = new Uint8Array(await response.arrayBuffer());
+      modelBytes = await readModelBody(response, request.modelUrl);
     }
 
     const digest = hexDigest(await globalThis.crypto.subtle.digest('SHA-256', modelBytes));
