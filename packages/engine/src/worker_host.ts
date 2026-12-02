@@ -28,6 +28,7 @@ import type {
   WorkerInitRequest,
   WorkerLevelRequest,
   WorkerOutgoingMessage,
+  WorkerPonderAbandonRequest,
   WorkerPonderNowRequest,
   WorkerPonderSettingsRequest,
   WorkerReplyErr,
@@ -77,6 +78,7 @@ type IncomingMessage =
   | WorkerInitRequest
   | WorkerPonderSettingsRequest
   | WorkerPonderNowRequest
+  | WorkerPonderAbandonRequest
   | WorkerStopRequest;
 
 function isEngineMessage(data: unknown): data is IncomingMessage {
@@ -85,7 +87,7 @@ function isEngineMessage(data: unknown): data is IncomingMessage {
   return typeof id === 'string' || typeof id === 'number';
 }
 
-const ENGINE_MESSAGE_TYPES: ReadonlySet<unknown> = new Set(['init', 'ponderSettings', 'ponderNow', 'stop']);
+const ENGINE_MESSAGE_TYPES: ReadonlySet<unknown> = new Set(['init', 'ponderSettings', 'ponderNow', 'ponderAbandon', 'stop']);
 
 // The engine's typed messages ('init', 'stop', ...) without a usable `id`
 // get an error reply. Only the `type` decides: a host's own messages may
@@ -343,6 +345,10 @@ export function installWorkerHost(scope: WorkerScopeLike, options: WorkerHostOpt
       }
       if (data.type === 'ponderNow') {
         scope.postMessage(engine.handlePonderNow(data));
+        return;
+      }
+      if (data.type === 'ponderAbandon') {
+        scope.postMessage(engine.handlePonderAbandon(data));
         return;
       }
       // KOM-1195 design section 3 (U5): `handleStop` never posts the target

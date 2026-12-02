@@ -22,6 +22,8 @@ export type {
   WorkerPonderSettingsReply,
   WorkerPonderNowRequest,
   WorkerPonderNowReply,
+  WorkerPonderAbandonRequest,
+  WorkerPonderAbandonReply,
   PredictedReply,
   WorkerLevelRequest,
   WorkerStopRequest,

@@ -69,6 +69,8 @@ import type {
   WorkerAnalyzeRequest,
   WorkerInitReply,
   WorkerInitRequest,
+  WorkerPonderAbandonReply,
+  WorkerPonderAbandonRequest,
   WorkerPonderNowReply,
   WorkerPonderNowRequest,
   WorkerPonderSettingsReply,
@@ -2213,6 +2215,20 @@ export class WorkerEngine {
     if (outcome === 'cached') return { id: request.id, started: false, reason: 'already_pondered' };
     if (outcome === null) return { id: request.id, started: false, reason: 'no_prediction' };
     return { id: request.id, started: true };
+  }
+
+  // The host abandoned the game the engine is pondering for (see
+  // `WorkerPonderAbandonRequest`): aborts the running session, which ends
+  // before its next batch, and drops what `ponderNow` or a ponder hit could
+  // reuse -- the cache and the standing snapshot. Settings, gating, the
+  // model and a queued or running search are untouched; the next request's
+  // `runFast` still waits for a batch already in flight.
+  handlePonderAbandon(request: WorkerPonderAbandonRequest): WorkerPonderAbandonReply {
+    const wasPondering = this._ponderSignal !== null;
+    this.abortPonder();
+    this._ponderCache.clear();
+    this._lastStanding = null;
+    return { id: request.id, wasPondering };
   }
 
   // Test/diagnostic only: resolves once the current ponder session (if any),
