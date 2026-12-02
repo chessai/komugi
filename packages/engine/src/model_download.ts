@@ -33,6 +33,54 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// Collects a streamed body. With a known size (up to the limit above),
+// each chunk is copied into one buffer of that size as it arrives, so the
+// body is never held twice (chunks plus their joined copy). Without one,
+// or once the body runs past it, chunks are kept and joined at the end.
+// `bytes()` is always a tight copy of what arrived.
+export class BodyCollector {
+  private buffer: Uint8Array<ArrayBuffer> | null;
+  private readonly chunks: Uint8Array[] = [];
+  private size = 0;
+
+  constructor(expected: number | null) {
+    const usable = expected !== null && Number.isInteger(expected) && expected > 0 && expected <= MAX_UNSIZED_MODEL_BYTES;
+    this.buffer = usable ? new Uint8Array(expected) : null;
+  }
+
+  get loaded(): number {
+    return this.size;
+  }
+
+  push(chunk: Uint8Array): void {
+    const buffer = this.buffer;
+    if (buffer !== null) {
+      if (this.size + chunk.byteLength <= buffer.byteLength) {
+        buffer.set(chunk, this.size);
+        this.size += chunk.byteLength;
+        return;
+      }
+      // Longer than the declared size: keep what arrived, collect the rest.
+      this.chunks.push(buffer.subarray(0, this.size));
+      this.buffer = null;
+    }
+    this.chunks.push(chunk);
+    this.size += chunk.byteLength;
+  }
+
+  bytes(): Uint8Array<ArrayBuffer> {
+    const buffer = this.buffer;
+    if (buffer !== null) return this.size === buffer.byteLength ? buffer : buffer.slice(0, this.size);
+    const out = new Uint8Array(this.size);
+    let offset = 0;
+    for (const chunk of this.chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+}
+
 // Starts a stream or reader cancel without waiting for it: a cancel that
 // never settles (an injected or polyfilled stream) must not hang the
 // download. A rejection or throw is ignored.
@@ -83,8 +131,7 @@ export async function readModelBody(response: ModelResponseLike, url: string): P
     if (raw.byteLength > MAX_UNSIZED_MODEL_BYTES) throw tooLargeError(url);
     return new Uint8Array(raw);
   }
-  const chunks: Uint8Array[] = [];
-  let loaded = 0;
+  const body = new BodyCollector(Number.isFinite(declared) ? declared : null);
   for (;;) {
     let next: ReadableStreamReadResult<Uint8Array>;
     try {
@@ -93,18 +140,11 @@ export async function readModelBody(response: ModelResponseLike, url: string): P
       throw modelFetchError(`model stream failed for ${url}: ${errorMessage(error)}`);
     }
     if (next.done) break;
-    if (loaded + next.value.byteLength > MAX_UNSIZED_MODEL_BYTES) {
+    if (body.loaded + next.value.byteLength > MAX_UNSIZED_MODEL_BYTES) {
       cancelInBackground(reader);
       throw tooLargeError(url);
     }
-    chunks.push(next.value);
-    loaded += next.value.byteLength;
+    body.push(next.value);
   }
-  const bytes = new Uint8Array(loaded);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
+  return body.bytes();
 }
