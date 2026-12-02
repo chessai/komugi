@@ -177,18 +177,26 @@ export function validateFen(fen: string): FenValidation {
       error: `6th field (full move number) is invalid [expected an integer >= 1, received ${moveNumber}]`,
     };
   }
-  return unreachableState(ranks, whiteHand, blackHand, turn, Number(mode), drafting);
+  return inconsistentState(ranks, whiteHand, blackHand, turn, Number(mode), drafting);
 }
 
 const COLOR_NAMES = ['White', 'Black'] as const;
 
-// Python's validate_fen stops at syntax; these well-formed strings describe
-// states no game reaches. They would reach the engine as positions with no
-// legal move (the side to move not drafting while the other side is; a
-// drafting side with nothing in hand) or that move generation assumes away
-// (a tower taller than the mode allows, a covered marshal, a marshal on a
-// tower before mode 2). Only called once every field is well formed.
-function unreachableState(
+function isMarshal(letter: string): boolean {
+  return FEN_LETTER_TO_INDEX[letter.toLowerCase()] === MARSHAL;
+}
+
+// Python's validate_fen stops at syntax. These well-formed strings contradict
+// themselves: a tower taller than the mode allows, a covered marshal, a
+// marshal on a tower before mode 2, more than one marshal a side (board and
+// hand), a marshal in hand outside its side's draft, the side to move not
+// drafting while the other side is, a drafting side with nothing in hand.
+// Move generation assumes these away, or they leave a position with no legal
+// move. This checks the FEN on its own; it does not check that a game can
+// reach it (enemy pieces in a drafting side's home ranks pass, for one), and
+// the engine answers a position it cannot search with an error reply. Only
+// called once every field is well formed.
+function inconsistentState(
   ranks: string[],
   whiteHand: string,
   blackHand: string,
@@ -197,6 +205,7 @@ function unreachableState(
   drafting: string,
 ): FenValidation {
   const maxTier = mode === 3 ? 3 : 2;
+  const boardMarshals = [0, 0];
   for (let i = 0; i < ranks.length; i++) {
     let column = 0;
     for (const filePart of ranks[i]!.split('|')) {
@@ -211,14 +220,33 @@ function unreachableState(
         if (tower.length > maxTier) {
           return { ok: false, error: `1st field (piece positions) is invalid [tower of ${tower.length} in mode ${mode}] ${where}` };
         }
-        const marshalAt = tower.findIndex((p) => FEN_LETTER_TO_INDEX[p.toLowerCase()] === MARSHAL);
+        const marshalAt = tower.findIndex(isMarshal);
         if (marshalAt >= 0 && marshalAt < tower.length - 1) {
           return { ok: false, error: `1st field (piece positions) is invalid [marshal under another piece] ${where}` };
         }
         if (marshalAt > 0 && mode < 2) {
           return { ok: false, error: `1st field (piece positions) is invalid [marshal on a tower in mode ${mode}] ${where}` };
         }
+        if (marshalAt >= 0) boardMarshals[tower[marshalAt] === 'M' ? 0 : 1]! += 1;
       }
+    }
+  }
+
+  // At most one marshal a side: captured pieces never go to hand and a
+  // marshal is never converted. None is fine (it was captured).
+  const hands = [whiteHand, blackHand];
+  const handMarshals = [0, 0];
+  for (const color of [0, 1]) {
+    const hand = hands[color]!;
+    for (let j = 0; j + 1 < hand.length; j += 2) if (isMarshal(hand[j]!)) handMarshals[color] = Number(hand[j + 1]);
+    if (boardMarshals[color]! > 1) {
+      return { ok: false, error: `1st field (piece positions) is invalid [${boardMarshals[color]} ${COLOR_NAMES[color]} Marshals]` };
+    }
+  }
+  for (const color of [0, 1]) {
+    const total = boardMarshals[color]! + handMarshals[color]!;
+    if (total > 1) {
+      return { ok: false, error: `2nd field (hand pieces) is invalid [${total} ${COLOR_NAMES[color]} Marshals, counting the hand]` };
     }
   }
 
@@ -232,7 +260,14 @@ function unreachableState(
         `but ${COLOR_NAMES[mover]} is to move]`,
     };
   }
-  const hands = [whiteHand, blackHand];
+  // Each side places its marshal first, so one in hand means that side is
+  // still drafting.
+  for (const color of [0, 1]) {
+    if (handMarshals[color]! > 0 && !draftingBy[color]) {
+      const name = COLOR_NAMES[color];
+      return { ok: false, error: `2nd field (hand pieces) is invalid [${name} Marshal in hand, but ${name} is not drafting]` };
+    }
+  }
   for (const color of [0, 1]) {
     if (!draftingBy[color]) continue;
     let pieces = 0;

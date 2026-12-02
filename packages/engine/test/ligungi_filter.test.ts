@@ -294,18 +294,19 @@ test('P0: a buried marshal throws', () => {
 // into hand, so this is also only reachable from a synthetic FEN) --
 // cymovegen's _check_p0 raises on both; buildFilterContext used to check
 // only the buried-marshal case (KOM-1139 review F2).
+// Since 0.1.3 validateFen rejects both FENs ('4g3m/9/9/9/9/9/9/9/D8 M1/- w 3 - 1'
+// and '4g3m/9/9/9/4M4/9/4D4/9/M8 -/- w 3 - 1'), so the boards are built from a
+// valid FEN and then edited, as a host building a Board directly could.
 test('P0: a marshal still in hand outside the draft throws', () => {
-  assert.throws(
-    () => legalSet(boardFromFen('4g3m/9/9/9/9/9/9/9/D8 M1/- w 3 - 1'), 'ligungi'),
-    /marshal in hand/,
-  );
+  const board = boardFromFen('4g3m/9/9/9/9/9/9/9/D8 -/- w 3 - 1');
+  board.hand[MARSHAL * 2 + WHITE] = 1;
+  assert.throws(() => legalSet(board, 'ligungi'), /marshal in hand/);
 });
 
 test('P0: a duplicate top marshal of the same colour throws', () => {
-  assert.throws(
-    () => legalSet(boardFromFen('4g3m/9/9/9/4M4/9/4D4/9/M8 -/- w 3 - 1'), 'ligungi'),
-    /duplicate top marshal/,
-  );
+  const board = boardFromFen('4g3m/9/9/9/9/9/4D4/9/M8 -/- w 3 - 1');
+  place(board, 5, 5, MARSHAL, WHITE, 1);
+  assert.throws(() => legalSet(board, 'ligungi'), /duplicate top marshal/);
 });
 
 // F3 (KOM-1148): the old draft-exemption test placed no marshal on the

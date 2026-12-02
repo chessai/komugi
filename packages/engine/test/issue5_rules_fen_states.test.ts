@@ -68,7 +68,7 @@ test('the reachable neighbours of those states stay valid', () => {
     `${K}/|D:M|8 -/- w 2 - 1`, // marshal on a tower from mode 2
     `${K}/|D:F:M|8 -/- w 3 - 1`,
     `${E} G2/- w 3 w 1`, // only White drafting, White to move (a committed rules fixture case)
-    `${E} M1/m1 b 3 b 1`,
+    `${E} -/m1 b 3 b 1`,
     `${K}/4M4 D1/d1 b 3 wb 1`,
     `${K}/4M4 -/- b 3 - 1`, // nobody drafting: empty hands are fine
   ]) {
