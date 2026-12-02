@@ -295,7 +295,11 @@ async function runGame(level: LevelName, seed: number, plyCap: number): Promise<
 // not the playout count, ends every one of these searches.
 const OVERRUN_SIMS = 10_000_000;
 
-async function measureOverrun(n: number): Promise<{ overrunsMs: number[] }> {
+// `fens` are searched in turn, n searches in all; null stands for the
+// Advanced start (the default). A search at the draft start skips the
+// post-search tactical survey, so the caller passes midgame positions too,
+// where the survey of the chosen move's chain runs after the deadline.
+async function measureOverrun(n: number, fens: (string | null)[] = [null]): Promise<{ overrunsMs: number[] }> {
   const overrunsMs: number[] = [];
   let client: KomugiClient | undefined;
   try {
@@ -308,7 +312,8 @@ async function measureOverrun(n: number): Promise<{ overrunsMs: number[] }> {
     const resolved = resolveLevel('focused', init.info);
     for (let i = 0; i < n; i++) {
       const started = performance.now();
-      await client.play({ fen: ADVANCED_POSITION, sims: OVERRUN_SIMS, maxMs: resolved.maxMs, batch: resolved.batch, rules: site.rules });
+      const fen = fens[i % fens.length] ?? ADVANCED_POSITION;
+      await client.play({ fen, sims: OVERRUN_SIMS, maxMs: resolved.maxMs, batch: resolved.batch, rules: site.rules });
       overrunsMs.push(performance.now() - started - resolved.maxMs);
     }
     return { overrunsMs };

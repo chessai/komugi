@@ -26,8 +26,8 @@ and a client given the model with a wrong sha256 fails init with
 failed check, naming it.
 
 --measure-overrun N instead runs N deadline-bound ``focused`` searches on
-each site and prints how far past the cap each one returned: the input for
-MARGIN_MS.
+each site, cycling through the Advanced start and OVERRUN_FENS, and prints
+how far past the cap each one returned: the input for MARGIN_MS.
 """
 
 from __future__ import annotations
@@ -45,10 +45,22 @@ from playwright.sync_api import Browser, sync_playwright
 CAP_MS: Final[dict[str, int]] = {"casual": 2_000, "focused": 8_000, "sharp": 15_000, "awakened": 30_000}
 #: How far past its cap a play may return; well below the client's own 5 s
 #: grace (client.ts, DEFAULT_MOVE_TIMEOUT_GRACE_MS), past which a play times
-#: out. --measure-overrun 10 on a 32-core workstation running other heavy work
-#: (2026-12-01) gave at most 38 ms single-threaded and 42 ms isolated; the
-#: margin leaves room for a slower runner.
+#: out. --measure-overrun 12, run under `taskset -c 0-3` (four CPUs, as on a
+#: 4-vCPU runner) on a workstation busy with other work (2026-12-02), gave at
+#: most 43 ms single-threaded and 58 ms isolated (8 threads on those 4 CPUs),
+#: the midgame positions included; in-game replies ran at most 75 ms past the
+#: cap. The margin is about 17 times the worst of those.
 MARGIN_MS: Final[int] = 1_000
+#: Midgame positions (Komugi to move, from casual games against the random
+#: mover, ligungi rules) for --measure-overrun: unlike the draft start, they
+#: get the post-search tactical survey.
+OVERRUN_FENS: Final[tuple[str, ...]] = (
+    "|f:d||s:j:n|j|i:k|d|f:a|1|t:w|1/6m2/9/9/9/4|W:R:J|4/2S6/1|W:M|D6/|D:S|1|T:N|6 G1I1J1N2R1F2D2C1A2K1/g1w1n2r2s1d2c1a1 w 3 - 16",
+    "f|s:j:n|j|i:k||d:r||f:a:r|1|t:w|1/|c:d|1s3m2/9/9/9/3|S:N:G||W:R:J|4/9/1|W:M||D:N:C|6/|D:S|1T6 I1J1N1R1F2D2A2K1/g1w1n2d2a1 w 3 - 21",
+    "f|s:j:n|j|i:k:G||d:r||f:a:r|1|t:w|1/|c:d|gs2|w:m|n1a/9/9/2|C:N|6/3|S:N:J||W:R:J|4/9/1WD6/|D:S|1|T:M|6 I1N1R1F2D2A2K1/n1d2 w 3 - 26",
+    "f|s:j:n|j|i:k:G||d:r||f:a:r|1t1/|c:d|g|s:d|2|w:m|nw|a:d|/7n1/9/2|C:N:R|6/3|S:N:J||W:R:J|4/9/D|W:S|D6/2|T:M|6 I1N1F2D2A2K1/- w 3 - 31",
+    "5s1m1/|j:r|3t1fn1/9/9/9/9/|D:S:G|S7/M|D:N|7/9 I1J2W2N2R2F2D2C1A2K1T1/g1i1j1w2n2r1s1f1d4c1a2k1 w 3 - 8",
+)
 #: Reasons a game may end with besides the ply cap (the page's engineTerminalReason).
 TERMINAL: Final[frozenset[str]] = frozenset(
     {"checkmate", "stalemate", "repetition", "insufficient", "marshal-captured", "ply-cap"}
@@ -144,11 +156,22 @@ def measure_overrun(args: argparse.Namespace) -> None:
             for name, url in (("plain", args.plain_url), ("isolated", args.isolated_url)):
                 page = open_page(browser, url)
                 timeout_ms = args.measure_overrun * (CAP_MS["focused"] + 6_000) + 120_000
-                result = evaluate(page, "(n) => window.__komugi.measureOverrun(n)", args.measure_overrun, timeout_ms)
+                fens = [None, *OVERRUN_FENS]
+                result = evaluate(
+                    page,
+                    "([n, fens]) => window.__komugi.measureOverrun(n, fens)",
+                    [args.measure_overrun, fens],
+                    timeout_ms,
+                )
                 page.context.close()
                 overruns = [round(ms) for ms in result["overrunsMs"]]
                 check(len(overruns) == args.measure_overrun, f"{name}: measureOverrun returned {overruns}")
-                print(f"e2e: overrun {name} max {max(overruns)} ms: {overruns}", file=sys.stderr)
+                start = [ms for i, ms in enumerate(overruns) if i % len(fens) == 0]
+                midgame = [ms for i, ms in enumerate(overruns) if i % len(fens) != 0]
+                print(
+                    f"e2e: overrun {name} max {max(overruns)} ms; start {start}; midgame {midgame}",
+                    file=sys.stderr,
+                )
         finally:
             browser.close()
 
