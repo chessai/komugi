@@ -161,7 +161,7 @@ test('#1: a forced reply drops the previous session`s entries', async () => {
   assert.equal(engine.ponderCacheSize, 0);
 });
 
-test('#1: a resumed ponder session (ponderNow) replaces, never adds to, the entries of the one it restarts', async () => {
+test('#1: a resumed ponder session (ponderNow) never leaves more than k entries', async () => {
   const engine = new WorkerEngine();
   engine.handlePonderSettings({ id: 's1', type: 'ponderSettings', k: 3 });
   const history = buildHistory(2);
@@ -175,13 +175,16 @@ test('#1: a resumed ponder session (ponderNow) replaces, never adds to, the entr
   engine.handlePonderSettings({ id: 's2', type: 'ponderSettings', hidden: true });
   engine.handlePonderSettings({ id: 's3', type: 'ponderSettings', hidden: false, k: 1 });
   const standing = [...history, reply.san];
-  const resumed = engine.handlePonderNow({
-    id: 'pn',
-    type: 'ponderNow',
-    fen: boardToFen(gameFromHistory(standing).board),
-    history: standing,
-  });
-  assert.equal(resumed.started, true, JSON.stringify(resumed));
+  const ponderNow = (id: string) =>
+    engine.handlePonderNow({ id, type: 'ponderNow', fen: boardToFen(gameFromHistory(standing).board), history: standing });
+  // The one predicted reply left at k 1 is cached already: nothing to
+  // search, and the entries beyond k are dropped.
+  assert.deepEqual(ponderNow('pn1'), { id: 'pn1', started: false, reason: 'already_pondered' });
   await engine.ponderingPromise();
   assert.equal(engine.ponderCacheSize, 1);
+  // At k 2 the resumed session searches the second one again.
+  engine.handlePonderSettings({ id: 's4', type: 'ponderSettings', k: 2 });
+  assert.deepEqual(ponderNow('pn2'), { id: 'pn2', started: true });
+  await engine.ponderingPromise();
+  assert.equal(engine.ponderCacheSize, 2);
 });

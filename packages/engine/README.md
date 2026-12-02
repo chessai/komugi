@@ -344,8 +344,9 @@ answers `{ id, started }`, plus a `reason` when nothing started (see
 `WorkerPonderNowReply`). It starts nothing while a search request is
 queued or running (`search_pending`): that search supersedes the position,
 and its own reply ponders as usual. It also starts nothing while a ponder
-session is running (`already_pondering`); once that session has ended,
-`ponderNow` starts a new one for the same position.
+session is running (`already_pondering`). Once a session has ended,
+`ponderNow` keeps the results it cached and searches only the predicted
+replies still missing, or starts nothing when none is (`already_pondered`).
 
 ## Loading a model
 

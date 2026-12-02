@@ -468,14 +468,19 @@ export interface WorkerPonderNowReply {
   // - 'search_pending': a search request has arrived and not yet replied
   //   (queued or running). It supersedes the standing position, so nothing
   //   starts; its own reply starts pondering as usual.
-  // - 'no_prior_reply': no reply carrying `history` has left a standing tree.
+  // - 'no_prior_reply': no reply carrying `history` has left a standing tree
+  //   (or a re-init dropped it).
   // - 'real_search_since': a search has run since that reply.
   // - 'history_changed': `fen`/`history` are not the position after that reply.
   // - 'gated': pondering is disabled, or the page is hidden or discharging.
-  // - 'already_pondering': a ponder session is running. Once it has ended
-  //   (every predicted reply searched, an evaluator error, or aborted),
-  //   `ponderNow` starts a new one for the same position.
+  // - 'already_pondering': a ponder session is running. One that has ended
+  //   (every predicted reply searched, an evaluator error, or aborted) no
+  //   longer counts: `ponderNow` then searches the predicted replies whose
+  //   results are not cached, keeping those that are.
   // - 'no_prediction': the standing tree predicts no reply to ponder.
+  // - 'already_pondered': every predicted reply's result is already cached
+  //   (an earlier session from this position finished them), so nothing
+  //   starts and the next move can still be a ponder hit.
   reason?:
     | 'no_prior_reply'
     | 'history_changed'
@@ -483,7 +488,8 @@ export interface WorkerPonderNowReply {
     | 'gated'
     | 'already_pondering'
     | 'no_prediction'
-    | 'search_pending';
+    | 'search_pending'
+    | 'already_pondered';
 }
 
 // PRODUCTION_IDENTITY: discovery on, DRAFTMIN 10, MLH lam 0.05 / tau0 0.8 /

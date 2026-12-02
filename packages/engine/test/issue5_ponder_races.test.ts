@@ -203,25 +203,73 @@ async function replyLeavingPonderHeld(engine: WorkerEngine, session: HeldSession
 
 // ---- 1. a session that ended no longer counts as pondering ------------------
 
-test('#5 ponderNow: after a ponder session ran to its end, ponderNow starts a new one', async () => {
+// The position after the engine's `reply` (to BASE) and the reply it
+// predicted at `index` (read off the main tree, which pondering never changes).
+function afterPredictedReply(engine: WorkerEngine, reply: { san: string; action: number }, index = 0): { history: string[]; fen: string } {
+  const afterEngineMove = [...BASE.history, reply.san];
+  const board = gameFromHistory(afterEngineMove).board;
+  const predicted = predictReplies(engine.tree!.root!, reply.action, index + 1)[index];
+  assert.ok(predicted !== undefined, `no predicted reply at ${index}`);
+  const history = [...afterEngineMove, buildSan(board, decodeAction(board, predicted).struct)];
+  return { history, fen: boardToFen(gameFromHistory(history).board) };
+}
+
+function countingEvaluator(): { evaluator: MlhBatchEvaluator; calls: () => number } {
+  const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
+  let calls = 0;
+  return {
+    evaluator: (states) => {
+      calls += 1;
+      return states.map((state) => leaf(state));
+    },
+    calls: () => calls,
+  };
+}
+
+test('#5 ponderNow: after a ponder session ran to its end, it starts nothing and keeps the cached results', async () => {
   const engine = new WorkerEngine();
-  const reply1 = await engine.handleFast(baseRequest(1), fakeBatchEvaluator());
+  const counted = countingEvaluator();
+  const reply1 = await engine.handleFast(baseRequest(1), counted.evaluator);
   assert.ok(isOk(reply1), JSON.stringify(reply1));
   if (!isOk(reply1)) return;
   await engine.ponderingPromise();
   assert.equal(engine.ponderCacheSize, 1, 'setup: the reply`s ponder session ran to its end');
+  const callsBefore = counted.calls();
 
   const standing = standingAfter(reply1.san);
-  assert.deepEqual(engine.handlePonderNow(ponderNowRequest('pn1', standing)), { id: 'pn1', started: true });
-  // While that session runs, a second one is still refused.
-  assert.deepEqual(engine.handlePonderNow(ponderNowRequest('pn2', standing)), {
-    id: 'pn2',
-    started: false,
-    reason: 'already_pondering',
-  });
+  const notPondering = { started: false, reason: 'already_pondered' };
+  assert.deepEqual(engine.handlePonderNow(ponderNowRequest('pn1', standing)), { id: 'pn1', ...notPondering });
+  // A gating toggle in between changes nothing.
+  engine.handlePonderSettings({ id: 'h1', type: 'ponderSettings', hidden: true });
+  engine.handlePonderSettings({ id: 'h2', type: 'ponderSettings', hidden: false });
+  assert.deepEqual(engine.handlePonderNow(ponderNowRequest('pn2', standing)), { id: 'pn2', ...notPondering });
   await engine.ponderingPromise();
+  assert.equal(counted.calls(), callsBefore, 'ponderNow searched a cached prediction again');
   assert.equal(engine.ponderCacheSize, 1);
-  assert.deepEqual(engine.handlePonderNow(ponderNowRequest('pn3', standing)), { id: 'pn3', started: true });
+
+  const reply2 = await engine.handleFast({ ...baseRequest(2), ...afterPredictedReply(engine, reply1) }, counted.evaluator);
+  assert.ok(isOk(reply2), JSON.stringify(reply2));
+  assert.equal((reply2 as { stats: { pondered?: boolean } }).stats.pondered, true, 'the cached result was lost');
+});
+
+test('#5 ponderNow: the predicted reply right after ponderNow is still a ponder hit', async () => {
+  const engine = new WorkerEngine();
+  const evaluator = fakeBatchEvaluator();
+  const reply1 = await engine.handleFast(baseRequest(1), evaluator);
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await engine.ponderingPromise();
+  assert.equal(engine.ponderCacheSize, 1, 'setup: the reply`s ponder session ran to its end');
+  const next = afterPredictedReply(engine, reply1);
+  const now = engine.handlePonderNow(ponderNowRequest('pn', standingAfter(reply1.san)));
+  // The human's (predicted) move arrives before any recompute could finish.
+  const reply2 = await engine.handleFast({ ...baseRequest(2), ...next }, evaluator);
+  assert.ok(isOk(reply2), JSON.stringify(reply2));
+  assert.equal(
+    (reply2 as { stats: { pondered?: boolean } }).stats.pondered,
+    true,
+    `ponder hit lost after ponderNow answered ${JSON.stringify(now)}`,
+  );
   await engine.ponderingPromise();
 });
 
@@ -399,6 +447,49 @@ test('#5 ponderNow after gating aborted a session mid-batch: the new session wai
   await drainOneAtATime(session, pondering);
   assert.equal(engine.ponderCacheSize, 1, 'the resumed session ran once the aborted one had drained');
   assert.equal(session.maxConcurrent, 1, 'two evaluator calls were in flight at once');
+});
+
+// Evaluator calls the ponder session after K2_REQUEST's reply makes when it
+// runs to its end at `k` (each predicted reply is its own search, from the
+// same bias snapshot, so the second one alone costs `k 2 - k 1`).
+async function fullSessionCalls(k: number): Promise<number> {
+  const engine = new WorkerEngine();
+  engine.handlePonderSettings({ id: 'k', type: 'ponderSettings', k });
+  const counted = countingEvaluator();
+  assert.ok(isOk(await engine.handleFast(K2_REQUEST, counted.evaluator)));
+  const own = counted.calls();
+  await engine.ponderingPromise();
+  assert.equal(engine.ponderCacheSize, k, `calibration: k ${k} session ran to its end`);
+  return counted.calls() - own;
+}
+
+test('#5 ponderNow after gating stopped a session part-way: it searches only the predicted reply not cached', async () => {
+  const secondAlone = (await fullSessionCalls(2)) - (await fullSessionCalls(1));
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const hitRequest = await secondPredictionHeld(engine, session);
+  engine.handlePonderSettings({ id: 'h1', type: 'ponderSettings', hidden: true });
+  session.releaseOldest(); // the stopped session's last batch
+  await engine.ponderingPromise();
+  assert.equal(engine.ponderCacheSize, 1, 'setup: only the first predicted reply is cached');
+  engine.handlePonderSettings({ id: 'h2', type: 'ponderSettings', hidden: false });
+
+  const afterEngineMove = hitRequest.history!.slice(0, -1) as string[];
+  const standing = { history: afterEngineMove, fen: boardToFen(gameFromHistory(afterEngineMove).board) };
+  const before = session.calls;
+  assert.deepEqual(engine.handlePonderNow(ponderNowRequest('pn', standing)), { id: 'pn', started: true });
+  assert.equal(engine.ponderCacheSize, 1, 'ponderNow dropped the cached result');
+  const pondering = engine.ponderingPromise();
+  await drainOneAtATime(session, pondering);
+  assert.equal(session.calls - before, secondAlone, 'the resumed session searched the cached predicted reply again');
+  assert.equal(engine.ponderCacheSize, 2);
+  assert.equal(session.maxConcurrent, 1);
+
+  const reply2 = engine.handleFast(hitRequest, session.run);
+  await drainOneAtATime(session, reply2);
+  const ok2 = await reply2;
+  assert.ok(isOk(ok2), JSON.stringify(ok2));
+  assert.equal((ok2 as { stats: { pondered?: boolean } }).stats.pondered, true);
 });
 
 // ---- 4. a queued request never waits for a session started after it arrived --

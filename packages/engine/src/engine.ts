@@ -504,6 +504,14 @@ interface PonderSessionKey {
   modelSha256: string | null;
 }
 
+// One predicted reply a ponder session searches: the game after the
+// engine's move and that reply, its SAN history, and its cache key.
+interface PonderTarget {
+  game: Game;
+  history: string[];
+  key: string;
+}
+
 // KOM-1102 item 2: what `handlePonderNow` needs to validate and resume the
 // ponder-start path `maybeStartPonder` would have taken right after the
 // last reply -- `ctx` is that EXACT call's own argument (reused verbatim,
@@ -1796,26 +1804,38 @@ export class WorkerEngine {
   // snapshotting the bias table (5.2: "taken when pondering starts") --
   // everything that needs the just-finished search's root, which the next
   // search's `tree.clear()` would otherwise be free to discard first.
-  private maybeStartPonder(ctx: PonderStartCtx): void {
+  // `resume` is `handlePonderNow`'s call (see there). Returns 'started' when
+  // a session began, 'cached' when (resume only) every predicted reply's
+  // result is already cached, and null otherwise.
+  private maybeStartPonder(ctx: PonderStartCtx, resume = false): 'started' | 'cached' | null {
     this._lastStanding = this.snapshotStanding(ctx);
-    if (!shouldPonder(this._ponderSettings, this._ponderGating)) return;
+    if (!shouldPonder(this._ponderSettings, this._ponderGating)) return null;
     const root = ctx.tree.root;
-    if (root === null) return;
+    if (root === null) return null;
     const predictions = predictReplies(root, ctx.chosenAction, this._ponderSettings.k);
-    if (predictions.length === 0) return;
-
-    // The cache only ever holds the current session's entries: an older
-    // session's keys carry an older epoch or position and can never match.
-    this._ponderCache.clear();
-    const signal: PonderSignal = { aborted: false };
-    this._ponderSignal = signal;
-    const biasSnapshot = snapshotBias(ctx.tree);
-    const sessionKey: PonderSessionKey = {
+    if (predictions.length === 0) return null;
+    const targets = this.ponderTargets(ctx, predictions, {
       mainTableEpoch: ctx.tree.evaluations,
       configIdentity: configIdentityString(ctx.discovery, ctx.draftmin, ctx.mlhConfig),
       backend: this._backend,
       modelSha256: this.modelSha256,
-    };
+    });
+
+    if (resume) {
+      // A resumed session ponders the standing tree with no search since, so
+      // what an earlier session from it cached is still valid: keep the
+      // entries for these predictions (dropping any beyond a lowered `k`),
+      // and search only the rest -- nothing, when every one is cached.
+      this._ponderCache.retainOnly(new Set(targets.map((target) => target.key)));
+      if (targets.every((target) => this._ponderCache.has(target.key))) return 'cached';
+    } else {
+      // The cache only ever holds the current session's entries: an older
+      // session's keys carry an older epoch or position and can never match.
+      this._ponderCache.clear();
+    }
+    const signal: PonderSignal = { aborted: false };
+    this._ponderSignal = signal;
+    const biasSnapshot = snapshotBias(ctx.tree);
 
     // Chained after the session this one replaces, which may have been
     // aborted only now (a ponder hit, or `ponderNow` after gating aborted
@@ -1824,7 +1844,7 @@ export class WorkerEngine {
     // `await this._ponderTask` covers both. An abort before this session
     // starts is caught by `runPonderSession`'s own signal checks. With no
     // session pending (`_ponderTask` null) it starts right away, as before.
-    const start = (): Promise<void> => this.runPonderSession(ctx, predictions, signal, biasSnapshot, sessionKey);
+    const start = (): Promise<void> => this.runPonderSession(ctx, targets, signal, biasSnapshot);
     const previous = this._ponderTask;
     const task: Promise<void> = (previous === null ? start() : previous.then(start))
       // A ponder session never surfaces anywhere a real request can see it
@@ -1840,6 +1860,37 @@ export class WorkerEngine {
         if (this._ponderTask === task) this._ponderTask = null;
       });
     this._ponderTask = task;
+    return 'started';
+  }
+
+  // Each predicted reply a session searches: the position after the
+  // engine's move and that reply, and the cache key its result goes under.
+  private ponderTargets(ctx: PonderStartCtx, predictions: number[], sessionKey: PonderSessionKey): PonderTarget[] {
+    const chosenGame = ctx.preMoveGame.clone();
+    const chosenSan = buildSan(chosenGame.board, decodeAction(chosenGame.board, ctx.chosenAction).struct);
+    chosenGame.play(ctx.chosenAction);
+    return predictions.map((replyAction) => {
+      const game = chosenGame.clone();
+      const replySan = buildSan(game.board, decodeAction(game.board, replyAction).struct);
+      game.play(replyAction);
+      const history = [...ctx.historyBase, chosenSan, replySan];
+      const key = ponderKey({
+        history,
+        fen: boardToFen(game.board),
+        start: ctx.start,
+        rules: rulesConfigKey(ctx.rules) + hookKeyComponent(this._scoreTerminal),
+        planeMapVersion: ctx.planeMapVersion,
+        sims: ctx.sims,
+        batch: ctx.batch,
+        configIdentity: sessionKey.configIdentity,
+        backend: sessionKey.backend,
+        modelSha256: sessionKey.modelSha256,
+        maxMs: ctx.maxMs,
+        mainTableEpoch: sessionKey.mainTableEpoch,
+        chunked: ctx.chunked,
+      });
+      return { game, history, key };
+    });
   }
 
   // Runs the K predicted-reply searches in sequence (design 5.4: "stops
@@ -1847,26 +1898,18 @@ export class WorkerEngine {
   // the C4 abortable driver. Caches each one that finishes before `signal`
   // aborts; a thrown `PonderAborted` (or any other error) ends the whole
   // session right there -- design 5.3's "an aborted generator is dropped,
-  // nothing else touched" extends to the rest of the K loop too.
+  // nothing else touched" extends to the rest of the K loop too. A target
+  // already cached (only possible for a resumed session) is skipped.
   private async runPonderSession(
     ctx: PonderStartCtx,
-    predictions: number[],
+    targets: PonderTarget[],
     signal: PonderSignal,
     biasSnapshot: Map<number, BiasEntry>,
-    sessionKey: PonderSessionKey,
   ): Promise<void> {
-    const chosenGame = ctx.preMoveGame.clone();
-    const chosenSan = buildSan(chosenGame.board, decodeAction(chosenGame.board, ctx.chosenAction).struct);
-    chosenGame.play(ctx.chosenAction);
-
-    for (const replyAction of predictions) {
+    for (const target of targets) {
       if (signal.aborted) return;
-      const game = chosenGame.clone();
-      const replySan = buildSan(game.board, decodeAction(game.board, replyAction).struct);
-      game.play(replyAction);
-
-      const nextHistory = [...ctx.historyBase, chosenSan, replySan];
-      const nextFen = boardToFen(game.board);
+      if (this._ponderCache.has(target.key)) continue;
+      const game = target.game;
       const state = new MatchGameState(game, {
         minPlacements: ctx.draftmin,
         isRoot: true,
@@ -1920,27 +1963,12 @@ export class WorkerEngine {
       // have done its lookup and emptied the cache).
       if (signal.aborted) return;
 
-      const key = ponderKey({
-        history: nextHistory,
-        fen: nextFen,
-        start: ctx.start,
-        rules: rulesConfigKey(ctx.rules) + hookKeyComponent(this._scoreTerminal),
-        planeMapVersion: ctx.planeMapVersion,
-        sims: ctx.sims,
-        batch: ctx.batch,
-        configIdentity: sessionKey.configIdentity,
-        backend: sessionKey.backend,
-        modelSha256: sessionKey.modelSha256,
-        maxMs: ctx.maxMs,
-        mainTableEpoch: sessionKey.mainTableEpoch,
-        chunked: ctx.chunked,
-      });
-      this._ponderCache.set(key, {
+      this._ponderCache.set(target.key, {
         result,
         tree: scratchTree,
         context: {
           game,
-          historyBase: nextHistory,
+          historyBase: target.history,
           start: ctx.start,
           rules: ctx.rules,
           planeMapVersion: ctx.planeMapVersion,
@@ -2093,7 +2121,10 @@ export class WorkerEngine {
   // bias snapshot -- never a parallel implementation of the ponder-start
   // logic. `started` reflects whether a session actually began (a valid
   // resume can still find nothing to predict, same as a reply-triggered
-  // start would).
+  // start would). Unlike a reply-triggered start, it keeps the results an
+  // earlier session from this standing tree cached, and searches only the
+  // predicted replies still missing; with none missing, nothing starts
+  // (`already_pondered`). A session that ended no longer counts as pondering.
   handlePonderNow(request: WorkerPonderNowRequest): WorkerPonderNowReply {
     if (this._searchesPending > 0) return { id: request.id, started: false, reason: 'search_pending' };
     const standing = this._lastStanding;
@@ -2115,8 +2146,9 @@ export class WorkerEngine {
     if (this._ponderSignal !== null) {
       return { id: request.id, started: false, reason: 'already_pondering' };
     }
-    this.maybeStartPonder(standing.ctx);
-    if (this._ponderSignal === null) return { id: request.id, started: false, reason: 'no_prediction' };
+    const outcome = this.maybeStartPonder(standing.ctx, true);
+    if (outcome === 'cached') return { id: request.id, started: false, reason: 'already_pondered' };
+    if (outcome === null) return { id: request.id, started: false, reason: 'no_prediction' };
     return { id: request.id, started: true };
   }
 
