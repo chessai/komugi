@@ -15,6 +15,14 @@
   middlegame positions, never reach the chosen move, so the engine could play a move that loses its Marshal. When
   the check is cut short, the reply and `stats.tactical` can differ from 0.1.2 (a pondered reply reports
   `truncated` with far fewer transitions); complete checks give the same result as before. (#3)
+- WebGPU start-up is bounded. `requestAdapter()`, and starting the WebGPU session (creation, warm-up and the timing
+  runs), each give up after 10 s and fall back to wasm. Importing the WebGPU module does not count toward the 10 s;
+  the runtime's `.wasm` download during session creation does. The `probeRecord` written after such a timeout keeps
+  the device on wasm for one day (it carries `webgpuTimedOut: true`), and so do any thread-failure marks written by
+  the same start-up; other records still last 30 days. A rejecting `requestAdapter()` now falls back to wasm instead
+  of failing init. Without `ortAssets.webgpu`, the worker no longer calls `requestAdapter()` at all. Custom hosts:
+  `ProbeOptions.webgpuTimeoutMs`, `SessionFactory.loadWebgpu`, `BackendRecord.webgpuTimedOut`, and `release()` on
+  `ProbeSession` and `OrtSession` are new, all optional. (#4)
 
 ## 0.1.2
 

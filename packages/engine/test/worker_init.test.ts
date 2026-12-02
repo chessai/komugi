@@ -124,9 +124,9 @@ function realAdapterGpu(): GpuLike {
 }
 
 // KOM-1101 review fix: resolves exactly once (init's own probe, so it picks
-// webgpu) and REJECTS every call after that -- the shape `resolveAdapterForCache`
-// sees when a fallback runs right after the GPU that just failed, since
-// `gpu.requestAdapter()` is the one call most likely to reject at that point.
+// webgpu) and REJECTS every call after that -- what a fallback right after
+// the GPU failed would see if it asked for the adapter again (issue #4: it
+// no longer does; the fallback mark reuses the probe's own cache key).
 function requestAdapterRejectsAfterFirstGpu(): GpuLike {
   let calls = 0;
   return {
@@ -557,12 +557,13 @@ test('KOM-1101 review fix: a rejecting requestAdapter during a mid-search fallba
     'the first next rung keeps the same thread count as the failed webgpu rung, not stepped past to 1 thread',
   );
   assert.equal(typeof reply.stats.fallback, 'string', 'a fallback reply must stamp a reason');
-  assert.equal(reply.stats.probeRecord, undefined, 'the record must be null (absent) when requestAdapter rejected');
+  assert.equal(reply.stats.probeRecord?.backend, 'wasm', 'the fallback mark names the rung the search fell back to');
+  assert.equal(reply.stats.probeRecord?.key, init.probeRecord.key, "the mark reuses the probe's own key (no second requestAdapter())");
 });
 
 // KOM-1101 review fix, init's own session-build fallback path (the other
 // `fallbackLadder` call site).
-test("KOM-1101 review fix: a rejecting requestAdapter during init's own fallback settles on the first next rung, and probeRecord falls back to the probe's own record", async () => {
+test("KOM-1101 review fix: a rejecting requestAdapter during init's own fallback settles on the first next rung, and probeRecord marks that rung", async () => {
   const engine = new WorkerEngine();
   const { factory, now } = makeFakeFactory({ webgpuMsPerPosition: 1, wasmMsPerPosition: 14 });
   const gpu = requestAdapterRejectsAfterFirstGpu();
@@ -584,8 +585,8 @@ test("KOM-1101 review fix: a rejecting requestAdapter during init's own fallback
   assert.equal(reply.backend, 'wasm', 'the ladder must settle on the FIRST next rung, not be stepped past');
   assert.ok(reply.fallback, 'expected a fallback reason on the init reply');
   assert.equal(reply.fallback?.from, 'webgpu');
-  assert.ok(reply.probeRecord, "probeRecord must fall back to the probe's own record when the ladder write failed");
-  assert.equal(reply.probeRecord?.backend, 'webgpu', "the probe's own record reflects the originally probed backend");
+  assert.ok(reply.probeRecord, 'the init reply must carry a probeRecord');
+  assert.equal(reply.probeRecord?.backend, 'wasm', 'the ladder marks the rung init settled on, a rejecting requestAdapter() notwithstanding');
 });
 
 // KOM-1101.

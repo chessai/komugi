@@ -227,7 +227,9 @@ function buildDefaultMakeInitEnv(options: WorkerHostOptions): (request: WorkerIn
     return {
       sessionFactory,
       createBatchBackend,
-      gpu: options.gpu ?? nav?.gpu,
+      // No WebGPU build to load means no adapter request (and a no-adapter
+      // cache key): WebGPU could never be chosen anyway.
+      gpu: ortAssets.webgpu !== undefined ? (options.gpu ?? nav?.gpu) : undefined,
       isolated,
       hardwareConcurrency: nav?.hardwareConcurrency ?? 1,
     };
