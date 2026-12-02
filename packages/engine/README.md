@@ -176,6 +176,22 @@ and `stats.deadlineHit === true`. The built-in `LEVELS` (see Strength levels,
 below) always use both — `sims` for a strength that's consistent across
 devices, `maxMs` as a time cap for slow ones.
 
+### One client, many games
+
+Within a game the engine carries a table of search corrections from one
+move's search to the next, so a reply can depend on the moves searched
+before it. When a new game starts, the engine clears that table and drops
+any pondering built on it, so a client kept across games answers a new
+game's first move exactly as a fresh one would. A `play()` starts a new game
+when its `history` is empty, or when its `start` or `history` does not
+continue the previous `play()` that had a `history` (same `start`, and the
+previous `history` as a prefix; a takeback counts as a new game). A
+`play()` without `history` never starts a new game, and `analyze()` neither
+starts one nor counts as the previous play. Send `history` with every play
+so the engine can tell games apart. Search messages sent to the worker
+directly follow the same rule (an `analyze: true` message counts as an
+analysis).
+
 ## Analysis, stop, and progress
 
 For an opted-in play (`stoppable: true`, a `topN`, or a `progressEvery*`

@@ -4,10 +4,13 @@
 // loads the model once and answers one search at a time. Like EngineServer,
 // the NODES are dropped before every request (the Python match server's own
 // request handler -> player.py:239-244 -> search.py:548-550, which only clears the tree) but
-// the ONE MatchTree and its bias table live as long as the engine:
-// tree.py:253-261 keeps the table across clear() on purpose, so a request's
-// answer depends on the requests before it, exactly as the Python server's
-// does.
+// the ONE MatchTree lives as long as the engine and its bias table lives
+// across the requests of one game: tree.py:253-261 keeps the table across
+// clear() on purpose, so within a game a request's answer depends on the
+// requests before it, exactly as the Python server's does. Unlike the Python
+// server, the table is cleared when a new game starts (`resetBiasOnNewGame`),
+// so a long-lived engine answers a new game's first request exactly as a
+// fresh engine would.
 //
 // KOM-1078: `prepare()`/`finish()` hold every statement `handle()`'s request
 // processing used to run; `handleAsync()` is the resumable twin that awaits
@@ -387,6 +390,15 @@ function hookKeyComponent(hook: ScoreTerminalHook | undefined): string {
   return `|hook:${id}`;
 }
 
+// True when `previous` is a prefix of `history` (equal included).
+function extendsHistory(history: readonly string[], previous: readonly string[]): boolean {
+  if (history.length < previous.length) return false;
+  for (let i = 0; i < previous.length; i++) {
+    if (history[i] !== previous[i]) return false;
+  }
+  return true;
+}
+
 // KOM-1203 F2(b): the echo rule for `stats.rules`. `requestRules` is the
 // ORIGINAL request value (string, RulesConfig object, or undefined);
 // `config` is its resolution (`toRulesConfig(requestRules)`). A string
@@ -588,6 +600,10 @@ export class WorkerEngine {
   // KOM-1162: the previous request's effective plane-map version (only read
   // once `_lastRulesKey` is non-null).
   private _lastPlaneMapVersion: PlaneMapVersion = DEFAULT_PLANE_MAP_VERSION;
+  // The effective start and SAN history of the last real (non-analysis)
+  // request that carried a usable `history` array; `null` before the first.
+  // See `resetBiasOnNewGame`.
+  private _lastGame: { start: string; history: string[] } | null = null;
   // KOM-1203 unit 6 (section 4, N3): engine-scoped for this engine's whole
   // lifetime, set once at construction and installed on the root `Game`
   // every `buildRoot` call builds (never per-request).
@@ -879,7 +895,7 @@ export class WorkerEngine {
     };
   }
 
-  // KOM-1105: the bias table persists across requests by design (the tree's
+  // KOM-1105: the bias table persists across a game's requests by design (the tree's
   // own nodes already clear every search, `search.ts`'s own `tree.clear()`);
   // this is the one thing that must NOT survive a `rules` change, since a
   // bias entry's mean WDL error was learned under the previous profile's
@@ -906,6 +922,36 @@ export class WorkerEngine {
     this._lastPlaneMapVersion = planeMapVersion;
   }
 
+  // A new game clears the bias table and the ponder state built from it
+  // (the in-flight session, the cache, the standing snapshot `handlePonderNow`
+  // resumes from). A new game is a real (non-analysis) request whose
+  // `history` (as `historyKey`'s SAN list) is empty, or, when an earlier one
+  // was recorded, whose effective start differs from it or whose history
+  // does not extend it (prefix check; an equal history continues, a takeback
+  // starts a new game). A request with no `history` array, or one
+  // `historyKey` cannot resolve, has no game identity: it neither resets nor
+  // is recorded, as before. Analyses never come here (their bias state is
+  // restored on exit), so they neither reset nor become the history the next
+  // request must extend. Called before `runFast` snapshots the bias state, so
+  // a `BackendError` retry restores the cleared table. The rules key needs no
+  // reset: `resetBiasOnRulesChange` records this request's key either way.
+  private resetBiasOnNewGame(request: WorkerRequest, config: RulesConfig): void {
+    if (!Array.isArray(request.history)) return;
+    const history = historyKey(request.history, request.start, config);
+    if (history === null) return;
+    const start = request.start ?? ADVANCED_POSITION;
+    const previous = this._lastGame;
+    this._lastGame = { start, history };
+    const continues =
+      history.length > 0 &&
+      (previous === null || (previous.start === start && extendsHistory(history, previous.history)));
+    if (continues) return;
+    this.abortPonder();
+    this._ponderCache.clear();
+    this._lastStanding = null;
+    if (this._tree !== null) this._tree.bias.clear();
+  }
+
   // Installs the wrapped single-leaf evaluator -- everything `answer()` used
   // to do before calling `search()`. `wrap` is `handle`/`handleAsync`'s own
   // choice of wrapMlhEvaluator/wrapMlhEvaluatorAsync; `prepare()` itself
@@ -923,6 +969,7 @@ export class WorkerEngine {
     const { started, clock, t0, sims, discovery, draftmin, mlhConfig, rootBoard, stamp, state, treeConfig, turns, config } =
       built;
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
+    this.resetBiasOnNewGame(request, config);
 
     const mlhCtx = new MlhContext();
     const evaluator = wrap(this.leafEvaluator, mlhConfig, mlhCtx);
@@ -1183,8 +1230,9 @@ export class WorkerEngine {
         // request, with `level` removed, is what both `lookupPonder` and
         // `runFast` get from here on.
         let resolved: WorkerRequest;
+        let rulesConfig: RulesConfig;
         try {
-          toRulesConfig(request.rules);
+          rulesConfig = toRulesConfig(request.rules);
           parsePlaneMapVersion(request.planeMapVersion);
           resolved = this.resolveRequest(request);
         } catch (error) {
@@ -1197,6 +1245,9 @@ export class WorkerEngine {
         // `lookupPonder` and come back a truncated success.
         const invalid = validateProgressOptions(resolved);
         if (invalid !== null) return { id: request.id, err: invalid };
+        // Before the forced-move check, the ponder lookup (a new game must
+        // never adopt a pondered tree) and `runFast`'s bias snapshot.
+        if (!stopTarget.analysis) this.resetBiasOnNewGame(resolved, rulesConfig);
         // KOM-1219 design section 2.1 (D1/D2): checked before `lookupPonder`
         // on every `handleFast` path, ponder hit or not -- a width-1 root is
         // decided before the ponder cache is even consulted. Excluded for
