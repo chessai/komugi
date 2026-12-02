@@ -39,14 +39,18 @@ const E = '9/9/9/9/9/9/9/9/9';
 const SPELLINGS: [string, string, string][] = [
   [`${E} D4M1/t1m1 w 3 wb 1`, `${E} D4M1/t1m1 w 3 wb 1`, `${E} D4M1/t1m1 w 3 wb 1`],
   ['54/9/9/9/9/9/9/9/9 M1/m1 w 3 wb +01', `${E} M1/m1 w 3 wb 1`, `${E} M1/m1 w 3 wb 1`],
-  ['9/9/9/9/9/9/9/9/|M|8 M1/m1 w 3 b 1', '9/9/9/9/9/9/9/9/M8 M1/m1 w 3 b 1', '9/9/9/9/9/9/9/9/M8 M1/m1 w 3 b 1'],
-  [`${E} M1/m1 w 3  1`, `${E} M1/m1 w 3 - 1`, `${E} M1/m1 w 3 - 1`],
+  // Since 0.1.3 three spellings Python accepts are rejected as states no game
+  // reaches (issue5_rules_fen_states.test.ts): White to move while only Black
+  // drafts (was `... w 3 b 1` here, now Black to move), an empty drafting
+  // field (`w 3  1`, dropped), and a 3-piece tower with a covered marshal in
+  // mode 0 (was `|M:d:G| ... b 0`, now `|D:d:G| ... b 3`).
+  ['9/9/9/9/9/9/9/9/|M|8 M1/m1 b 3 b 1', '9/9/9/9/9/9/9/9/M8 M1/m1 b 3 b 1', '9/9/9/9/9/9/9/9/M8 M1/m1 b 3 b 1'],
   [`${E} M1/m1 w 3 wb 1_0`, `${E} M1/m1 w 3 wb 10`, `${E} M1/m1 w 3 wb 10`],
-  ['9/9/9/9/9/9/9/9/|M:d:G|8 -/- b 0 - 7', '9/9/9/9/9/9/9/9/|M:d:G|8 -/- b 0 - 7', '9/9/9/9/9/9/9/9/|M:d:G|8 -/- b 0 - 7'],
+  ['9/9/9/9/9/9/9/9/|D:d:G|8 -/- b 3 - 7', '9/9/9/9/9/9/9/9/|D:d:G|8 -/- b 3 - 7', '9/9/9/9/9/9/9/9/|D:d:G|8 -/- b 3 - 7'],
   // Was `M1M2/m0`: a repeated hand letter, rejected since 0.1.3 although
   // Python accepts it (issue5_rules_fen_hand.test.ts). The zero count stays
   // covered here (canonical_fen from fen.py; board_to_fen drops counts <= 0).
-  [`${E} M2/m0 w 3 wb 1`, `${E} M2/m0 w 3 wb 1`, `${E} M2/- w 3 wb 1`],
+  [`${E} M2/m0d1 w 3 wb 1`, `${E} M2/m0d1 w 3 wb 1`, `${E} M2/d1 w 3 wb 1`],
   [ADVANCED_POSITION, ADVANCED_POSITION, ADVANCED_POSITION],
 ];
 
@@ -87,7 +91,7 @@ test('board state: handOrder, copy independence, hand-built fallback order', () 
   c.cells[0] = 1;
   c.handOrder[0] = 0;
   assert.equal(boardToFen(b), `${E} D4M1/t1m1 w 3 wb 1`);
-  const t = boardFromFen('9/9/9/9/9/9/9/9/|M:d:G|8 -/- b 0 - 7');
+  const t = boardFromFen('9/9/9/9/9/9/9/9/|D:d:G|8 -/- b 3 - 7');
   assert.equal(t.height(8, 8), 3);
   assert.equal(t.top(8, 8), 1 * 2 + 0 + 1);
   assert.equal(t.cells.length, NUM_CELLS);

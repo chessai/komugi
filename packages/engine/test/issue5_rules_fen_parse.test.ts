@@ -32,7 +32,7 @@ test('a tower piece that is not exactly one piece letter is invalid, as parseFen
     assert.deepEqual(result, { ok: false, error: '1st field (piece positions) is invalid [invalid piece] @(9-1)' }, fen);
     assert.throws(() => parseFen(fen), { message: `Invalid FEN: ${result.ok ? '' : result.error}` }, fen);
   }
-  assert.equal(validateFen(`${E}/|M:d:G|8 -/- w 3 - 1`).ok, true);
+  assert.equal(validateFen(`${E}/|d:G:M|8 -/- w 3 - 1`).ok, true);
 });
 
 // Deterministic PRNG (mulberry32).
@@ -67,7 +67,7 @@ test('fuzz: validateFen accepts exactly the strings parseFen and boardFromFen ac
   const seeds = positionRecords(loadOracleFixture())
     .filter((_, i) => i % 10 === 0)
     .map((rec) => rec.komugiFen);
-  seeds.push(ADVANCED_POSITION, BEGINNER_POSITION, `${E}/|M:d:G|8 D1/d1 w 3 - 1`);
+  seeds.push(ADVANCED_POSITION, BEGINNER_POSITION, `${E}/|d:G:M|8 D1/d1 w 3 - 1`);
   const r = rng(5);
   let accepted = 0;
   let rejected = 0;

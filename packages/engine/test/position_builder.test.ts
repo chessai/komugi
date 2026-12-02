@@ -271,11 +271,15 @@ test('validatePosition/buildPosition throws exactly one case per rule', () => {
 
 // Section 6: three FENs canonicalFen wrongly accepts (syntax-only), which
 // validatePosition must reject once parsePosition hands them over as plain
-// data -- canonicalFen alone never catches these.
+// data -- canonicalFen alone never catches these. (Since 0.1.3 validateFen
+// rejects the covered marshal, the 3-piece tower in mode 1, move number 0 and
+// a drafting side with an empty hand, which two earlier entries relied on:
+// '|M:D|8 -/- w 0 w 1' and '|D:D:D|8 D0/- b 1 - 0'. Their replacements keep
+// a White-only draft in mode 0 and a zero hand count.)
 const CANONICAL_FEN_ACCEPTS_BUT_ILLEGAL: string[] = [
   'm8/9/9/9/9/9/9/9/M7M -/- w 3 - 1',
-  '9/9/9/9/9/9/9/9/|M:D|8 -/- w 0 w 1',
-  '9/9/9/9/9/9/9/9/|D:D:D|8 D0/- b 1 - 0',
+  'm8/9/9/9/9/9/9/9/M8 D1/- w 0 w 1',
+  'm8/9/9/9/9/9/9/9/M8 D0/- b 1 - 1',
 ];
 
 test('buildPosition rejects the three FENs canonicalFen wrongly accepts', () => {

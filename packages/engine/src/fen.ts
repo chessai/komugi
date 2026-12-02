@@ -2,7 +2,7 @@
 // board conversions board_from_fen / board_to_fen (src/komugi/engine/cyboard.pyx:180-339).
 
 import { Board, colorOf, makeCode, typeIndex } from './board.ts';
-import { FEN_LETTERS, FEN_LETTER_TO_INDEX } from './constants.ts';
+import { FEN_LETTERS, FEN_LETTER_TO_INDEX, MARSHAL } from './constants.ts';
 
 export type FenPiece = { type: number; color: number };
 // A square: [null] when empty, else its pieces bottom to top.
@@ -156,8 +156,8 @@ export function validateFen(fen: string): FenValidation {
       error: `4th field (setup mode) is invalid [expected '0', '1', '2', or '3', received ${mode}]`,
     };
   }
-  // Python's `drafting not in "wb"` also admits the empty string.
-  if (drafting !== '-' && !pyIn(drafting, 'wb')) {
+  // Python's `drafting not in "wb"` also admits the empty string; this does not.
+  if (drafting === '' || (drafting !== '-' && !pyIn(drafting, 'wb'))) {
     return {
       ok: false,
       error:
@@ -170,6 +170,77 @@ export function validateFen(fen: string): FenValidation {
       ok: false,
       error: `6th field (full move number) is invalid [expected an integer, received ${moveNumber}]`,
     };
+  }
+  if (pyInt(moveNumber) < 1) {
+    return {
+      ok: false,
+      error: `6th field (full move number) is invalid [expected an integer >= 1, received ${moveNumber}]`,
+    };
+  }
+  return unreachableState(ranks, whiteHand, blackHand, turn, Number(mode), drafting);
+}
+
+const COLOR_NAMES = ['White', 'Black'] as const;
+
+// Python's validate_fen stops at syntax; these well-formed strings describe
+// states no game reaches. They would reach the engine as positions with no
+// legal move (the side to move not drafting while the other side is; a
+// drafting side with nothing in hand) or that move generation assumes away
+// (a tower taller than the mode allows, a covered marshal, a marshal on a
+// tower before mode 2). Only called once every field is well formed.
+function unreachableState(
+  ranks: string[],
+  whiteHand: string,
+  blackHand: string,
+  turn: string,
+  mode: number,
+  drafting: string,
+): FenValidation {
+  const maxTier = mode === 3 ? 3 : 2;
+  for (let i = 0; i < ranks.length; i++) {
+    let column = 0;
+    for (const filePart of ranks[i]!.split('|')) {
+      const towers = filePart.includes(':') ? [filePart.split(':')] : [...filePart].map((ch) => [ch]);
+      for (const tower of towers) {
+        if (isDigit(tower[0])) {
+          column += Number(tower[0]);
+          continue;
+        }
+        column += 1;
+        const where = `@(${i + 1}-${column})`;
+        if (tower.length > maxTier) {
+          return { ok: false, error: `1st field (piece positions) is invalid [tower of ${tower.length} in mode ${mode}] ${where}` };
+        }
+        const marshalAt = tower.findIndex((p) => FEN_LETTER_TO_INDEX[p.toLowerCase()] === MARSHAL);
+        if (marshalAt >= 0 && marshalAt < tower.length - 1) {
+          return { ok: false, error: `1st field (piece positions) is invalid [marshal under another piece] ${where}` };
+        }
+        if (marshalAt > 0 && mode < 2) {
+          return { ok: false, error: `1st field (piece positions) is invalid [marshal on a tower in mode ${mode}] ${where}` };
+        }
+      }
+    }
+  }
+
+  const draftingBy = [drafting.includes('w'), drafting.includes('b')];
+  const mover = turn === 'w' ? 0 : 1;
+  if (draftingBy[0] !== draftingBy[1] && !draftingBy[mover]) {
+    return {
+      ok: false,
+      error:
+        `5th field (drafting availability) is invalid [only ${COLOR_NAMES[1 - mover]} is drafting, ` +
+        `but ${COLOR_NAMES[mover]} is to move]`,
+    };
+  }
+  const hands = [whiteHand, blackHand];
+  for (const color of [0, 1]) {
+    if (!draftingBy[color]) continue;
+    let pieces = 0;
+    const hand = hands[color]!;
+    if (hand.length > 1) for (let j = 1; j < hand.length; j += 2) pieces += Number(hand[j]);
+    if (pieces === 0) {
+      return { ok: false, error: `2nd field (hand pieces) is invalid [${COLOR_NAMES[color]} is drafting with an empty hand]` };
+    }
   }
   return { ok: true };
 }
