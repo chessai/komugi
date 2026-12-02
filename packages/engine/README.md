@@ -164,10 +164,14 @@ sent with it, and a `play()` asking for a different one fails
 uses the request's `rules` (or the engine default) exactly as before.
 
 Under `rules: 'ligungi'` a game has no ply cap, but the network was trained
-under a 512-ply cap. Past ply 512 its turn-clock and no-progress inputs stay
-at their maximum (the value at ply 512, never outside the trained range), so a
-very long game looks to it like the end of a capped game, which in training was
-usually a draw. How well it judges such positions has not been measured.
+under a 512-ply cap, on positions up to ply 511. Its turn-clock and
+no-progress inputs grow toward 1 as the game nears ply 512 and stay at 1 past
+it, just beyond the largest value it was trained on (511/512). So a ligungi game
+nearing ply 512 already looks to it like a capped game about to be drawn, and a
+longer one keeps looking that way. The moves-left term that nudges a winning
+side toward shorter wins is scaled the same way, and stops steering once the
+network's moves-left estimate bottoms out near 0. How well the engine plays
+such positions has not been measured.
 
 Two behaviours worth knowing before wiring up a host UI:
 
