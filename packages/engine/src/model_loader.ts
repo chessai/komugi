@@ -11,7 +11,7 @@ import type { ModelAsset, ModelCard, ModelResolution, ResolveAssetUrl, EngineCom
 import { resolveModelCard, resolveModelById } from './model_registry.ts';
 import type { KomugiModel } from './client.ts';
 import type { KomugiFailure } from './client_failures.ts';
-import { MAX_UNSIZED_MODEL_BYTES } from './model_limits.ts';
+import { MAX_UNSIZED_MODEL_BYTES } from './model_download.ts';
 
 export interface StreamFetchLike {
   (url: string): Promise<{
@@ -56,7 +56,7 @@ export interface LoadModelOptions {
 export type LoadModelResult = { status: 'ok'; model: KomugiModel; card: ModelCard } | { status: 'failed'; failure: KomugiFailure };
 
 // The most loadModel downloads for a card without `assets.onnx.bytes`, which
-// gives no size to stop at (128 MiB, model_limits.ts). The download is
+// gives no size to stop at (128 MiB, model_download.ts). The download is
 // cancelled as soon as it passes this (or refused when Content-Length
 // already does) and fails 'model-fetch'. A card with `bytes` is cut at that
 // size instead, as before.

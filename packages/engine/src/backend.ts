@@ -7,6 +7,8 @@
 // picked wasm on a box where WebGPU B8 is ~3x cheaper per position. Never
 // a fallback/software adapter, wasm multi-thread only when crossOriginIsolated.
 
+import { fetchModelBytes } from './model_download.ts';
+import type { ModelFetchFn } from './model_download.ts';
 import type { OrtModule, OrtSession } from './ort_core.ts';
 
 export type BackendKind = 'webgpu' | 'wasm';
@@ -610,10 +612,9 @@ export async function probeBackend(opts: ProbeOptions): Promise<ProbeResult> {
 }
 
 // What makeOrtSessionFactory needs to fetch a model URL: only the fields it
-// reads, so a test can inject one.
-export interface ModelFetchLike {
-  (url: string): Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> }>;
-}
+// reads, so a test can inject one. `headers` and `body` are optional; the
+// download is bounded by MAX_UNSIZED_MODEL_BYTES (model_download.ts).
+export type ModelFetchLike = ModelFetchFn;
 
 export interface OrtSessionFactoryOptions {
   // Forwarded to every InferenceSession.create; absent defaults to 3
@@ -686,15 +687,7 @@ export function makeOrtSessionFactory(
   async function loadVerified(): Promise<Uint8Array> {
     let bytes: Uint8Array;
     if (typeof model === 'string') {
-      const doFetch = options?.fetch ?? (globalThis.fetch as unknown as ModelFetchLike);
-      let response: Awaited<ReturnType<ModelFetchLike>>;
-      try {
-        response = await doFetch(model);
-      } catch (error) {
-        throw codedError('model-fetch', `model fetch failed for ${model}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      if (!response.ok) throw codedError('model-fetch', `model fetch for ${model} returned status ${response.status}`);
-      bytes = new Uint8Array(await response.arrayBuffer());
+      bytes = await fetchModelBytes(options?.fetch ?? (globalThis.fetch as unknown as ModelFetchLike), model);
     } else {
       bytes = model;
     }

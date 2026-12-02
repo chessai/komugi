@@ -103,7 +103,8 @@ sessions only from verified bytes. Given a model URL it needs
 model once (with `options.fetch`, default `fetch`) and checks its SHA-256
 before the first session, and a failed fetch or a mismatch rejects
 `createWasm()`/`createWebgpu()` with `code: 'model-fetch'` or
-`'sha-mismatch'`. Given bytes (such as `request.modelBytes`), it takes them
+`'sha-mismatch'`. That fetch has the worker's 128 MiB limit
+(`MAX_UNSIZED_MODEL_BYTES`): a larger model rejects `model-fetch`. Given bytes (such as `request.modelBytes`), it takes them
 as already verified, and checks them as well when `options.sha256` is
 passed. `makeOrtBackend`, which the default worker uses, also takes bytes
 the caller has verified.
