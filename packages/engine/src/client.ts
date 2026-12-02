@@ -220,6 +220,17 @@ function isObject(value: unknown): value is object {
   return typeof value === 'object' && value !== null;
 }
 
+// A browser reports a worker crash as an ErrorEvent, which is not an Error:
+// use its message (and filename:lineno) when it has one.
+function crashMessage(event: unknown): string {
+  if (event instanceof Error) return event.message;
+  if (!isObject(event)) return 'worker error';
+  const { message, filename, lineno } = event as { message?: unknown; filename?: unknown; lineno?: unknown };
+  if (typeof message !== 'string' || message.length === 0) return 'worker error';
+  if (typeof filename !== 'string' || filename.length === 0) return message;
+  return typeof lineno === 'number' && lineno > 0 ? `${message} (${filename}:${lineno})` : `${message} (${filename})`;
+}
+
 // A fresh ArrayBuffer copy of model.bytes to transfer with this init --
 // never the view's own buffer: a restart needs its own copy, and the
 // original stays intact for the next spawn.
@@ -749,7 +760,7 @@ export class KomugiClient {
   }
 
   private onCrash(event: unknown): void {
-    const message = event instanceof Error ? event.message : 'worker error';
+    const message = crashMessage(event);
     const init = this.pendingInit;
     if (init !== null && !init.settled) {
       this.failInit(init, { code: 'worker-crash', stage: 'init', message });
