@@ -493,6 +493,17 @@ interface PonderStartCtx {
   chunked: boolean;
 }
 
+// The cache-key parts fixed when a ponder session starts: the main tree's
+// epoch, the config identity, and the backend and model the session runs
+// on, read then -- never when a result is stored, which can be after a
+// re-init to another backend or model.
+interface PonderSessionKey {
+  mainTableEpoch: number;
+  configIdentity: string;
+  backend: BackendKind | null;
+  modelSha256: string | null;
+}
+
 // KOM-1102 item 2: what `handlePonderNow` needs to validate and resume the
 // ponder-start path `maybeStartPonder` would have taken right after the
 // last reply -- `ctx` is that EXACT call's own argument (reused verbatim,
@@ -801,9 +812,18 @@ export class WorkerEngine {
   // `handleFast` -- queued onto the SAME `this.queue`, so an `init` posted
   // while a search is still running never swaps `_backend`/`_fastEvaluator`
   // out from under it; it runs only once the running search's queued work
-  // has settled.
+  // has settled. A re-init also replaces the evaluator (and maybe the model)
+  // the ponder state was built on, so before `init` runs it stops the ponder
+  // session, waits for its batch in flight, and drops the cached results and
+  // the standing snapshot (whose ctx holds the old evaluator).
   queueInit(request: WorkerInitRequest, env: WorkerInitEnv): Promise<WorkerInitReply> {
-    const run = this.queue.then(() => this.init(request, env));
+    const run = this.queue.then(async () => {
+      this.abortPonder();
+      await this._ponderTask;
+      this._ponderCache.clear();
+      this._lastStanding = null;
+      return this.init(request, env);
+    });
     this.queue = run.then(() => undefined);
     return run;
   }
@@ -1790,8 +1810,12 @@ export class WorkerEngine {
     const signal: PonderSignal = { aborted: false };
     this._ponderSignal = signal;
     const biasSnapshot = snapshotBias(ctx.tree);
-    const mainTableEpoch = ctx.tree.evaluations;
-    const configIdentity = configIdentityString(ctx.discovery, ctx.draftmin, ctx.mlhConfig);
+    const sessionKey: PonderSessionKey = {
+      mainTableEpoch: ctx.tree.evaluations,
+      configIdentity: configIdentityString(ctx.discovery, ctx.draftmin, ctx.mlhConfig),
+      backend: this._backend,
+      modelSha256: this.modelSha256,
+    };
 
     // Chained after the session this one replaces, which may have been
     // aborted only now (a ponder hit, or `ponderNow` after gating aborted
@@ -1800,8 +1824,7 @@ export class WorkerEngine {
     // `await this._ponderTask` covers both. An abort before this session
     // starts is caught by `runPonderSession`'s own signal checks. With no
     // session pending (`_ponderTask` null) it starts right away, as before.
-    const start = (): Promise<void> =>
-      this.runPonderSession(ctx, predictions, signal, biasSnapshot, mainTableEpoch, configIdentity);
+    const start = (): Promise<void> => this.runPonderSession(ctx, predictions, signal, biasSnapshot, sessionKey);
     const previous = this._ponderTask;
     const task: Promise<void> = (previous === null ? start() : previous.then(start))
       // A ponder session never surfaces anywhere a real request can see it
@@ -1830,8 +1853,7 @@ export class WorkerEngine {
     predictions: number[],
     signal: PonderSignal,
     biasSnapshot: Map<number, BiasEntry>,
-    mainTableEpoch: number,
-    configIdentity: string,
+    sessionKey: PonderSessionKey,
   ): Promise<void> {
     const chosenGame = ctx.preMoveGame.clone();
     const chosenSan = buildSan(chosenGame.board, decodeAction(chosenGame.board, ctx.chosenAction).struct);
@@ -1906,11 +1928,11 @@ export class WorkerEngine {
         planeMapVersion: ctx.planeMapVersion,
         sims: ctx.sims,
         batch: ctx.batch,
-        configIdentity,
-        backend: this._backend,
-        modelSha256: this.modelSha256,
+        configIdentity: sessionKey.configIdentity,
+        backend: sessionKey.backend,
+        modelSha256: sessionKey.modelSha256,
         maxMs: ctx.maxMs,
-        mainTableEpoch,
+        mainTableEpoch: sessionKey.mainTableEpoch,
         chunked: ctx.chunked,
       });
       this._ponderCache.set(key, {

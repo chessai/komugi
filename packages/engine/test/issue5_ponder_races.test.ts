@@ -7,17 +7,21 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { decodeAction } from '../src/actions.ts';
+import type { ProbeSession, SessionFactory } from '../src/backend.ts';
 import type { MlhBatchEvaluator } from '../src/batch_evaluator.ts';
 import { ACTION_SIZE } from '../src/constants.ts';
 import { makeFakeMlhEvaluator } from '../src/fake_evaluator.ts';
 import { boardToFen } from '../src/fen.ts';
 import { predictReplies } from '../src/ponder.ts';
-import type { WorkerPonderNowRequest, WorkerReply, WorkerRequest } from '../src/protocol.ts';
+import type { WorkerInitRequest, WorkerPonderNowRequest, WorkerReply, WorkerRequest } from '../src/protocol.ts';
 import { gameFromHistory } from '../src/root.ts';
 import { buildSan, sanRecords } from '../src/san.ts';
 import type { MlhLeafEval } from '../src/search/mlh.ts';
 import type { MatchState } from '../src/search/state.ts';
 import { WorkerEngine } from '../src/engine.ts';
+import type { WorkerInitEnv } from '../src/engine.ts';
+import { installWorkerHost } from '../src/worker_host.ts';
+import type { WorkerHostOptions } from '../src/worker_host.ts';
 
 function isOk(reply: WorkerReply): reply is WorkerReply & { action: number; san: string; stats: Record<string, unknown> } {
   return !('err' in reply);
@@ -26,6 +30,53 @@ function isOk(reply: WorkerReply): reply is WorkerReply & { action: number; san:
 function fakeBatchEvaluator(): MlhBatchEvaluator {
   const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
   return (states) => states.map((state) => leaf(state));
+}
+
+// An init env whose probe sessions do nothing and whose batch backend is
+// `evaluator`, whatever backend the probe picks.
+function fakeInitEnv(evaluator: MlhBatchEvaluator): WorkerInitEnv {
+  const probe = (): ProbeSession => ({ warmup: async () => undefined, run: async () => undefined });
+  const factory: SessionFactory = {
+    setNumThreads: () => undefined,
+    createWebgpu: async () => probe(),
+    createWasm: async () => probe(),
+  };
+  return { sessionFactory: factory, createBatchBackend: async () => evaluator };
+}
+
+function initRequest(id: string, modelSha256: string): WorkerInitRequest {
+  return { id, type: 'init', modelUrl: `${modelSha256}.onnx`, modelSha256 } as WorkerInitRequest;
+}
+
+// `installWorkerHost` on a fake scope: `send` delivers a worker message,
+// `reply(id)` is the first message posted back for `id` (undefined if none).
+function fakeHost(options: WorkerHostOptions): { send: (data: unknown) => void; reply: (id: unknown) => unknown } {
+  const posted: unknown[] = [];
+  const listeners: Array<(event: { data: unknown }) => void> = [];
+  installWorkerHost(
+    {
+      addEventListener: (_type, listener) => {
+        listeners.push(listener);
+      },
+      postMessage: (message) => {
+        posted.push(message);
+      },
+    },
+    options,
+  );
+  return {
+    send: (data) => {
+      for (const listener of listeners) listener({ data });
+    },
+    reply: (id) => posted.find((message) => (message as { id?: unknown }).id === id),
+  };
+}
+
+async function untilReplied(host: { reply: (id: unknown) => unknown }, id: unknown): Promise<unknown> {
+  for (let i = 0; i < 20000 && host.reply(id) === undefined; i++) await nextTurn();
+  const reply = host.reply(id);
+  assert.ok(reply !== undefined, `no reply to ${String(id)}`);
+  return reply;
 }
 
 // Every call is held until the test releases it; `inFlight`/`maxConcurrent`
@@ -416,4 +467,98 @@ test('#5 queue: a request queued behind a ponder hit does not wait for the sessi
   assert.equal(sessionCalls, 0, 'evaluator calls the hit`s ponder session made while the next request waited');
   await engine.ponderingPromise();
   assert.equal(session.maxConcurrent, 1);
+});
+
+// ---- 5. a re-init drops the ponder state built on the old evaluator --------
+
+test('#5 re-init: stops the ponder session, waits for its batch in flight, and drops its results', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const reply1 = await replyLeavingPonderHeld(engine, session, baseRequest(1));
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await waitForPending(session);
+  assert.equal(session.pendingCount, 1, 'setup: the ponder session`s first batch is held');
+  const callsBefore = session.calls;
+
+  let initDone = false;
+  const init = engine.queueInit(initRequest('init', 'bb'), fakeInitEnv(fakeBatchEvaluator())).then((reply) => {
+    initDone = true;
+    return reply;
+  });
+  await turns(20);
+  assert.equal(initDone, false, 'the re-init ran while the ponder session`s batch was in flight');
+  session.releaseOldest();
+  const initReply = await init;
+  assert.ok(!('err' in initReply), JSON.stringify(initReply));
+  await engine.ponderingPromise();
+  await turns(20);
+  assert.equal(session.calls, callsBefore, 'the ponder session kept searching on the old evaluator');
+  assert.equal(engine.ponderCacheSize, 0);
+});
+
+test('#5 re-init: ponderNow afterwards does not resume the standing tree on the old evaluator', async () => {
+  const engine = new WorkerEngine();
+  let oldCalls = 0;
+  const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
+  const oldEvaluator: MlhBatchEvaluator = (states) => {
+    oldCalls += 1;
+    return states.map((state) => leaf(state));
+  };
+  const reply1 = await engine.handleFast(baseRequest(1), oldEvaluator);
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await engine.ponderingPromise();
+  assert.equal(engine.ponderCacheSize, 1, 'setup: the reply`s session cached its prediction');
+
+  const initReply = await engine.queueInit(initRequest('init', 'bb'), fakeInitEnv(fakeBatchEvaluator()));
+  assert.ok(!('err' in initReply), JSON.stringify(initReply));
+  assert.equal(engine.ponderCacheSize, 0, 'results computed on the old evaluator survived the re-init');
+  const calls = oldCalls;
+  const now = engine.handlePonderNow(ponderNowRequest('pn', standingAfter(reply1.san)));
+  assert.deepEqual(now, { id: 'pn', started: false, reason: 'no_prior_reply' });
+  await engine.ponderingPromise();
+  assert.equal(oldCalls, calls, 'ponderNow pondered on the evaluator the re-init replaced');
+});
+
+test('#5 re-init: a result is keyed by the model its session started on, not the one current when it is stored', async () => {
+  const engine = new WorkerEngine();
+  engine.setVerifiedModelSha256('aa');
+  const session = new HeldSession();
+  const reply1 = await replyLeavingPonderHeld(engine, session, baseRequest(1));
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await waitForPending(session);
+  // The model changes while the session runs.
+  engine.setVerifiedModelSha256('bb');
+  const pondering = engine.ponderingPromise();
+  await drainOneAtATime(session, pondering);
+  assert.equal(engine.ponderCacheSize, 1, 'setup: the session cached its prediction');
+
+  const board = gameFromHistory([...BASE.history, reply1.san]).board;
+  const predicted = predictReplies(engine.tree!.root!, reply1.action, 1)[0]!;
+  const history = [...BASE.history, reply1.san, buildSan(board, decodeAction(board, predicted).struct)];
+  const reply2 = engine.handleFast({ ...baseRequest(2), history, fen: boardToFen(gameFromHistory(history).board) }, session.run);
+  await drainOneAtATime(session, reply2);
+  const ok2 = await reply2;
+  assert.ok(isOk(ok2), JSON.stringify(ok2));
+  assert.notEqual((ok2 as { stats: { pondered?: boolean } }).stats.pondered, true, 'a model aa result was served under bb');
+});
+
+test('#5 re-init (worker host): a session spanning a re-init to another model is not a ponder hit afterwards', async () => {
+  const host = fakeHost({ makeInitEnv: async () => fakeInitEnv(fakeBatchEvaluator()) });
+  host.send(initRequest('init-1', 'aa'));
+  host.send({ id: 1, fen: BASE.fen, history: BASE.history, sims: 64, batch: 1 });
+  // Microtasks only: the reply's ponder session has not reached its first batch.
+  for (let i = 0; i < 100000 && host.reply(1) === undefined; i++) await Promise.resolve();
+  const reply1 = host.reply(1) as { san: string; predictedReply?: { san: string } };
+  assert.ok(reply1?.predictedReply !== undefined, JSON.stringify(reply1));
+  host.send(initRequest('init-2', 'bb'));
+  await untilReplied(host, 'init-2');
+  await turns(400);
+  const history = [...BASE.history, reply1.san, reply1.predictedReply!.san];
+  host.send({ id: 2, fen: boardToFen(gameFromHistory(history).board), history, sims: 64, batch: 1 });
+  const reply2 = (await untilReplied(host, 2)) as { stats?: { pondered?: boolean; model_sha256?: string } };
+  assert.ok(reply2.stats !== undefined, JSON.stringify(reply2));
+  assert.notEqual(reply2.stats.pondered, true, `a model aa result came back as a ponder hit under ${reply2.stats.model_sha256}`);
 });
