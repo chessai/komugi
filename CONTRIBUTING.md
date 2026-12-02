@@ -165,8 +165,9 @@ after the Cython build):
 5. Attest. This repeats the checks, uploads the committed LICENSE if the
    release has none, and attests every file:
    `gh workflow run attest-model-release.yml --repo chessai/komugi --ref main -f tag=model-<id> -f card_sha256=<sha256> -f attest=true`
-   Attestations are only made from `main`. Check that the sha256s in the
-   run's summary are the ones from your local build.
+   Attestations are only made from `main`, and an attest run without
+   `card_sha256` fails. Check that the sha256s in the run's summary are the
+   ones from your local build.
 6. Confirm with `gh attestation verify` on each file, as below.
 
 The workflow refuses the release unless:
@@ -190,7 +191,9 @@ The workflow refuses the release unless:
   `torch.load(path, weights_only=True)`, the default since torch 2.6;
 - a `LICENSE` asset, if present, is byte-identical to
   `ci/release/model-release/LICENSE`;
-- the card hashes to `card_sha256`, when given.
+- the card hashes to `card_sha256`. It may be left out of a verify-only
+  run; an attest run without it fails, since otherwise only the 32-bit
+  sha8 in the tag would tie the attested files to your local build.
 
 The verification also runs locally, against any published release:
 

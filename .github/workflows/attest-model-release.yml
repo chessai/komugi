@@ -11,8 +11,9 @@
 #   Verify, add a missing LICENSE, attest (main only):
 #     gh workflow run attest-model-release.yml --repo chessai/komugi --ref main -f tag=model-<id> -f card_sha256=<sha256> -f attest=true
 #
-# `card_sha256` is the sha256 of the release's .card.json from the maintainer's local release build. The card records
-# the sha256 of the .onnx and the .pt, so pinning the card pins both to the local build.
+# `card_sha256` is the sha256 of the release's .card.json from the maintainer's local release build, required with
+# attest=true. The card records the sha256 of the .onnx and the .pt, so pinning the card pins both to the local build;
+# without it, only the 32-bit sha8 in the tag would tie the release to that build.
 #
 # What an attestation proves: that this workflow, at the commit and run it names, downloaded these exact bytes from the
 # release and verified them. It does not prove that this workflow trained the network or built the files, and it says
@@ -30,7 +31,7 @@ on:
         required: true
         type: string
       card_sha256:
-        description: Expected sha256 of the release's .card.json, from the local release build (recommended)
+        description: sha256 of the release's .card.json from the local release build (required when attesting)
         required: false
         type: string
         default: ''

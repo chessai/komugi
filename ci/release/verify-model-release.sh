@@ -2,14 +2,16 @@
 # Download one model release and verify its assets: the verify job of
 # .github/workflows/attest-model-release.yml, and the same check run locally.
 # From the repo root:
-#   TAG=model-<id> WORK_DIR=<dir> [CARD_SHA256=<sha256>] \
+#   TAG=model-<id> WORK_DIR=<dir> [CARD_SHA256=<sha256>] [ATTEST=true] \
 #     nix shell --inputs-from . nixpkgs-test#nodejs_24 nixpkgs-test#python3 nixpkgs-test#gh \
 #     -c bash ci/release/verify-model-release.sh
 # Downloads into $WORK_DIR/assets (which must not exist yet), then writes
 # $WORK_DIR/release.json (the release as the GitHub API returns it),
 # $WORK_DIR/summary.json and $WORK_DIR/checksums.txt (sha256sum format: every
 # verified asset, plus the committed LICENSE when the release has none).
-# REPO defaults to $GITHUB_REPOSITORY, else chessai/komugi.
+# REPO defaults to $GITHUB_REPOSITORY, else chessai/komugi. ATTEST=true (an
+# attest run) requires CARD_SHA256: without it nothing ties the release to the
+# local build but the 32-bit sha8 in the tag.
 set -euo pipefail
 
 : "${TAG:?}"
@@ -24,6 +26,10 @@ if [[ ! "$TAG" =~ ^model-komugi-[a-z0-9]+-s[0-9]+-[0-9a-f]{8}$ ]]; then
 fi
 if [ -n "$CARD_SHA256" ] && [[ ! "$CARD_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
   echo "==> verify-model-release: CARD_SHA256 is not 64 lowercase hex digits" >&2
+  exit 1
+fi
+if [ "${ATTEST:-false}" = true ] && [ -z "$CARD_SHA256" ]; then
+  echo "==> verify-model-release: an attest run needs CARD_SHA256, the card's sha256 from the local release build" >&2
   exit 1
 fi
 
