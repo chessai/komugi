@@ -272,6 +272,51 @@ test('a request that fails validation is not recorded as the history the next re
   assert.deepEqual(reset, [], 'variants after which the game did not continue');
 });
 
+test('a failing request shaped like a new game changes nothing: table, ponder cache, standing snapshot', async () => {
+  // Each variant would start a new game (empty history or a takeback) but is
+  // rejected before any search: an unparseable fen, a position with no move
+  // to search, or an invalid batch.
+  const variants: Array<[string, (h: string[]) => WorkerRequest]> = [
+    ['empty history, bad fen', () => ({ ...request('bad', []), fen: 'not a fen' })],
+    ['empty history, terminal fen', () => ({ ...request('bad', []), fen: '9/9/9/9/9/9/9/9/4M4 -/- w 1 - 1' })],
+    ['takeback, batch 0', (h) => ({ ...request('bad', h.slice(0, 2)), batch: 0 })],
+  ];
+  const changed: string[] = [];
+  for (const [name, bad] of variants) {
+    const engine = new WorkerEngine();
+    const h = await playGame(engine, fakeBatchEvaluator(), 3);
+    const bias = biasPlain(engine);
+    const cache = engine.ponderCacheSize;
+    assert.ok(bias.length > 0 && cache > 0, `${name}: precondition: a table and a ponder entry`);
+    const reply = await engine.handleFast(bad(h), fakeBatchEvaluator());
+    assert.ok('err' in reply, `${name}: precondition: the request fails (${JSON.stringify(reply)})`);
+    if (!isDeepStrictEqual(biasPlain(engine), bias)) changed.push(`${name}: bias ${bias.length} -> ${biasPlain(engine).length}`);
+    if (engine.ponderCacheSize !== cache) changed.push(`${name}: ponder cache ${cache} -> ${engine.ponderCacheSize}`);
+    // The standing snapshot is the position after the engine's last move.
+    const standing = h.slice(0, -1);
+    const now = engine.handlePonderNow({ id: 'pn', type: 'ponderNow', fen: fenOf(standing), history: standing });
+    if (now.reason === 'no_prior_reply') changed.push(`${name}: standing snapshot dropped`);
+    await engine.ponderingPromise();
+  }
+  assert.deepEqual(changed, [], 'state a failing request changed');
+});
+
+test('a ponder hit survives a failing request in between (0.1.2 behaviour)', async () => {
+  const engine = new WorkerEngine();
+  const h = await playGame(engine, fakeBatchEvaluator(), 2);
+  const reply = expectOk(await engine.handleFast(request('pre', h), fakeBatchEvaluator()));
+  await engine.ponderingPromise();
+  assert.ok(engine.ponderCacheSize >= 1, 'precondition: an entry cached');
+  const predicted = (reply as { predictedReply?: { san: string } }).predictedReply?.san;
+  assert.ok(predicted !== undefined);
+  const next = [...h, reply.san, predicted!];
+  // The host's next request has a bad batch; it retries with a good one.
+  const bad = await engine.handleFast({ ...request('bad', next), batch: 0 }, fakeBatchEvaluator());
+  assert.ok('err' in bad, 'precondition: the request fails');
+  const hit = expectOk(await engine.handleFast(request('hit', next), fakeBatchEvaluator()));
+  assert.equal(hit.stats.pondered, true, 'the retried request should still take the ponder hit');
+});
+
 test('an analysis neither triggers a reset nor becomes the history a later request must extend', async () => {
   const engine = quietEngine();
   const p = probe(() => engine);

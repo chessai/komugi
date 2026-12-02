@@ -186,11 +186,16 @@ game's first move exactly as a fresh one would. A `play()` starts a new game
 when its `history` is empty, or when its `start` or `history` does not
 continue the previous `play()` that had a `history` (same `start`, and the
 previous `history` as a prefix; a takeback counts as a new game). A
-`play()` without `history` never starts a new game, and `analyze()` or a
-play that fails with a request error neither starts one nor counts as the
-previous play. Send `history` with every play so the engine can tell games
-apart. Search messages sent to the worker directly follow the same rule (an
-`analyze: true` message counts as an analysis).
+`play()` without `history` never starts a new game, and `analyze()` neither
+starts one nor counts as the previous play. Neither does a play the engine
+rejects before searching (an invalid field such as `fen`, `sims`, `batch`
+or `maxMs`, or a position with no move to search): it changes nothing, and
+a ponder result waiting for the next move survives it. A play that fails
+during its search (an evaluator error with no backend left to fall back
+to) still counts: it may already have started a new game. Send `history`
+with every play so the engine can tell games apart. Search messages sent
+to the worker directly follow the same rule (an `analyze: true` message
+counts as an analysis).
 
 The rule only sees moves, so two cases look like one game continuing:
 

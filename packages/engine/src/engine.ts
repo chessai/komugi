@@ -608,10 +608,8 @@ export class WorkerEngine {
   private _lastPlaneMapVersion: PlaneMapVersion = DEFAULT_PLANE_MAP_VERSION;
   // The effective start and SAN history of the last real (non-analysis)
   // request that carried a usable `history` array and passed validation;
-  // `null` before the first. `_pendingGame` is the current request's, until
-  // `commitGame` promotes it. See `resetBiasOnNewGame`.
+  // `null` before the first. See `resetBiasOnNewGame`.
   private _lastGame: GameRecord | null = null;
-  private _pendingGame: GameRecord | null = null;
   // KOM-1203 unit 6 (section 4, N3): engine-scoped for this engine's whole
   // lifetime, set once at construction and installed on the root `Game`
   // every `buildRoot` call builds (never per-request).
@@ -940,20 +938,21 @@ export class WorkerEngine {
   // `historyKey` cannot resolve, has no game identity: it neither resets nor
   // is recorded, as before. Analyses never come here (their bias state is
   // restored on exit), so they neither reset nor become the history the next
-  // request must extend. Called before `runFast` snapshots the bias state, so
-  // a `BackendError` retry restores the cleared table. The history is only
-  // recorded (`commitGame`) once the request passes root/param validation, so
-  // a request that fails it is never the history the next one must extend.
-  // The rules key needs no reset: `resetBiasOnRulesChange` records this
-  // request's key either way.
+  // request must extend. Called only once the request has passed validation
+  // (root build and batch/maxMs: `handleFast` checks them first, `prepare()`
+  // after `buildRoot`), so a request rejected before its search changes
+  // nothing; one that fails during its search (an evaluator error with no
+  // backend left) still counts. Called before `runFast` snapshots the bias
+  // state, so a `BackendError` retry restores the cleared table. The rules
+  // key needs no reset: `resetBiasOnRulesChange` records this request's key
+  // either way.
   private resetBiasOnNewGame(request: WorkerRequest, config: RulesConfig): void {
-    this._pendingGame = null;
     if (!Array.isArray(request.history)) return;
     const history = historyKey(request.history, request.start, config);
     if (history === null) return;
     const start = request.start ?? ADVANCED_POSITION;
     const previous = this._lastGame;
-    this._pendingGame = { start, history };
+    this._lastGame = { start, history };
     const continues =
       history.length > 0 &&
       (previous === null || (previous.start === start && extendsHistory(history, previous.history)));
@@ -962,12 +961,6 @@ export class WorkerEngine {
     this._ponderCache.clear();
     this._lastStanding = null;
     if (this._tree !== null) this._tree.bias.clear();
-  }
-
-  // Records the current request's history once it has passed validation.
-  private commitGame(): void {
-    if (this._pendingGame !== null) this._lastGame = this._pendingGame;
-    this._pendingGame = null;
   }
 
   // Installs the wrapped single-leaf evaluator -- everything `answer()` used
@@ -988,7 +981,6 @@ export class WorkerEngine {
       built;
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
     this.resetBiasOnNewGame(request, config);
-    this.commitGame();
 
     const mlhCtx = new MlhContext();
     const evaluator = wrap(this.leafEvaluator, mlhConfig, mlhCtx);
@@ -1044,21 +1036,15 @@ export class WorkerEngine {
 
   // KOM-1219 design section 2.1: certifies a width-1 root off the legal mask
   // alone, before `ensureRootGen`'s one unconditional evaluator call --
-  // AC1's "zero evaluator calls". Wraps its own `buildRoot`/validation work
-  // in its own try/catch so a throw never escapes into `this.queue` (review
-  // V3/V4: the design-review-era snippet let it escape and wedged every
-  // later `handleFast` call). Order: `buildRoot`, then `soleLegalAction`
-  // (width > 1 returns null before any batch/maxMs check, so that error
-  // still comes from `prepareFast`'s own `validateFastParams` call), then --
-  // width 1 only -- `validateFastParams`.
-  private tryForced(request: WorkerRequest): WorkerReply | null {
+  // AC1's "zero evaluator calls". Keeps its own try/catch so a throw never
+  // escapes into `this.queue` (review V3/V4: the design-review-era snippet
+  // let it escape and wedged every later `handleFast` call). `built` is the
+  // root `handleFast` already built
+  // and validated (with `validateFastParams`) before changing any state.
+  private tryForced(request: WorkerRequest, built: RootBuild): WorkerReply | null {
     try {
-      const built = this.buildRoot(request);
-      if ('err' in built) return built;
       const action = soleLegalAction(built.state);
       if (action === null) return null;
-      this.validateFastParams(request);
-      this.commitGame();
       // Design 2.1 step 4: a following `handlePonderNow` must see
       // `no_prior_reply` rather than resume from a stale standing snapshot
       // whose evaluation count a 0-evaluation forced reply leaves unchanged.
@@ -1094,7 +1080,6 @@ export class WorkerEngine {
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
 
     const { batch, maxMs } = this.validateFastParams(request);
-    if (!target.analysis) this.commitGame();
 
     // KOM-1195 design section 3 (U4a, re-review N3/advisor C1): the ONE
     // composed `shouldStop`, built from ordered contributors. A contributor
@@ -1266,6 +1251,20 @@ export class WorkerEngine {
         // `lookupPonder` and come back a truncated success.
         const invalid = validateProgressOptions(resolved);
         if (invalid !== null) return { id: request.id, err: invalid };
+        // The root build (fen, sims, a position with a move to search) and
+        // batch/maxMs, checked before anything below changes state: a request
+        // rejected here leaves the bias table, the ponder cache and the
+        // standing snapshot as they were. `prepareFast` builds its own root.
+        let built: RootBuild;
+        try {
+          const root = this.buildRoot(resolved);
+          if ('err' in root) return root;
+          this.validateFastParams(resolved);
+          built = root;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { id: request.id, err: message };
+        }
         // Before the forced-move check, the ponder lookup (a new game must
         // never adopt a pondered tree) and `runFast`'s bias snapshot.
         if (!stopTarget.analysis) this.resetBiasOnNewGame(resolved, rulesConfig);
@@ -1280,7 +1279,7 @@ export class WorkerEngine {
           resolved.progressEveryPlayouts === undefined &&
           resolved.progressEveryMs === undefined
         ) {
-          const forced = this.tryForced(resolved);
+          const forced = this.tryForced(resolved, built);
           if (forced !== null) return forced;
         }
         // KOM-1195 design section 6 (review F4): an analysis never takes a
@@ -1940,11 +1939,11 @@ export class WorkerEngine {
 
   private lookupPonder(request: WorkerRequest, batchEvaluator: MlhBatchEvaluator, target: StopTarget): WorkerReply | null {
     const entry = this.ponderEntryFor(request, target);
-    // Consumed hit or miss: once this request is answered (moving the epoch
-    // or the position on), no other entry can match a later one.
-    this._ponderCache.clear();
     if (entry === null) return null;
-    this.commitGame();
+    // A hit moves the position on, so no other entry can match a later
+    // request. A miss leaves the cache to `runFast`, which empties it once
+    // its search runs (the request is already validated by then).
+    this._ponderCache.clear();
 
     // F8: the main tree ADOPTS the pondered one -- the next prediction (the
     // `maybeStartPonder` call below) reads this tree's root directly, and a
