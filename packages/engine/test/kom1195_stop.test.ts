@@ -39,6 +39,19 @@ function statsOf(reply: WorkerReply): Record<string, unknown> {
   return stats;
 }
 
+// statsOf without the refutation survey's cost/coverage counters: a ponder
+// search surveys only the move it would play (issue #3), so a hit's counters
+// differ from a fresh search's; its rootWitness/overridden must not.
+function statsWithoutSurveyCounts(reply: WorkerReply): Record<string, unknown> {
+  const stats = statsOf(reply);
+  if (stats.tactical !== null && typeof stats.tactical === 'object') {
+    const { candidateTransitions: _t, providerCalls: _c, refuted: _r, truncated: _x, ...kept } =
+      stats.tactical as Record<string, unknown>;
+    stats.tactical = kept;
+  }
+  return stats;
+}
+
 function fakeBatchEvaluator(): MlhBatchEvaluator {
   const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
   return (states) => states.map((state) => leaf(state));
@@ -571,8 +584,8 @@ test('F1 (h) at sims 96/batch 8, with a precondition that the two replies differ
     assert.equal(hit.action, unpStoppable.action);
     assert.equal(hit.san, unpStoppable.san);
     assert.deepEqual(
-      statsOf(hit),
-      statsOf(unpStoppable),
+      statsWithoutSurveyCounts(hit),
+      statsWithoutSurveyCounts(unpStoppable),
       'chunked ponder hit must equal the unpondered stoppable reply',
     );
   }
