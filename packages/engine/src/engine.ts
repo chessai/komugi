@@ -620,11 +620,13 @@ export class WorkerEngine {
   // tree the last reply left behind," gated or not. `null` before the first
   // reply that carried a history array.
   private _lastStanding: StandingPonder | null = null;
-  // `handleFast` calls that have arrived and not yet replied (queued or
-  // running). `handlePonderNow` refuses while any is pending: that search
-  // supersedes the standing position, and a session started now would run
-  // alongside it on the same evaluator.
-  private _searchesPending = 0;
+  // The stop target of every search request that has arrived and not yet
+  // replied: added by `openStopTarget` (which `installWorkerHost` calls as
+  // the message arrives, before the request waits for an `init`), removed by
+  // `closeStopTarget`. `handlePonderNow` refuses while any is pending: that
+  // search supersedes the standing position, and a session started now
+  // would run alongside it on the same evaluator.
+  private readonly _pendingSearches = new Set<StopTarget>();
   // KOM-1105/KOM-1203: the previous request's effective `rulesConfigKey`,
   // `null` before the first search -- lets `resetBiasOnRulesChange` tell "no
   // prior request" apart from "prior request used the default profile".
@@ -1207,9 +1209,11 @@ export class WorkerEngine {
       if (existing.stoppable || stoppable) {
         return { id: request.id, err: 'duplicate in-flight search id' };
       }
+      this._pendingSearches.add(target);
       return target;
     }
     this._stopTargets.set(request.id, target);
+    this._pendingSearches.add(target);
     return target;
   }
 
@@ -1218,6 +1222,7 @@ export class WorkerEngine {
   // harmless, and a close for a target that was never registered (the
   // duplicate-un-opted case above) is a no-op.
   closeStopTarget(target: StopTarget): void {
+    this._pendingSearches.delete(target);
     if (this._stopTargets.get(target.id) === target) {
       this._stopTargets.delete(target.id);
     }
@@ -1253,7 +1258,6 @@ export class WorkerEngine {
     const opened = target ?? this.openStopTarget(request);
     if ('err' in opened) return Promise.resolve(opened);
     const stopTarget = opened;
-    this._searchesPending += 1;
     // Design 5.3/6.3 M-4: "a real request always aborts pondering first via
     // the same signal" -- synchronously, before this request even joins the
     // queue, so pondering never races a real search on the one `MatchTree`.
@@ -1333,12 +1337,10 @@ export class WorkerEngine {
       // validation errors, evaluator errors, the `BackendError` fallback
       // retry, and a ponder-cache hit alike -- before the reply above
       // resolves, so no `stop` can be acknowledged for a search that has
-      // already replied. The pending count likewise drops before the reply
-      // is delivered, so a `ponderNow` sent on receiving it is not refused.
-      .finally(() => {
-        this._searchesPending -= 1;
-        this.closeStopTarget(stopTarget);
-      });
+      // already replied. It leaves `_pendingSearches` here too, before the
+      // reply is delivered, so a `ponderNow` sent on receiving it is not
+      // refused.
+      .finally(() => this.closeStopTarget(stopTarget));
     this.queue = run.then(() => undefined);
     return run;
   }
@@ -2126,7 +2128,7 @@ export class WorkerEngine {
   // predicted replies still missing; with none missing, nothing starts
   // (`already_pondered`). A session that ended no longer counts as pondering.
   handlePonderNow(request: WorkerPonderNowRequest): WorkerPonderNowReply {
-    if (this._searchesPending > 0) return { id: request.id, started: false, reason: 'search_pending' };
+    if (this._pendingSearches.size > 0) return { id: request.id, started: false, reason: 'search_pending' };
     const standing = this._lastStanding;
     if (standing === null) return { id: request.id, started: false, reason: 'no_prior_reply' };
     if (standing.tree !== this._tree || standing.tree.evaluations !== standing.evaluationsAtReply) {

@@ -352,6 +352,50 @@ test('#5 ponderNow: refused while a search is queued behind another one', async 
   assert.equal(session.maxConcurrent, 1);
 });
 
+test('#5 ponderNow (worker host): refused while a search waits behind a re-init', async () => {
+  const evaluator = fakeBatchEvaluator();
+  let inits = 0;
+  let releaseInit: (() => void) | null = null;
+  const host = fakeHost({
+    makeInitEnv: async () => {
+      inits += 1;
+      if (inits === 2) await new Promise<void>((resolve) => (releaseInit = resolve));
+      return fakeInitEnv(evaluator);
+    },
+  });
+  host.send(initRequest('init-1', 'aa'));
+  host.send(baseRequest(1));
+  const reply1 = (await untilReplied(host, 1)) as { san: string };
+  assert.ok(typeof reply1.san === 'string', JSON.stringify(reply1));
+  await turns(200); // the reply's ponder session runs to its end
+  const standing = standingAfter(reply1.san);
+
+  host.send(initRequest('init-2', 'aa'));
+  host.send(baseRequest(2, { sims: 17 }));
+  await turns(5);
+  host.send(ponderNowRequest('pn', standing));
+  const pn = host.reply('pn');
+  releaseInit!();
+  await untilReplied(host, 2);
+  assert.deepEqual(pn, { id: 'pn', started: false, reason: 'search_pending' });
+});
+
+test('#5 ponderNow: refused once a search`s stop target is open, before it reaches handleFast', async () => {
+  const engine = new WorkerEngine();
+  const reply1 = await engine.handleFast(baseRequest(1), fakeBatchEvaluator());
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await engine.ponderingPromise();
+  const standing = standingAfter(reply1.san);
+  // What `installWorkerHost` does as a search message arrives.
+  const target = engine.openStopTarget(baseRequest(2, { sims: 17 }));
+  assert.ok(!('err' in target));
+  if ('err' in target) return;
+  assert.equal(engine.handlePonderNow(ponderNowRequest('pn1', standing)).reason, 'search_pending');
+  engine.closeStopTarget(target);
+  assert.equal(engine.handlePonderNow(ponderNowRequest('pn2', standing)).reason, 'already_pondered');
+});
+
 // ---- 3. a new ponder session waits for the one it replaces ------------------
 
 const K2_REQUEST = baseRequest(1, { sims: 32 });
