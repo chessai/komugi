@@ -33,6 +33,7 @@ import {
   DEFAULT_PONDER_SETTINGS,
   PonderCache,
   clampPonderK,
+  nextMacrotask,
   ponderKey,
   predictReplies,
   runPonderSearch,
@@ -214,29 +215,6 @@ interface StopTarget {
   readonly stoppable: boolean;
   readonly analysis: boolean;
   stopped: boolean;
-}
-
-// KOM-1195 design section 3 (review F2, re-review N1): one macrotask per
-// yield, so a `stop` (itself a worker message, i.e. a macrotask) dispatched
-// during the yield is seen by the very next `shouldStop` poll. `setImmediate`
-// where it exists (Node); otherwise a FRESH `MessageChannel` per call -- never
-// one shared for the whole search, since Node drains up to 1000 messages per
-// port per event-loop turn and a shared channel would starve a late `stop`.
-function nextMacrotask(): Promise<WdlEval[]> {
-  return new Promise((resolve) => {
-    const immediate = (globalThis as { setImmediate?: (cb: () => void) => void }).setImmediate;
-    if (immediate !== undefined) {
-      immediate(() => resolve([]));
-      return;
-    }
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => {
-      channel.port1.close();
-      channel.port2.close();
-      resolve([]);
-    };
-    channel.port2.postMessage(null);
-  });
 }
 
 // Fast-mode U7: named once, since pondering (below) needs the same board

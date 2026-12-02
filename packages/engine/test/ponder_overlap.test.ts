@@ -82,8 +82,10 @@ class FakeSession {
 // (the calibration run below, where pondering is disabled, and draining the
 // tail end of a sequence once no more deliberately-held call remains to
 // protect). Checking `settled` before touching `pending` means a call that
-// appears in the SAME microtask turn `until` settles is left alone, never
-// grabbed by this loop.
+// appears in the SAME turn `until` settles is left alone, never grabbed by
+// this loop. Polls once per macrotask (`nextTurn`), not per microtask: the
+// ponder driver yields one macrotask before each batch (issue #2), so a
+// microtask-only poll would never let a ponder session advance.
 async function drainOneAtATime(session: FakeSession, until: Promise<unknown>): Promise<void> {
   let settled = false;
   until.then(
@@ -101,8 +103,12 @@ async function drainOneAtATime(session: FakeSession, until: Promise<unknown>): P
       throw new Error(`drainOneAtATime: stuck after ${iterations} iterations, pendingCount=${session.pendingCount}`);
     }
     if (session.pendingCount > 0) session.releaseOldest();
-    await Promise.resolve();
+    await nextTurn();
   }
+}
+
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 async function flushMicrotasks(n: number): Promise<void> {
@@ -114,7 +120,7 @@ async function waitForPending(session: FakeSession): Promise<void> {
   while (session.pendingCount === 0) {
     iterations += 1;
     if (iterations > 20000) throw new Error(`waitForPending: stuck after ${iterations} iterations`);
-    await Promise.resolve();
+    await nextTurn();
   }
 }
 
@@ -158,9 +164,8 @@ async function countOwnCalls(request: WorkerRequest): Promise<number> {
 // many calls as `request`'s own search needs (precomputed by
 // `countOwnCalls` against an identical request on a pondering-disabled
 // engine) -- never more, so a ponder call this same reply kicks off
-// afterward (worker.ts's `attemptFast`, synchronously, before `handleFast`'s
-// own promise settles) is left pending, untouched, for the caller to
-// inspect.
+// afterward (the session `attemptFast` starts before `handleFast`'s own
+// promise settles) is left pending, untouched, for the caller to inspect.
 async function runLeavingPonderPending(
   engine: WorkerEngine,
   session: FakeSession,
@@ -183,10 +188,11 @@ test('case (a): a real request never overlaps the ponder session`s in-flight ses
   const reply1 = await runLeavingPonderPending(engine, session, req1);
   assert.ok(isOk(reply1), JSON.stringify(reply1));
 
-  // The ponder session's own first session.run call must already be
-  // pending (worker.ts spawns it synchronously, inside attemptFast, before
-  // handleFast's promise settles) -- otherwise this position/budget never
-  // actually exercises pondering and the test proves nothing.
+  // The ponder session's own first session.run call must become pending
+  // (attemptFast starts the session before handleFast's promise settles; its
+  // first batch follows one macrotask later) -- otherwise this
+  // position/budget never actually exercises pondering and the test proves
+  // nothing.
   await waitForPending(session);
   assert.equal(session.pendingCount, 1, 'expected exactly the ponder session`s own call pending');
 

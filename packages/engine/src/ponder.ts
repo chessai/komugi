@@ -247,21 +247,53 @@ export interface PonderSignal {
   aborted: boolean;
 }
 
+// One macrotask per call, so a worker message (itself a macrotask) queued
+// meanwhile is dispatched before the caller continues. Single-threaded wasm
+// resolves `session.run` through microtasks only, so awaiting a batch alone
+// never lets the worker's message loop run. `setImmediate` where it exists
+// (Node); otherwise a FRESH `MessageChannel` per call -- never one shared
+// for the whole search, since Node drains up to 1000 messages per port per
+// event-loop turn and a shared channel would starve a late message.
+// Resolves `[]` so it can serve as `SearchOptions.yieldToHost` directly.
+export function nextMacrotask(): Promise<WdlEval[]> {
+  return new Promise((resolve) => {
+    const immediate = (globalThis as { setImmediate?: (cb: () => void) => void }).setImmediate;
+    if (immediate !== undefined) {
+      immediate(() => resolve([]));
+      return;
+    }
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      channel.port2.close();
+      resolve([]);
+    };
+    channel.port2.postMessage(null);
+  });
+}
+
 // C4 fix: U7's own abortable driver over `searchBatchedGen`, checking
 // `signal.aborted` before every `gen.next()` call -- including the very
 // first -- never mid-batch: an already-yielded batch's `Promise` is always
 // awaited to completion first (design 5.3, "an in-flight session.run cannot
 // be cancelled and is awaited regardless"). No edit to tree.ts/search.ts;
 // this is the same discipline `runBatchGenAsync` (tree.ts) uses, plus the
-// one check.
+// checks. Every `gen.next()` is also preceded by one macrotask yield (and a
+// second check after it), so the abort a real request delivers -- from a
+// worker message -- lands within one batch even when the evaluator resolves
+// through microtasks only. An already-aborted signal throws without yielding.
 export async function runBatchedSearchAbortable(
   gen: Generator<Promise<WdlEval[]>, MatchResult, WdlEval[]>,
   signal: PonderSignal,
 ): Promise<MatchResult> {
   if (signal.aborted) throw new PonderAborted();
+  await nextMacrotask();
+  if (signal.aborted) throw new PonderAborted();
   let step = gen.next();
   while (!step.done) {
     const value = await step.value;
+    if (signal.aborted) throw new PonderAborted();
+    await nextMacrotask();
     if (signal.aborted) throw new PonderAborted();
     step = gen.next(value);
   }
