@@ -493,6 +493,36 @@ test('#5 ponderNow after gating aborted a session mid-batch: the new session wai
   assert.equal(session.maxConcurrent, 1, 'two evaluator calls were in flight at once');
 });
 
+// A session's cleanup clears the signal and the task only if they are still
+// its own: the aborted session draining after its replacement started must
+// not clear the replacement's.
+test('#5 chained session: after the replaced session drains, a request still aborts and waits for the new one', async () => {
+  const engine = new WorkerEngine();
+  const session = new HeldSession();
+  const reply1 = await replyLeavingPonderHeld(engine, session, baseRequest(1));
+  assert.ok(isOk(reply1), JSON.stringify(reply1));
+  if (!isOk(reply1)) return;
+  await waitForPending(session);
+  engine.handlePonderSettings({ id: 'h1', type: 'ponderSettings', hidden: true });
+  engine.handlePonderSettings({ id: 'h2', type: 'ponderSettings', hidden: false });
+  assert.equal(engine.handlePonderNow(ponderNowRequest('pn', standingAfter(reply1.san))).started, true);
+  session.releaseOldest(); // the aborted session's batch; the chained one starts
+  await waitForPending(session);
+  assert.equal(session.pendingCount, 1, 'setup: the chained session`s first batch is held');
+
+  const req2: WorkerRequest = { id: 2, fen: BASE.fen, sims: 17, batch: 4 }; // fen-only: starts no session
+  const own2 = await countOwnCalls(req2);
+  const before = session.calls;
+  const p2 = engine.handleFast(req2, session.run);
+  await turns(20);
+  assert.equal(session.pendingCount, 1, 'the request started a batch alongside the chained session`s batch');
+  await drainOneAtATime(session, p2);
+  assert.ok(isOk(await p2));
+  await engine.ponderingPromise();
+  assert.equal(session.calls - before, own2, 'the chained session kept running after the request arrived');
+  assert.equal(session.maxConcurrent, 1);
+});
+
 // Evaluator calls the ponder session after K2_REQUEST's reply makes when it
 // runs to its end at `k` (each predicted reply is its own search, from the
 // same bias snapshot, so the second one alone costs `k 2 - k 1`).
