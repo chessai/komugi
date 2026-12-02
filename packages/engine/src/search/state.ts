@@ -7,7 +7,7 @@
 // runtime, so there is only one engine here and nothing to keep structurally
 // apart.
 
-import { Game, draftRootMask } from '../game.ts';
+import { Game, draftRootMask, playLegal } from '../game.ts';
 import { placementKey } from '../repetition.ts';
 import { parsePlaneMapVersion } from '../rule_features.ts';
 import type { PlaneMapVersion } from '../rule_features.ts';
@@ -97,9 +97,10 @@ export class MatchGameState implements MatchState {
   // play (adapter.py:350-373): drops the root view unless `keepRoot` says
   // otherwise. `keepRoot` is for the self-play loop and nothing else; the
   // search calls play(action) positionally through MatchState, which has no
-  // such parameter, so it can never reach it.
+  // such parameter, so it can never reach it. `action` comes from legalMask(),
+  // so it skips Game.play's re-check (playLegal).
   play(action: number, keepRoot = false): void {
-    this.game.play(action);
+    playLegal(this.game, action);
     if (!keepRoot) this.depth += 1;
   }
 

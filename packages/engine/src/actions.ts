@@ -13,6 +13,8 @@ import { B_START } from './constants.ts';
 import type { MoveRecord } from './movegen.ts';
 import { forEachArataMove } from './movegen_arata.ts';
 import { forEachBoardMove } from './movegen_board.ts';
+import { toRulesConfig } from './rules_config.ts';
+import type { RulesConfig, RulesProfile } from './rules_config.ts';
 
 // Tier-mask -> (type_index, tier) list, reading the board at the destination
 // square BEFORE the move is applied (the captured/converted pieces are still
@@ -38,7 +40,11 @@ export function capturedFromMask(
 
 const DECODE_STOP = Symbol('decode-stop');
 
-export function decodeAction(board: Board, id: number): MoveRecord {
+// `rules` is the move set the id is looked up in (default 'komugi', as
+// before): an id outside that profile's legal set throws the same
+// "No legal move" error as any other illegal id.
+export function decodeAction(board: Board, id: number, rules: RulesProfile | RulesConfig = 'komugi'): MoveRecord {
+  const config = toRulesConfig(rules);
   let found: MoveRecord | undefined;
   const cb = (candidateId: number, struct: Int32Array): void => {
     if (candidateId === id) {
@@ -47,8 +53,8 @@ export function decodeAction(board: Board, id: number): MoveRecord {
     }
   };
   try {
-    if (id < B_START) forEachBoardMove(board, cb);
-    else forEachArataMove(board, cb);
+    if (id < B_START) forEachBoardMove(board, cb, config);
+    else forEachArataMove(board, cb, config);
   } catch (e) {
     if (e !== DECODE_STOP) throw e;
   }

@@ -19,7 +19,7 @@
 // deadline. It matches search.py only when the survey completes; see
 // TacticalSurvey.refutationMask.
 
-import type { Game } from '../game.ts';
+import { playLegal, type Game } from '../game.ts';
 import type { MatchNode } from './node.ts';
 import { lcbScores, nodeUtility, selectAction, type MatchConfig as SelectConfig } from './select.ts';
 import type { MatchState, WdlEval } from './state.ts';
@@ -401,7 +401,7 @@ export class TacticalSurvey {
     }
     for (let i = 0; i < legal.length; i++) {
       const action = legal[i]!;
-      game.play(action);
+      playLegal(game, action);
       this.transitions += 1;
       const terminal = gameIsTerminal(game);
       let winner: number | null = null;
@@ -508,7 +508,7 @@ export class TacticalSurvey {
       }
       return EDGE_SAFE;
     }
-    game.play(action);
+    playLegal(game, action);
     this.transitions += 1;
     this.spent += 1;
     let outcome: EdgeOutcome = EDGE_SAFE;
@@ -519,7 +519,7 @@ export class TacticalSurvey {
           outcome = EDGE_OUT_OF_BUDGET;
           break;
         }
-        game.play(replies[r]!);
+        playLegal(game, replies[r]!);
         this.transitions += 1;
         this.spent += 1;
         let isRefutation = false;

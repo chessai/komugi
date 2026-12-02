@@ -137,7 +137,18 @@ export function draftRootMask(
   return masked;
 }
 
+// Search-internal (not exported by the package entry points): plays an id the
+// caller took from this game's own validMoves(), without play()'s re-check
+// under the game's rules. Every profile's legal set is a subset of the
+// default move set and an id names the same record in both, so decoding
+// under the default gives the same result at the search's old cost.
+export let playLegal: (game: Game, actionId: number) => void;
+
 export class Game {
+  static {
+    playLegal = (game, actionId) => game.applyRecord(decodeAction(game.board, actionId).struct);
+  }
+
   board: Board;
   rule: RepetitionRule;
   // KOM-1105 (plumbing only, no rule change): exactly what the caller passed
@@ -281,9 +292,14 @@ export class Game {
   }
 
   // Port of Game.play_action (game.py:538-560), with an undo snapshot pushed
-  // before the mutation (section 3: make/unmake instead of clone).
+  // before the mutation (section 3: make/unmake instead of clone). The id is
+  // decoded under this game's own rules: a move outside its legal set throws
+  // and leaves the game unchanged.
   play(actionId: number): void {
-    const { struct } = decodeAction(this.board, actionId);
+    this.applyRecord(decodeAction(this.board, actionId, this.config).struct);
+  }
+
+  private applyRecord(struct: Int32Array): void {
     const snapshot = this.snapshot();
     // BEFORE apply: from_tier (struct[5]) is the pre-move tower height.
     const lastMove = decodeLastMove(struct);
