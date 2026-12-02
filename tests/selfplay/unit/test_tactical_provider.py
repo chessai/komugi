@@ -43,6 +43,7 @@ import pytest
 
 from komugi.engine.action_encoding import ACTION_SIZE
 from komugi.engine.cyboard import board_from_fen, board_to_fen, make_code
+from komugi.engine import fen as fen_module
 from komugi.engine.fen import ADVANCED_POSITION
 from komugi.engine.game import Game
 from komugi.search.tactical import TacticalProvider
@@ -408,7 +409,9 @@ def test_a_filtered_mask_is_never_widened() -> None:
 
 # -- review finding 1 (2026-09-17): the buried-marshal clause is unreachable from
 # legal play (no tsuke, arata or capture landing may stack on a marshal), so it
-# needs a FEN fixture; this one kills the top-piece-only mutant.
+# needs a FEN fixture; this one kills the top-piece-only mutant. validate_fen
+# rejects it for that reason ("marshal under another piece"), so the test builds
+# it with validation switched off (every re-parse in the test included).
 BURIED_FEN: Final[str] = "9/9/9/9/4|m:s||F:M|3/9/9/9/9 -/- w 3 - 10"
 
 
@@ -417,7 +420,9 @@ def _buried_marshal_count(state: GameState, color: int) -> int:
     return int(np.count_nonzero(cells == make_code(0, color)))
 
 
-def test_a_buried_enemy_marshal_is_a_candidate() -> None:
+def test_a_buried_enemy_marshal_is_a_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert not fen_module.validate_fen(BURIED_FEN)["ok"]
+    monkeypatch.setattr(fen_module, "validate_fen", lambda _fen: {"ok": True})
     provider = GameMarshalCaptureProvider()
     state = GameState(Game(board_from_fen(BURIED_FEN)), 0.0)
     assert state.to_play() == 0 and not state.is_terminal()

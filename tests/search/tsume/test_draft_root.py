@@ -22,10 +22,20 @@ FIXTURE = next(m for m in MINED if m.name not in MARSHAL_CAPTURE_ROWS)
 
 
 def _with_draft_flag(fen: str, flag: str) -> str:
-    """*fen* with ``draft_w`` or ``draft_b`` set, both marshals still placed."""
-    board = cyboard.board_from_fen(fen)
-    setattr(board, flag, 1)
-    return cyboard.board_to_fen(board)
+    """*fen* with ``draft_w`` or ``draft_b`` set, both marshals still placed.
+
+    That side is also put to move, with a soldier in hand if its hand is empty:
+    validate_fen rejects one side drafting while the other is to move, and a
+    drafting side with nothing in hand.
+    """
+    placement, hands, _turn, mode, _drafting, move = fen.split(" ")
+    white, black = hands.split("/")
+    side = "w" if flag == "draft_w" else "b"
+    if side == "w" and white == "-":
+        white = "D1"
+    if side == "b" and black == "-":
+        black = "d1"
+    return f"{placement} {white}/{black} {side} {mode} {side} {move}"
 
 
 @pytest.mark.parametrize("flag", ["draft_w", "draft_b"])

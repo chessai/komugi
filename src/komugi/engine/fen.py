@@ -4,6 +4,8 @@ gungi.fen — FEN parser, encoder, and validator for Gungi games.
 
 from __future__ import annotations
 
+import re
+
 from komugi.engine.utils import (
     create_hand_piece_from_fen_code,
     create_piece_from_fen_code,
@@ -35,16 +37,54 @@ ADVANCED_POSITION = (
 )
 
 _VALID_PIECES = "mgijwnrsfdcaktMGIJWNRSFDCAKT"
+# ASCII only: str.isdigit() also passes "²" and other Unicode digits, which
+# int() then rejects (validate_fen used to raise on them, and parse_fen to
+# fail on a hand count validate_fen had accepted).
+_DIGITS = "0123456789"
+_COLOR_NAMES = ("White", "Black")
+# The move number: Python's int() syntax restricted to ASCII digits, with the
+# whitespace JavaScript's \s matches, as validateFen's PY_INT in
+# @komugi-ai/engine (int() alone also takes "１" and "١", and rejects "\ufeff3").
+_JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_MOVE_NUMBER_RE = re.compile(f"[{_JS_SPACE}]*([+-]?[0-9]+(?:_[0-9]+)*)[{_JS_SPACE}]*")
+# The board stores it as a C int (cyboard.pxd: move_number).
+MAX_MOVE_NUMBER = 2**31 - 1
 
 # ---------------------------------------------------------------------------
 # validateFen
 # ---------------------------------------------------------------------------
 
 
+def _is_digit(ch: str) -> bool:
+    return len(ch) == 1 and ch in _DIGITS
+
+
+def _move_number(field: str) -> int | None:
+    """The move number *field* spells, or None when it is not an integer."""
+    match = _MOVE_NUMBER_RE.fullmatch(field)
+    if match is None:
+        return None
+    text = match.group(1).replace("_", "")
+    sign = -1 if text.startswith("-") else 1
+    digits = text.lstrip("+-").lstrip("0") or "0"
+    if len(digits) > 10:  # past any C int; also below int()'s 4300-digit limit
+        return sign * (MAX_MOVE_NUMBER + 1)
+    return sign * int(digits)
+
+
 def validate_fen(fen: str) -> dict:
     """Validate a FEN string.
 
     Returns ``{"ok": True}`` or ``{"ok": False, "error": "..."}``.
+
+    Besides the syntax of each field, it rejects well-formed strings that
+    contradict themselves (see ``_inconsistent_state``) and a hand that lists
+    the same piece twice. It checks each FEN on its own, not that a game can
+    reach it. It accepts exactly the strings ``parse_fen`` and
+    ``board_from_fen`` accept, and agrees with the strict ``validateFen`` of
+    ``@komugi-ai/engine`` (packages/engine/src/fen.ts, chessai/komugi#5), error
+    messages included, except that it also caps the move number at
+    ``MAX_MOVE_NUMBER``, which the board stores as a C int.
     """
     parts = fen.split(" ")
     if len(parts) != 6:
@@ -79,7 +119,9 @@ def validate_fen(fen: str) -> dict:
                             f"[tower size] @({i + 1}-{file_count})"
                         ),
                     }
-                if not all(p in _VALID_PIECES for p in tower_pieces):
+                # Exactly one piece letter each: `p in _VALID_PIECES` alone is
+                # a substring test, which also passes "", "fd" and "Dd".
+                if not all(len(p) == 1 and p in _VALID_PIECES for p in tower_pieces):
                     return {
                         "ok": False,
                         "error": (
@@ -89,7 +131,7 @@ def validate_fen(fen: str) -> dict:
                     }
             else:
                 for ch in file_part:
-                    if ch.isdigit():
+                    if _is_digit(ch):
                         file_count += int(ch)
                     else:
                         file_count += 1
@@ -140,30 +182,25 @@ def validate_fen(fen: str) -> dict:
             "error": "2nd field (hand pieces) is invalid [invalid piece count]",
         }
 
-    if len(white_hand) > 1:
-        for j in range(0, len(white_hand), 2):
-            if white_hand[j] not in "MGIJWNRSFDCAKT":
+    for hand, letters in ((white_hand, "MGIJWNRSFDCAKT"), (black_hand, "mgijwnrsfdcakt")):
+        if len(hand) > 1:
+            for j in range(0, len(hand), 2):
+                if hand[j] not in letters:
+                    return {
+                        "ok": False,
+                        "error": "2nd field (hand pieces) is invalid [invalid piece]",
+                    }
+                if not _is_digit(hand[j + 1]):
+                    return {
+                        "ok": False,
+                        "error": "2nd field (hand pieces) is invalid [invalid count]",
+                    }
+            # A piece listed twice cannot occur (parse_fen would list it twice,
+            # and board_from_fen keep the last count and generate its drops twice).
+            if len(set(hand[0::2])) != len(hand) // 2:
                 return {
                     "ok": False,
-                    "error": "2nd field (hand pieces) is invalid [invalid piece]",
-                }
-            if not white_hand[j + 1].isdigit():
-                return {
-                    "ok": False,
-                    "error": "2nd field (hand pieces) is invalid [invalid count]",
-                }
-
-    if len(black_hand) > 1:
-        for j in range(0, len(black_hand), 2):
-            if black_hand[j] not in "mgijwnrsfdcakt":
-                return {
-                    "ok": False,
-                    "error": "2nd field (hand pieces) is invalid [invalid piece]",
-                }
-            if not black_hand[j + 1].isdigit():
-                return {
-                    "ok": False,
-                    "error": "2nd field (hand pieces) is invalid [invalid count]",
+                    "error": "2nd field (hand pieces) is invalid [repeated piece]",
                 }
 
     # --- Field 3: active player ---
@@ -187,7 +224,8 @@ def validate_fen(fen: str) -> dict:
         }
 
     # --- Field 5: drafting availability ---
-    if drafting != "-" and drafting not in "wb":
+    # `drafting not in "wb"` alone also admits the empty string.
+    if drafting == "" or (drafting != "-" and drafting not in "wb"):
         return {
             "ok": False,
             "error": (
@@ -197,9 +235,8 @@ def validate_fen(fen: str) -> dict:
         }
 
     # --- Field 6: full move number ---
-    try:
-        int(move_number)
-    except ValueError:
+    move = _move_number(move_number)
+    if move is None:
         return {
             "ok": False,
             "error": (
@@ -207,7 +244,141 @@ def validate_fen(fen: str) -> dict:
                 f"[expected an integer, received {move_number}]"
             ),
         }
+    if move < 1:
+        return {
+            "ok": False,
+            "error": (
+                "6th field (full move number) is invalid "
+                f"[expected an integer >= 1, received {move_number}]"
+            ),
+        }
+    if move > MAX_MOVE_NUMBER:
+        return {
+            "ok": False,
+            "error": (
+                "6th field (full move number) is invalid "
+                f"[expected an integer <= {MAX_MOVE_NUMBER}, received {move_number}]"
+            ),
+        }
 
+    return _inconsistent_state(ranks, white_hand, black_hand, turn, int(mode), drafting)
+
+
+def _inconsistent_state(
+    ranks: list[str],
+    white_hand: str,
+    black_hand: str,
+    turn: str,
+    mode: int,
+    drafting: str,
+) -> dict:
+    """Reject well-formed FENs that contradict themselves.
+
+    A tower taller than the mode allows, a covered marshal, a marshal on a
+    tower before mode 2, more than one marshal a side (board and hand), a
+    marshal in hand outside its side's draft, the side to move not drafting
+    while the other side is, a drafting side with nothing in hand. Move
+    generation assumes these away, or they leave a position with no legal move
+    that is not over. Called only once every field is well formed.
+    """
+    max_tier = 3 if mode == 3 else 2
+    board_marshals = [0, 0]
+    for i, rank in enumerate(ranks):
+        column = 0
+        for file_part in rank.split("|"):
+            towers = [file_part.split(":")] if ":" in file_part else [[ch] for ch in file_part]
+            for tower in towers:
+                if _is_digit(tower[0]):
+                    column += int(tower[0])
+                    continue
+                column += 1
+                where = f"@({i + 1}-{column})"
+                if len(tower) > max_tier:
+                    return {
+                        "ok": False,
+                        "error": (
+                            "1st field (piece positions) is invalid "
+                            f"[tower of {len(tower)} in mode {mode}] {where}"
+                        ),
+                    }
+                marshal_at = next((t for t, p in enumerate(tower) if p.lower() == "m"), -1)
+                if 0 <= marshal_at < len(tower) - 1:
+                    return {
+                        "ok": False,
+                        "error": (
+                            "1st field (piece positions) is invalid "
+                            f"[marshal under another piece] {where}"
+                        ),
+                    }
+                if marshal_at > 0 and mode < 2:
+                    return {
+                        "ok": False,
+                        "error": (
+                            "1st field (piece positions) is invalid "
+                            f"[marshal on a tower in mode {mode}] {where}"
+                        ),
+                    }
+                if marshal_at >= 0:
+                    board_marshals[0 if tower[marshal_at] == "M" else 1] += 1
+
+    # At most one marshal a side: captured pieces never go to hand and a
+    # marshal is never converted. None is fine (it was captured).
+    hand_marshals = [0, 0]
+    for color, hand in enumerate((white_hand, black_hand)):
+        for j in range(0, len(hand) - 1, 2):
+            if hand[j].lower() == "m":
+                hand_marshals[color] = int(hand[j + 1])
+        if board_marshals[color] > 1:
+            return {
+                "ok": False,
+                "error": (
+                    "1st field (piece positions) is invalid "
+                    f"[{board_marshals[color]} {_COLOR_NAMES[color]} Marshals]"
+                ),
+            }
+    for color in (0, 1):
+        total = board_marshals[color] + hand_marshals[color]
+        if total > 1:
+            return {
+                "ok": False,
+                "error": (
+                    "2nd field (hand pieces) is invalid "
+                    f"[{total} {_COLOR_NAMES[color]} Marshals, counting the hand]"
+                ),
+            }
+
+    drafting_by = ("w" in drafting, "b" in drafting)
+    mover = 0 if turn == "w" else 1
+    if drafting_by[0] != drafting_by[1] and not drafting_by[mover]:
+        return {
+            "ok": False,
+            "error": (
+                "5th field (drafting availability) is invalid "
+                f"[only {_COLOR_NAMES[1 - mover]} is drafting, "
+                f"but {_COLOR_NAMES[mover]} is to move]"
+            ),
+        }
+    # Each side places its marshal first, so one in hand means that side is
+    # still drafting.
+    for color in (0, 1):
+        if hand_marshals[color] > 0 and not drafting_by[color]:
+            name = _COLOR_NAMES[color]
+            return {
+                "ok": False,
+                "error": (
+                    "2nd field (hand pieces) is invalid "
+                    f"[{name} Marshal in hand, but {name} is not drafting]"
+                ),
+            }
+    for color, hand in enumerate((white_hand, black_hand)):
+        if drafting_by[color] and sum(int(c) for c in hand[1::2]) == 0:
+            return {
+                "ok": False,
+                "error": (
+                    "2nd field (hand pieces) is invalid "
+                    f"[{_COLOR_NAMES[color]} is drafting with an empty hand]"
+                ),
+            }
     return {"ok": True}
 
 
@@ -223,6 +394,8 @@ def parse_fen(fen: str) -> dict:
         raise ValueError(f"Invalid FEN: {result['error']}")
 
     placement, handpieces, turn, mode_str, drafting, move_number = fen.split(" ")
+    move = _move_number(move_number)
+    assert move is not None  # validate_fen checked it
 
     # -- board --
     board: list[list[list]] = []
@@ -271,7 +444,7 @@ def parse_fen(fen: str) -> dict:
             "w": "w" in drafting,
             "b": "b" in drafting,
         },
-        "moveNumber": int(move_number),
+        "moveNumber": move,
     }
 
 

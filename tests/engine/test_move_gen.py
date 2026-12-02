@@ -854,6 +854,7 @@ class TestGameOverViaBetray:
     Let's pin that behavior: if a marshal is in the betrayal combo, SAN gets '#'.
     """
 
+    @pytest.mark.usefixtures("unvalidated_fens")  # an inconsistent position (conftest.py)
     def test_betray_marshal_appends_game_over(self):
         """Betray that converts a marshal produces '#' in SAN."""
         board = _create_empty_board()

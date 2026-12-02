@@ -276,6 +276,7 @@ class TestCraftedInsufficientMaterial:
         board = board_from_fen(fen)
         assert is_insufficient_material(board) is False
 
+    @pytest.mark.usefixtures("unvalidated_fens")  # an inconsistent position (conftest.py)
     def test_three_or_more_marshals(self):
         fen = "mMm6/9/9/9/9/9/9/9/9 -/- w 3 - 1"
         board = board_from_fen(fen)

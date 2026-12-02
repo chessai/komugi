@@ -90,15 +90,22 @@ def _non_mating_move(fen: str) -> str:
 
 
 def _mid_draft_fen(fen: str) -> str:
-    """*fen* with the white draft flag set, both marshals still on the board.
+    """*fen* with the side to move drafting, both marshals still on the board.
 
     Derived rather than transcribed, and deliberately not one of the published
     start positions: those have an empty board, so they are game-over *and*
-    in the draft and could not tell the two skip reasons apart.
+    in the draft and could not tell the two skip reasons apart. Only the side
+    to move drafts, and it gets a soldier in hand if its hand is empty:
+    validate_fen rejects one side drafting while the other is to move, and a
+    drafting side with nothing in hand.
     """
-    board = cyboard.board_from_fen(fen)
-    board.draft_w = 1
-    return cyboard.board_to_fen(board)
+    placement, hands, turn, mode, _drafting, move = fen.split(" ")
+    white, black = hands.split("/")
+    if turn == "w" and white == "-":
+        white = "D1"
+    if turn == "b" and black == "-":
+        black = "d1"
+    return f"{placement} {white}/{black} {turn} {mode} {turn} {move}"
 
 
 def _marshal_captured_fen(fen: str) -> str:
