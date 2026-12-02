@@ -247,8 +247,9 @@ result early and can watch it while it runs.
   next `play()` starts a fresh one. A play still waiting for the worker's
   init is settled without touching the init: it keeps running (as does a
   warm-up `init()` with no play pending), and the next `play()` reuses that
-  worker. Use `moveNow()` when you want the search's current best move
-  instead.
+  worker. If that init later fails, the client latches `failed` as for any
+  failed init, and the next `play()` reports it; call `retry()` to start over.
+  Use `moveNow()` when you want the search's current best move instead.
 
 For time-only play (no `sims`), see "Thinking: sims, time, or both" above.
 
