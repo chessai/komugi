@@ -177,6 +177,13 @@ export function validateFen(fen: string): FenValidation {
       error: `6th field (full move number) is invalid [expected an integer >= 1, received ${moveNumber}]`,
     };
   }
+  // The Python reference stores the move number in a C int.
+  if (pyInt(moveNumber) > 2147483647) {
+    return {
+      ok: false,
+      error: `6th field (full move number) is invalid [expected an integer <= 2147483647, received ${moveNumber}]`,
+    };
+  }
   return inconsistentState(ranks, whiteHand, blackHand, turn, Number(mode), drafting);
 }
 

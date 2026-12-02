@@ -129,7 +129,7 @@
   `parseFen`, `canonicalFen`, `boardFromFen` and a play request. It used to be accepted, with the last count kept and
   every drop of that piece generated twice. (#5)
 - `validateFen` (and so `parseFen`, `canonicalFen`, `boardFromFen` and a play request) also rejects well-formed FENs
-  that contradict themselves: a move number below 1; an empty drafting field; a 3-piece tower in modes 0 to 2; a
+  that contradict themselves: a move number below 1 or above 2147483647; an empty drafting field; a 3-piece tower in modes 0 to 2; a
   Marshal with a piece on top of it; a Marshal on a tower in modes 0 and 1 (from mode 2 it may stack); more than one
   Marshal of a colour, counting the board and the hand (none is fine: it was captured); a Marshal in hand while its
   side is not drafting; one side drafting while the other is to move, such as `-/- b 3 w 1`; and a drafting side with

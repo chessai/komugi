@@ -32,6 +32,8 @@ const K = '4m4/9/9/9/9/9/9/9'; // ranks 1-8 with Black's Marshal
 const REJECTED: Array<[string, string]> = [
   [`${K}/4M4 -/- w 3 - -5`, '6th field (full move number) is invalid [expected an integer >= 1, received -5]'],
   [`${K}/4M4 -/- w 3 - 0`, '6th field (full move number) is invalid [expected an integer >= 1, received 0]'],
+  [`${K}/4M4 -/- w 3 - 2147483648`, '6th field (full move number) is invalid [expected an integer <= 2147483647, received 2147483648]'],
+  [`${K}/4M4 -/- w 3 - 99999999999999999999`, '6th field (full move number) is invalid [expected an integer <= 2147483647, received 99999999999999999999]'],
   [`${E} M1/m1 w 3  1`, "5th field (drafting availability) is invalid [expected '-', 'w', 'b', or 'wb', received ]"],
   [`4m4/9/9/9/9/9/9/4M4/|D:F:J|8 -/- w 0 - 1`, '1st field (piece positions) is invalid [tower of 3 in mode 0] @(9-1)'],
   [`4m4/9/9/9/9/9/9/4M4/|D:F:J|8 -/- w 1 - 1`, '1st field (piece positions) is invalid [tower of 3 in mode 1] @(9-1)'],
@@ -67,6 +69,7 @@ test('the consistent neighbours of those states stay valid', () => {
     `${K}/4M4 -/- w 3 - 1`,
     `${K}/4M4 -/- w 3 - +01`,
     `${K}/4M4 -/- w 3 - 1_0`,
+    `${K}/4M4 -/- w 3 - 2147483647`, // the largest move number (the Python board stores it as a C int)
     `4m4/9/9/9/9/9/9/4M4/|D:F:J|8 -/- w 3 - 1`, // tower of 3 in mode 3
     `${K}/|D:M|8 -/- w 2 - 1`, // marshal on a tower from mode 2
     `${K}/|D:F:M|8 -/- w 3 - 1`,
