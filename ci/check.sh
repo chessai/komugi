@@ -2,7 +2,7 @@
 # komugi CI baseline (KOM-024).
 #
 # Run from the repo root, inside a dev shell. CI (.github/workflows/ci.yml)
-# uses the CPU-only test shell, with KOMUGI_GATE_SANDBOX=1 (see below):
+# uses the CPU-only test shell:
 #     nix develop .#test -c bash ci/check.sh
 set -euo pipefail
 
@@ -20,8 +20,8 @@ echo "==> mypy (strict; config in pyproject.toml)"
 mypy
 
 # KOM-236: the gate sandbox sets KOMUGI_GATE_SANDBOX=1 to say it is running
-# inside the sandbox -- no CUDA, single-threaded BLAS, no room for the
-# bridge's spawned subprocesses. The tests that cannot pass there carry the
+# inside the sandbox -- single-threaded BLAS, no room for spawned
+# subprocesses or for whole played games. The tests that cannot pass there carry the
 # sandbox_unsafe marker (registered in pyproject.toml) and are deselected only
 # in that case; with the variable unset the invocation below is unchanged.
 if [[ "${KOMUGI_GATE_SANDBOX:-}" == "1" ]]; then

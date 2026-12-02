@@ -65,12 +65,13 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "tools"]
-# KOM-236. The gate sandbox runs ci/check.sh with no CUDA,
-# single-threaded BLAS and no room for the bridge's spawned subprocesses; a
-# fixed set of tests fails there and passes outside it. They carry the marker
-# below, and ci/check.sh deselects it when KOMUGI_GATE_SANDBOX=1 -- so the
-# sandbox skips exactly that set and nothing else, while an ordinary local or
-# CI run (the variable unset) still runs every one of them.
+# KOM-236. The gate sandbox, a restricted local test environment, runs
+# ci/check.sh with single-threaded BLAS and no room for spawned subprocesses
+# (the fake v1 bridge peer, self-play workers) or for whole played games; a
+# fixed set of tests fails there and passes outside it, CPU-only included. They
+# carry the marker below, and ci/check.sh deselects it when
+# KOMUGI_GATE_SANDBOX=1 -- so the sandbox skips exactly that set and nothing
+# else, while an ordinary local run and CI (the variable unset) run every one.
 markers = [
-    "sandbox_unsafe: cannot pass in the gate sandbox (no CUDA, single-threaded BLAS, no bridge subprocess); deselected when KOMUGI_GATE_SANDBOX=1",
+    "sandbox_unsafe: cannot pass in the gate sandbox (single-threaded BLAS, no room for spawned subprocesses or whole played games); deselected when KOMUGI_GATE_SANDBOX=1",
 ]

@@ -19,8 +19,9 @@ python -m pytest
 
 [`pyproject.toml`](pyproject.toml)'s `[tool.pytest.ini_options]` sets
 `testpaths = ["tests", "tools"]`. One marker is registered,
-`sandbox_unsafe`, for tests that cannot pass in a sandbox with no CUDA,
-single-threaded BLAS, and no room for the training bridge's subprocesses;
+`sandbox_unsafe`, for tests that cannot pass in a sandbox with
+single-threaded BLAS and no room for spawned subprocesses or whole played
+games;
 `bash ci/check.sh` deselects it only when `KOMUGI_GATE_SANDBOX=1` is set, and
 runs the full suite otherwise. Run `bash ci/check.sh` before opening a PR —
 it also runs `mypy --strict` and the stub-consistency check
@@ -48,7 +49,7 @@ locally from the repository root:
 | Job | Command |
 | --- | --- |
 | engine | `nix develop .#ci -c bash ci/release/engine.sh` (build, `npm test`, `test:pack`, strict typecheck) |
-| python | `KOMUGI_GATE_SANDBOX=1 nix develop .#test -c bash ci/check.sh` (leaves out the `sandbox_unsafe` tests, which fail on a CPU-only machine) |
+| python | `nix develop .#test -c bash ci/check.sh` |
 | engine-full | `MODEL_DIR=<dir> nix develop .#ci -c bash ci/release/engine-full.sh` |
 | e2e | `MODEL_DIR=<dir> MOCK_PUBLIC_DIR=<dir> nix develop .#ci -c bash ci/release/e2e.sh` |
 
