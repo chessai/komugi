@@ -1,0 +1,157 @@
+# Verify the assets of a model release and attest them with build provenance.
+#
+# A model release is a GitHub release tagged model-<id> (CONTRIBUTING.md, "Making a model release"). Its weights are
+# trained and its files built and uploaded by the maintainer outside this workflow. This workflow downloads the
+# release, verifies every asset (ci/release/verify-model-release.sh), adds the LICENSE asset if the release lacks it,
+# and attests the verified files with actions/attest-build-provenance.
+#
+# Started by hand only.
+#   Verify only (attests nothing, changes nothing; any ref):
+#     gh workflow run attest-model-release.yml --repo chessai/komugi --ref main -f tag=model-<id> -f card_sha256=<sha256>
+#   Verify, add a missing LICENSE, attest (main only):
+#     gh workflow run attest-model-release.yml --repo chessai/komugi --ref main -f tag=model-<id> -f card_sha256=<sha256> -f attest=true
+#
+# `card_sha256` is the sha256 of the release's .card.json from the maintainer's local release build. The card records
+# the sha256 of the .onnx and the .pt, so pinning the card pins both to the local build.
+#
+# What an attestation proves: that this workflow, at the commit and run it names, downloaded these exact bytes from the
+# release and verified them. It does not prove that this workflow trained the network or built the files, and it says
+# nothing about how the network was trained.
+#
+# Only the attest job can obtain an OIDC token (id-token: write) and write attestations. Only the add-license job has
+# contents: write, and it only uploads a LICENSE asset the release is missing.
+name: attest-model-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (model-komugi-<campaign>-s<step>-<sha8>)
+        required: true
+        type: string
+      card_sha256:
+        description: Expected sha256 of the release's .card.json, from the local release build (recommended)
+        required: false
+        type: string
+        default: ''
+      attest:
+        description: Add a missing LICENSE and attest the verified assets (leave unchecked to verify only)
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: attest-model-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      checksums: ${{ steps.verify.outputs.checksums }}
+      license_missing: ${{ steps.verify.outputs.license_missing }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: Download and verify the release
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          CARD_SHA256: ${{ inputs.card_sha256 }}
+          ATTEST: ${{ inputs.attest }}
+          WORK_DIR: ${{ runner.temp }}/model-release
+        # node and gh from the flake's locked nixpkgs-test input (the node publish-engine.yml uses).
+        run: |
+          nix shell --inputs-from . nixpkgs-test#nodejs_24 nixpkgs-test#gh \
+            -c bash ci/release/verify-model-release.sh
+          license_missing=$(jq -r .licenseMissing "$WORK_DIR/summary.json")
+          immutable=$(jq -r .immutable "$WORK_DIR/summary.json")
+          if [ "$ATTEST" = true ] && [ "$license_missing" = true ] && [ "$immutable" = true ]; then
+            echo "::error::$TAG is an immutable release without a LICENSE asset; one can no longer be added"
+            exit 1
+          fi
+          if [ "$ATTEST" = true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::attest=true runs only on main (this run is on $GITHUB_REF); the assets verified, nothing was attested"
+            exit 1
+          fi
+          {
+            echo 'checksums<<CHECKSUMS_EOF'
+            cat "$WORK_DIR/checksums.txt"
+            echo 'CHECKSUMS_EOF'
+            echo "license_missing=$license_missing"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Verified $TAG"
+            echo
+            echo '| Asset | sha256 |'
+            echo '| --- | --- |'
+            while read -r sha name; do
+              echo "| $name | $sha |"
+            done < "$WORK_DIR/checksums.txt"
+            if [ "$license_missing" = true ]; then
+              echo
+              echo 'The release has no LICENSE asset; an attest run adds ci/release/model-release/LICENSE.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  add-license:
+    needs: verify
+    if: inputs.attest && github.ref == 'refs/heads/main' && needs.verify.outputs.license_missing == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Add the LICENSE asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+          CHECKSUMS: ${{ needs.verify.outputs.checksums }}
+        run: |
+          license=ci/release/model-release/LICENSE
+          want=$(printf '%s\n' "$CHECKSUMS" | awk '$2 == "LICENSE" { print $1 }')
+          have=$(sha256sum "$license" | cut -d' ' -f1)
+          if [ -z "$want" ] || [ "$have" != "$want" ]; then
+            echo "::error::$license hashes to $have; the verify job recorded ${want:-no LICENSE}"
+            exit 1
+          fi
+          # No --clobber: this fails if a LICENSE asset was added after the verify job.
+          gh release upload "$TAG" "$license" --repo "$REPO"
+          recorded=$(gh api "repos/$REPO/releases/tags/$TAG" --jq '.assets[] | select(.name == "LICENSE") | .digest')
+          if [ "$recorded" != "sha256:$want" ]; then
+            echo "::error::GitHub recorded ${recorded:-no digest} for the uploaded LICENSE, expected sha256:$want"
+            exit 1
+          fi
+
+  attest:
+    needs: [verify, add-license]
+    # add-license is skipped when the release already has its LICENSE.
+    if: >-
+      !cancelled() && inputs.attest && github.ref == 'refs/heads/main' && needs.verify.result == 'success'
+      && (needs.add-license.result == 'success' || needs.add-license.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Write the verified sha256s
+        env:
+          CHECKSUMS: ${{ needs.verify.outputs.checksums }}
+          CHECKSUMS_FILE: ${{ runner.temp }}/checksums.txt
+        run: printf '%s\n' "$CHECKSUMS" > "$CHECKSUMS_FILE"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/checksums.txt
