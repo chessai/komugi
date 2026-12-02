@@ -346,6 +346,13 @@ The `ModelLocator` takes one of three forms:
 compatibility check runs before anything is fetched, so an incompatible
 card fails `incompatible-model` without downloading the model.
 
+**Size limit.** A card's `assets.onnx.bytes` (released cards always carry
+it) is the most `loadModel` reads: a longer body is cut at that size. For a
+card without `bytes`, the download stops as soon as it passes
+`MAX_UNSIZED_MODEL_BYTES` (128 MiB, about 28 times the released model), or
+before it starts when `Content-Length` is already larger, and the load
+fails `model-fetch`. Give a larger model's card its `bytes`.
+
 **Ownership.** `model.bytes` holds the verified model bytes and `model.url`
 is the model's own asset URL. `KomugiClient` posts a fresh copy of
 `model.bytes` to every worker it starts with `postMessage`, moving the
@@ -462,8 +469,9 @@ retry, not paper over it with a different engine or a built-in heuristic.
 - `not-initialized` — a search arrived before any `init` was sent.
 - `model-fetch` — fetching `modelUrl` failed or returned a non-2xx status.
   `loadModel` emits it too, for a failed manifest or model fetch, a body
-  shorter than the card's declared size, or a relative `manifestUrl` with
-  no base to resolve against. A body *longer* than the declared size is
+  shorter than the card's declared size, a body larger than
+  `MAX_UNSIZED_MODEL_BYTES` (128 MiB) when the card declares no size, or a
+  relative `manifestUrl` with no base to resolve against. A body *longer* than the declared size is
   instead cut at that size and then fails `sha-mismatch`, below.
 - `sha-mismatch` — the fetched model's bytes did not match `modelSha256`.
   `loadModel` emits it too, when verified bytes — including a body cut at

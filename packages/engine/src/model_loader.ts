@@ -54,6 +54,17 @@ export interface LoadModelOptions {
 
 export type LoadModelResult = { status: 'ok'; model: KomugiModel; card: ModelCard } | { status: 'failed'; failure: KomugiFailure };
 
+// The most loadModel downloads for a card without `assets.onnx.bytes`, which
+// gives no size to stop at: 128 MiB, about 28 times the released model
+// (4,741,716 bytes). The download is cancelled as soon as it passes this
+// (or refused when Content-Length already does) and fails 'model-fetch'.
+// A card with `bytes` is cut at that size instead, as before.
+export const MAX_UNSIZED_MODEL_BYTES = 128 * 1024 * 1024;
+
+function tooLargeFailure(): { status: 'failed'; failure: KomugiFailure } {
+  return modelFetchFailure(`model is larger than ${MAX_UNSIZED_MODEL_BYTES} bytes, the limit for a card without assets.onnx.bytes`);
+}
+
 // `crypto.subtle.digest` and `structuredClone`'s transfer (release's
 // detach) need a concrete ArrayBuffer-backed view, not the wider
 // ArrayBufferLike a bare `Uint8Array` (or a stream chunk) carries.
@@ -148,7 +159,8 @@ function concat(chunks: Uint8Array[]): Bytes {
 
 // Section 4's streamed fetch: `cardTotal` (asset.bytes) is the only size
 // that may truncate a body or fail a short read; `Content-Length` drives
-// progress only and is abandoned (set to null) on any overrun. Every fetch/
+// progress only and is abandoned (set to null) on any overrun. Without
+// `cardTotal`, MAX_UNSIZED_MODEL_BYTES bounds the body. Every fetch/
 // read/stream error is caught here and mapped to 'model-fetch', never a
 // rejection of loadModel.
 async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAsset, report: (loaded: number, total: number | null) => void): Promise<AssetResult> {
@@ -162,6 +174,10 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
 
   const cardTotal = asset.bytes ?? null;
   let total = cardTotal ?? contentLengthTotal(response);
+  if (cardTotal === null && total !== null && total > MAX_UNSIZED_MODEL_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    return tooLargeFailure();
+  }
   const reader = response.body?.getReader();
 
   if (reader === undefined) {
@@ -171,6 +187,7 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
     } catch (error) {
       return modelFetchFailure(`model read failed: ${errorMessage(error)}`);
     }
+    if (cardTotal === null && raw.byteLength > MAX_UNSIZED_MODEL_BYTES) return tooLargeFailure();
     if (cardTotal !== null && raw.byteLength < cardTotal) return modelFetchFailure('short read');
     const buf = new Uint8Array(raw).slice(0, cardTotal ?? raw.byteLength) as Bytes;
     if (total !== null && buf.byteLength !== total) total = null;
@@ -201,6 +218,10 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
         report(loaded, cardTotal);
       }
       return verifyBytes(concat(chunks), asset);
+    }
+    if (cardTotal === null && loaded + value.byteLength > MAX_UNSIZED_MODEL_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return tooLargeFailure();
     }
     if (total !== null && loaded + value.byteLength > total) total = null;
     chunks.push(value);
