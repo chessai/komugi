@@ -21,6 +21,11 @@ and the worker relies on its entry points and module shape.
 npm install @komugi-ai/engine onnxruntime-web@~1.31.1
 ```
 
+The engine itself runs in the browser. The `komugi-assets` command needs
+Node 22.18 or later (the package's `engines` range): run from a checkout
+with no build, it loads the TypeScript sources, which needs Node's type
+stripping, on by default from Node 22.18.
+
 ## Entry points
 
 - **`@komugi-ai/engine`** — the core entry: the full public surface,
