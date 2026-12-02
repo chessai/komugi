@@ -33,6 +33,17 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// Starts a stream or reader cancel without waiting for it: a cancel that
+// never settles (an injected or polyfilled stream) must not hang the
+// download. A rejection or throw is ignored.
+export function cancelInBackground(target: { cancel(): Promise<void> } | null | undefined): void {
+  try {
+    void target?.cancel().catch(() => undefined);
+  } catch {
+    // ignored: the download fails or finishes regardless
+  }
+}
+
 function tooLargeError(url: string): Error & { code: string } {
   return modelFetchError(`model at ${url} is larger than ${MAX_UNSIZED_MODEL_BYTES} bytes, the limit for a model download with no declared size`);
 }
@@ -58,7 +69,7 @@ export async function readModelBody(response: ModelResponseLike, url: string): P
   const encoding = response.headers?.get('content-encoding') ?? null;
   const declared = encoding === null || encoding === 'identity' ? Number(response.headers?.get('content-length') ?? NaN) : NaN;
   if (Number.isFinite(declared) && declared > MAX_UNSIZED_MODEL_BYTES) {
-    await response.body?.cancel().catch(() => undefined);
+    cancelInBackground(response.body);
     throw tooLargeError(url);
   }
   const reader = response.body?.getReader();
@@ -83,7 +94,7 @@ export async function readModelBody(response: ModelResponseLike, url: string): P
     }
     if (next.done) break;
     if (loaded + next.value.byteLength > MAX_UNSIZED_MODEL_BYTES) {
-      await reader.cancel().catch(() => undefined);
+      cancelInBackground(reader);
       throw tooLargeError(url);
     }
     chunks.push(next.value);

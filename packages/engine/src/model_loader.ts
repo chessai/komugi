@@ -11,7 +11,7 @@ import type { ModelAsset, ModelCard, ModelResolution, ResolveAssetUrl, EngineCom
 import { resolveModelCard, resolveModelById } from './model_registry.ts';
 import type { KomugiModel } from './client.ts';
 import type { KomugiFailure } from './client_failures.ts';
-import { MAX_UNSIZED_MODEL_BYTES } from './model_download.ts';
+import { MAX_UNSIZED_MODEL_BYTES, cancelInBackground } from './model_download.ts';
 
 export interface StreamFetchLike {
   (url: string): Promise<{
@@ -176,7 +176,7 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
   const cardTotal = asset.bytes ?? null;
   let total = cardTotal ?? contentLengthTotal(response);
   if (cardTotal === null && total !== null && total > MAX_UNSIZED_MODEL_BYTES) {
-    await response.body?.cancel().catch(() => undefined);
+    cancelInBackground(response.body);
     return tooLargeFailure();
   }
   const reader = response.body?.getReader();
@@ -211,7 +211,7 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
     const value = next.value;
     if (value.byteLength === 0) continue;
     if (cardTotal !== null && loaded + value.byteLength > cardTotal) {
-      await reader.cancel().catch(() => undefined);
+      cancelInBackground(reader);
       const rest = cardTotal - loaded;
       if (rest > 0) {
         chunks.push(value.subarray(0, rest));
@@ -221,7 +221,7 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
       return verifyBytes(concat(chunks), asset);
     }
     if (cardTotal === null && loaded + value.byteLength > MAX_UNSIZED_MODEL_BYTES) {
-      await reader.cancel().catch(() => undefined);
+      cancelInBackground(reader);
       return tooLargeFailure();
     }
     if (total !== null && loaded + value.byteLength > total) total = null;
