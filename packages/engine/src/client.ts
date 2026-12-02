@@ -455,8 +455,10 @@ export class KomugiClient {
   // worker cannot be interrupted, so the worker is terminated. A play still
   // waiting on init is only settled: the init (and a warm-up init() with no
   // play) keeps running, and the next play reuses its worker.
+  // stop() and retry() are no-ops after dispose(), like dispose() itself:
+  // there is nothing left to stop or restart.
   stop(): void {
-    if (this.disposed) throw new Error('KomugiClient: stop() after dispose()');
+    if (this.disposed) return;
     const play = this.pendingPlay;
     if (play === null) return; // nothing to stop: keep the worker and any init
     this.settlePlay(play, { status: 'stopped' });
@@ -464,7 +466,7 @@ export class KomugiClient {
   }
 
   retry(): void {
-    if (this.disposed) throw new Error('KomugiClient: retry() after dispose()');
+    if (this.disposed) return;
     const play = this.pendingPlay;
     const init = this.pendingInit;
     if (play !== null) this.settlePlay(play, { status: 'stopped' });
