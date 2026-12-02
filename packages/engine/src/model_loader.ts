@@ -185,39 +185,49 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
     return verifyBytes(buf, asset);
   }
 
-  // Copies each chunk into one buffer of the known size (card or
-  // Content-Length) as it arrives, rather than keeping chunks to join.
-  const body = new BodyCollector(total);
-  if (total !== null) report(0, total);
-  for (;;) {
-    let next: ReadableStreamReadResult<Uint8Array>;
-    try {
-      next = await reader.read();
-    } catch (error) {
-      return modelFetchFailure(`model stream failed: ${errorMessage(error)}`);
-    }
-    if (next.done) break;
-    const value = next.value;
-    if (value.byteLength === 0) continue;
-    if (cardTotal !== null && body.loaded + value.byteLength > cardTotal) {
-      cancelInBackground(reader);
-      const rest = cardTotal - body.loaded;
-      if (rest > 0) {
-        body.push(value.subarray(0, rest));
-        report(body.loaded, cardTotal);
+  // Each chunk is copied into one buffer as it arrives: allocated in full
+  // from the card's `bytes`, grown from a Content-Length. An allocation
+  // failure (BodyCollector's 'model-fetch' error) fails the load.
+  let collected: Bytes;
+  try {
+    const body = new BodyCollector(total, cardTotal !== null);
+    if (total !== null) report(0, total);
+    let cut = false;
+    for (;;) {
+      let next: ReadableStreamReadResult<Uint8Array>;
+      try {
+        next = await reader.read();
+      } catch (error) {
+        return modelFetchFailure(`model stream failed: ${errorMessage(error)}`);
       }
-      return verifyBytes(body.bytes(), asset);
+      if (next.done) break;
+      const value = next.value;
+      if (value.byteLength === 0) continue;
+      if (cardTotal !== null && body.loaded + value.byteLength > cardTotal) {
+        cancelInBackground(reader);
+        const rest = cardTotal - body.loaded;
+        if (rest > 0) {
+          body.push(value.subarray(0, rest));
+          report(body.loaded, cardTotal);
+        }
+        cut = true;
+        break;
+      }
+      if (cardTotal === null && body.loaded + value.byteLength > MAX_UNSIZED_MODEL_BYTES) {
+        cancelInBackground(reader);
+        return tooLargeFailure();
+      }
+      if (total !== null && body.loaded + value.byteLength > total) total = null;
+      body.push(value);
+      report(body.loaded, total);
     }
-    if (cardTotal === null && body.loaded + value.byteLength > MAX_UNSIZED_MODEL_BYTES) {
-      cancelInBackground(reader);
-      return tooLargeFailure();
-    }
-    if (total !== null && body.loaded + value.byteLength > total) total = null;
-    body.push(value);
-    report(body.loaded, total);
+    if (!cut && cardTotal !== null && body.loaded !== cardTotal) return modelFetchFailure(`got ${body.loaded} of ${cardTotal} bytes`);
+    collected = body.bytes();
+  } catch (error) {
+    cancelInBackground(reader);
+    return modelFetchFailure(errorMessage(error));
   }
-  if (cardTotal !== null && body.loaded !== cardTotal) return modelFetchFailure(`got ${body.loaded} of ${cardTotal} bytes`);
-  return verifyBytes(body.bytes(), asset);
+  return verifyBytes(collected, asset);
 }
 
 // Section 5: a single, versioned cache name; keys are the asset's own

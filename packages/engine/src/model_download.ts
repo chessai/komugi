@@ -33,19 +33,36 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-// Collects a streamed body. With a known size (up to the limit above),
-// each chunk is copied into one buffer of that size as it arrives, so the
-// body is never held twice (chunks plus their joined copy). Without one,
-// or once the body runs past it, chunks are kept and joined at the end.
-// `bytes()` is always a tight copy of what arrived.
+// From a Content-Length (which may lie) the buffer starts at most this big
+// and grows, so a header cannot make a phone allocate the limit up front.
+const INITIAL_UNTRUSTED_BYTES = 8 * 1024 * 1024;
+
+function allocate(size: number): Uint8Array<ArrayBuffer> {
+  try {
+    return new Uint8Array(size);
+  } catch (error) {
+    throw modelFetchError(`could not allocate ${size} bytes for the model: ${errorMessage(error)}`);
+  }
+}
+
+// Collects a streamed body, copying each chunk into one buffer as it
+// arrives. `size` is the declared size: with `exact` (a card's `bytes`) the
+// buffer is allocated in full up front; otherwise (a Content-Length) it
+// starts at min(size, 8 MiB) and doubles as needed, landing on `size` when
+// the body fits it, so a lying header costs at most about twice what
+// arrived. Without a usable size, chunks are kept and joined at the end.
+// `bytes()` is always a tight copy of what arrived. Every allocation
+// failure is an Error with code 'model-fetch'.
 export class BodyCollector {
   private buffer: Uint8Array<ArrayBuffer> | null;
+  private readonly hint: number | null;
   private readonly chunks: Uint8Array[] = [];
   private size = 0;
 
-  constructor(expected: number | null) {
-    const usable = expected !== null && Number.isInteger(expected) && expected > 0 && expected <= MAX_UNSIZED_MODEL_BYTES;
-    this.buffer = usable ? new Uint8Array(expected) : null;
+  constructor(size: number | null, exact = false) {
+    const usable = size !== null && Number.isInteger(size) && size > 0;
+    this.hint = usable ? size : null;
+    this.buffer = usable ? allocate(exact ? size : Math.min(size, INITIAL_UNTRUSTED_BYTES)) : null;
   }
 
   get loaded(): number {
@@ -53,31 +70,41 @@ export class BodyCollector {
   }
 
   push(chunk: Uint8Array): void {
-    const buffer = this.buffer;
-    if (buffer !== null) {
-      if (this.size + chunk.byteLength <= buffer.byteLength) {
-        buffer.set(chunk, this.size);
-        this.size += chunk.byteLength;
-        return;
-      }
-      // Longer than the declared size: keep what arrived, collect the rest.
-      this.chunks.push(buffer.subarray(0, this.size));
-      this.buffer = null;
+    if (this.buffer === null) {
+      this.chunks.push(chunk);
+      this.size += chunk.byteLength;
+      return;
     }
-    this.chunks.push(chunk);
-    this.size += chunk.byteLength;
+    const needed = this.size + chunk.byteLength;
+    const buffer = needed > this.buffer.byteLength ? this.grow(this.buffer, needed) : this.buffer;
+    buffer.set(chunk, this.size);
+    this.size = needed;
   }
 
   bytes(): Uint8Array<ArrayBuffer> {
     const buffer = this.buffer;
-    if (buffer !== null) return this.size === buffer.byteLength ? buffer : buffer.slice(0, this.size);
-    const out = new Uint8Array(this.size);
+    if (buffer !== null && this.size === buffer.byteLength) return buffer;
+    const out = allocate(this.size);
+    if (buffer !== null) {
+      out.set(buffer.subarray(0, this.size));
+      return out;
+    }
     let offset = 0;
     for (const chunk of this.chunks) {
       out.set(chunk, offset);
       offset += chunk.byteLength;
     }
     return out;
+  }
+
+  private grow(current: Uint8Array<ArrayBuffer>, needed: number): Uint8Array<ArrayBuffer> {
+    let next = current.byteLength * 2;
+    if (this.hint !== null && needed <= this.hint) next = Math.min(next, this.hint);
+    next = Math.max(needed, Math.min(next, MAX_UNSIZED_MODEL_BYTES));
+    const bigger = allocate(next);
+    bigger.set(current.subarray(0, this.size));
+    this.buffer = bigger;
+    return bigger;
   }
 }
 
@@ -139,7 +166,13 @@ export async function readModelBody(response: ModelResponseLike, url: string): P
     if (raw.byteLength > MAX_UNSIZED_MODEL_BYTES) throw tooLargeError(url);
     return new Uint8Array(raw);
   }
-  const body = new BodyCollector(Number.isFinite(declared) ? declared : null);
+  let body: BodyCollector;
+  try {
+    body = new BodyCollector(Number.isFinite(declared) ? declared : null);
+  } catch (error) {
+    cancelInBackground(reader);
+    throw error;
+  }
   for (;;) {
     let next: ReadableStreamReadResult<Uint8Array>;
     try {
@@ -152,7 +185,12 @@ export async function readModelBody(response: ModelResponseLike, url: string): P
       cancelInBackground(reader);
       throw tooLargeError(url);
     }
-    body.push(next.value);
+    try {
+      body.push(next.value);
+    } catch (error) {
+      cancelInBackground(reader);
+      throw error;
+    }
   }
   return body.bytes();
 }
