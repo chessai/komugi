@@ -263,6 +263,17 @@ export type WorkerErrorCode = (typeof WORKER_ERROR_CODES)[number];
 
 export type WorkerReply = WorkerReplyOk | WorkerReplyErr;
 
+// The worker's answer to a message it could not read as a request: an
+// engine message (one with an `id` key, an engine `type` or a `fen`)
+// without a string or number `id`, or a `messageerror` (the message could
+// not be deserialized). There is no id to answer, so `id` is null; a page
+// that matches replies by id ignores it. Messages that are not engine
+// requests get no reply (a host's own listeners may handle them).
+export interface WorkerUnreadableReply {
+  id: null;
+  err: string;
+}
+
 // KOM-1195 design section 2/3: `stop` is a new message shape, dispatched
 // like `ponderSettings`/`ponderNow` in worker_host.ts -- it targets an
 // in-flight search by id, never a `WorkerRequest` field.
@@ -294,6 +305,7 @@ export interface WorkerProgressEvent {
 // (worker_host.ts, U5).
 export type WorkerOutgoingMessage =
   | WorkerReply
+  | WorkerUnreadableReply
   | WorkerInitReply
   | WorkerPonderSettingsReply
   | WorkerPonderNowReply

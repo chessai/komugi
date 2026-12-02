@@ -705,6 +705,10 @@ export class KomugiClient {
       return;
     }
     const id = (data as { id?: unknown }).id;
+    if (id === null && isErrReply(data)) {
+      this.onUnreadableReply(data.err);
+      return;
+    }
     if (typeof id === 'string') {
       const ponder = this.pendingPonder.get(id);
       if (ponder !== undefined) {
@@ -776,6 +780,26 @@ export class KomugiClient {
     }
     this.consecutiveCrashes = 0;
     this.settlePlay(play, { status: 'move', reply: checked.reply });
+  }
+
+  // The worker could not read one of this client's messages (protocol.ts's
+  // WorkerUnreadableReply), so that request will never be answered. While
+  // an init is pending it is the only message this worker has been sent.
+  // Otherwise a search already sent may be the lost one (or a stop or
+  // ponder message sent with it): fail it like a crash, since the worker
+  // may still be running it. With neither outstanding there is nothing to
+  // fail.
+  private onUnreadableReply(err: string): void {
+    const message = `the worker could not read a request: ${err}`;
+    const init = this.pendingInit;
+    if (init !== null && !init.settled) {
+      this.failInit(init, { code: 'worker-crash', stage: 'init', message });
+      return;
+    }
+    const play = this.pendingPlay;
+    if (play !== null && !play.settled && play.id !== null) {
+      this.failSearch(play, { code: 'worker-crash', stage: 'search', message });
+    }
   }
 
   private onCrash(event: unknown): void {

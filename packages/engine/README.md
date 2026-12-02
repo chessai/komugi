@@ -66,10 +66,11 @@ composing its own worker module instead (for example, to add its own
 message types alongside the engine's) can call `installWorkerHost(self,
 options)` (from the core entry) directly; it has no side effects of its
 own, so it can be combined with the host's own message types in the same
-file. `options` lets a host inject its own model fetcher, its own
-`onnxruntime-web` loader, or its own GPU adapter in place of the defaults
-(used by this package's own tests to run without a real network or a real
-browser).
+file (give those messages no `id`, `fen` or engine `type`, or the engine
+answers them too; see Failure codes). `options` lets a host inject its own
+model fetcher, its own `onnxruntime-web` loader, or its own GPU adapter in
+place of the defaults (used by this package's own tests to run without a
+real network or a real browser).
 
 Once the worker is running, initialize it with an `init` message carrying:
 
@@ -488,8 +489,8 @@ A search sent after a failed `init` gets that `init`'s own code back
 `KomugiClient` adds its own codes on top of the worker's (`KomugiFailure.code`):
 
 - `timeout` — `init` or a search did not answer within its time budget.
-- `worker-crash` — the worker errored, could not be created, or was stopped
-  mid-`init`.
+- `worker-crash` — the worker errored, could not be created, was stopped
+  mid-`init`, or could not read a request the client sent it (below).
 - `illegal-reply` — the worker's reply was malformed.
 - `backend-unavailable` — a search failed without a typed worker code.
 - `incompatible-model` — a model card does not fit this engine build (wrong
@@ -507,6 +508,19 @@ A failure reply carries both a human-readable message and its code:
 
 A request to the worker never throws and never crashes the worker — every
 failure, typed or not, comes back as a reply on the same channel.
+
+That includes a request the worker cannot read. An engine message without a
+string or number `id` (a message with an `id` key, an engine `type` such as
+`'init'`, or a `fen`), and a message that arrives as a `messageerror`
+because it could not be deserialized (an init whose `modelBytes` failed to
+arrive, say), are answered with `{ id: null, err }`
+(`WorkerUnreadableReply`), since there is no id to answer. Any other
+message gets no reply, so a host's own message types can share the worker.
+`KomugiClient` fails its pending `init` on such a reply at once, with
+`worker-crash`, instead of waiting out `initTimeoutMs`. With no init
+pending, it fails a search it has already sent the same way and restarts
+the worker on the next `play()`, as after a crash, because it cannot tell
+which of its messages was lost. With neither pending it ignores the reply.
 
 ## Hosting requirements
 

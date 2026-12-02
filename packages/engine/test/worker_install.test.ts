@@ -95,7 +95,7 @@ test("em-pthread worker realm: installs nothing (KOM-1208's pthread guard)", asy
   }
 });
 
-test('real worker realm (any other self.name): installs exactly one message listener, leaves onmessage unset', async () => {
+test('real worker realm (any other self.name): installs one message and one messageerror listener, leaves onmessage unset', async () => {
   resetGlobals();
   try {
     const addEventListenerCalls: Array<{ type: string }> = [];
@@ -103,8 +103,13 @@ test('real worker realm (any other self.name): installs exactly one message list
     const fakeSelf = makeFakeSelf('worker-1', addEventListenerCalls);
     (globalThis as { self?: unknown }).self = fakeSelf;
     await importFreshWorker();
-    assert.equal(addEventListenerCalls.length, 1, `expected exactly one addEventListener call, got ${JSON.stringify(addEventListenerCalls)}`);
-    assert.equal(addEventListenerCalls[0]?.type, 'message');
+    // Issue #5: the messageerror listener answers a message the worker could
+    // not deserialize instead of letting it vanish.
+    assert.deepEqual(
+      addEventListenerCalls.map((call) => call.type),
+      ['message', 'messageerror'],
+      `expected one message and one messageerror listener, got ${JSON.stringify(addEventListenerCalls)}`,
+    );
     assert.equal((globalThis as { onmessage?: unknown }).onmessage, undefined);
     assert.equal((fakeSelf as { onmessage?: unknown }).onmessage, undefined);
   } finally {

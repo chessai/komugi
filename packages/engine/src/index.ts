@@ -10,6 +10,7 @@ export type {
   WorkerReply,
   WorkerReplyOk,
   WorkerReplyErr,
+  WorkerUnreadableReply,
   WorkerStats,
   WorkerPhases,
   RequestConfig,

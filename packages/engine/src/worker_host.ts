@@ -31,13 +31,17 @@ import type {
   WorkerReplyErr,
   WorkerRequest,
   WorkerStopRequest,
+  WorkerUnreadableReply,
 } from './protocol.ts';
 
 // What a real Worker global (or a test's fake one) needs to offer --
 // registering with `addEventListener`, never `onmessage =` (installing
-// twice must compose, not clobber).
+// twice must compose, not clobber). The 'messageerror' listener acts only
+// on an event whose `type` is 'messageerror', as a real worker global
+// dispatches it, so a scope that hands every listener every message still
+// works.
 export interface WorkerScopeLike {
-  addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
+  addEventListener(type: 'message' | 'messageerror', listener: (event: { data: unknown }) => void): void;
   postMessage(reply: WorkerOutgoingMessage): void;
 }
 
@@ -76,6 +80,16 @@ function isEngineMessage(data: unknown): data is IncomingMessage {
   if (typeof data !== 'object' || data === null) return false;
   const id = (data as Record<string, unknown>).id;
   return typeof id === 'string' || typeof id === 'number';
+}
+
+const ENGINE_MESSAGE_TYPES: ReadonlySet<unknown> = new Set(['init', 'ponderSettings', 'ponderNow', 'stop']);
+
+// An object meant as an engine request even though its `id` is unusable:
+// it has an `id` key, an engine `type`, or a search's `fen`. Anything else
+// is left to a host's own listeners, as the README allows.
+function looksLikeEngineMessage(data: unknown): data is Record<string, unknown> {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return false;
+  return 'id' in data || 'fen' in data || ENGINE_MESSAGE_TYPES.has((data as { type?: unknown }).type);
 }
 
 // A thrown `makeInitEnv` error may carry its own `code` (section 8's
@@ -314,7 +328,14 @@ export function installWorkerHost(scope: WorkerScopeLike, options: WorkerHostOpt
 
   scope.addEventListener('message', (event) => {
     const data = event.data;
-    if (!isEngineMessage(data)) return;
+    if (!isEngineMessage(data)) {
+      if (looksLikeEngineMessage(data)) {
+        const kind = typeof data.type === 'string' ? data.type : 'search';
+        const reply: WorkerUnreadableReply = { id: null, err: `${kind} message has no string or number id` };
+        scope.postMessage(reply);
+      }
+      return;
+    }
     if ('type' in data) {
       if (data.type === 'init') {
         void handleInit(data);
@@ -356,5 +377,14 @@ export function installWorkerHost(scope: WorkerScopeLike, options: WorkerHostOpt
       return;
     }
     void handleSearch(data, opened).finally(() => engine.closeStopTarget(opened));
+  });
+
+  // A message whose structured clone the worker could not deserialize (an
+  // init's `modelBytes`, say) arrives here, never as a 'message': answer it
+  // so the page does not wait out a timeout for it.
+  scope.addEventListener('messageerror', (event) => {
+    if ((event as { type?: unknown }).type !== 'messageerror') return;
+    const reply: WorkerUnreadableReply = { id: null, err: 'a message to the worker could not be deserialized (messageerror)' };
+    scope.postMessage(reply);
   });
 }
