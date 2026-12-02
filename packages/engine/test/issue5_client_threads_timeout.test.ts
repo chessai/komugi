@@ -85,8 +85,34 @@ test('the constructor rejects a threadsTimeoutMs outside 1 to 2^31 - 1', () => {
       `threadsTimeoutMs ${String(bad)}`,
     );
   }
-  for (const good of [1, 10_000, MAX_TIMER_MS]) {
+  for (const good of [1, 10_000]) {
     makeClient(w.factory, { threadsTimeoutMs: good } as Partial<KomugiClientOptions>).dispose();
   }
+  makeClient(w.factory, { initTimeoutMs: MAX_TIMER_MS, threadsTimeoutMs: MAX_TIMER_MS - 1 } as Partial<KomugiClientOptions>).dispose();
   assert.equal(w.spawned(), 0, 'nothing is spawned by the constructor');
+});
+
+// The init timer runs from the init message, the threads timer only from
+// the threaded session start after it, so with threadsTimeoutMs >=
+// initTimeoutMs the init always times out first and the one-thread restart
+// never runs.
+test('the constructor rejects a threadsTimeoutMs not below initTimeoutMs (given or the 60 s default)', () => {
+  const w = drivenWorkers();
+  const bad: Array<Partial<KomugiClientOptions>> = [
+    { initTimeoutMs: 5_000, threadsTimeoutMs: 5_000 },
+    { initTimeoutMs: 5_000, threadsTimeoutMs: 20_000 },
+    { threadsTimeoutMs: 60_000 },
+    { threadsTimeoutMs: 90_000 },
+  ];
+  for (const options of bad) {
+    assert.throws(
+      () => makeClient(w.factory, options),
+      (error: unknown) => error instanceof RangeError && /threadsTimeoutMs/.test(error.message) && /initTimeoutMs/.test(error.message),
+      JSON.stringify(options),
+    );
+  }
+  for (const options of [{ initTimeoutMs: 5_000, threadsTimeoutMs: 4_999 }, { threadsTimeoutMs: 59_999 }, { initTimeoutMs: 120_000, threadsTimeoutMs: 90_000 }]) {
+    makeClient(w.factory, options as Partial<KomugiClientOptions>).dispose();
+  }
+  assert.equal(w.spawned(), 0);
 });

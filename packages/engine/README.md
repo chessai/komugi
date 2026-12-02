@@ -192,7 +192,9 @@ search. `{ fen }` with neither is a type error, and also a runtime rejection
 delay), and above 0 when it is the only budget; `play()` rejects anything
 else. Likewise the constructor throws a `RangeError` for an `initTimeoutMs`,
 `moveTimeoutMs`, `stopGraceMs` or `threadsTimeoutMs` outside 1 to
-2,147,483,647, or a `moveTimeoutGraceMs` outside 0 to 2,147,483,647.
+2,147,483,647, a `moveTimeoutGraceMs` outside 0 to 2,147,483,647, or a
+`threadsTimeoutMs` that is not below `initTimeoutMs` (60,000 by default):
+the init timer starts first, so the one-thread restart could never run.
 
 A time-only request is resolved on the client to a node ceiling,
 `TIME_ONLY_NODE_CEILING` (20,000): the real stop is still the `maxMs`

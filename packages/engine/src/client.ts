@@ -118,7 +118,7 @@ export interface KomugiClientOptions {
   // Forwarded as WorkerInitRequest.threadsTimeoutMs, with every init: how
   // long a wasm start with more than one thread may take before init
   // fails threads-timeout and the client restarts on one thread. Absent
-  // keeps the worker's default (10_000).
+  // keeps the worker's default (10_000). Must be below initTimeoutMs.
   threadsTimeoutMs?: number;
   moveTimeoutGraceMs?: number; // default 5_000, added to maxMs
   moveTimeoutMs?: number; // default 60_000, used when maxMs absent
@@ -302,6 +302,15 @@ export class KomugiClient {
     checkTimerOption('stopGraceMs', options.stopGraceMs, 1);
     checkTimerOption('threadsTimeoutMs', options.threadsTimeoutMs, 1);
     checkTimerOption('moveTimeoutGraceMs', options.moveTimeoutGraceMs, 0);
+    // The init timer starts first, so at or above it the threads timer can
+    // never fire and the one-thread restart never runs.
+    const initTimeoutMs = options.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
+    if (options.threadsTimeoutMs !== undefined && options.threadsTimeoutMs >= initTimeoutMs) {
+      throw new RangeError(
+        `KomugiClient: threadsTimeoutMs (${options.threadsTimeoutMs}) must be less than initTimeoutMs ` +
+          `(${initTimeoutMs}${options.initTimeoutMs === undefined ? ', the default' : ''}), or init times out before the one-thread restart`,
+      );
+    }
     this.options = options;
     this.ponderStored = options.ponder !== undefined ? { ...options.ponder } : {};
   }
