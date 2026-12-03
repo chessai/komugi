@@ -233,8 +233,8 @@ and the previous `history` as a prefix; a takeback counts as a new game).
 Moves are compared as the engine replays them, so SAN spellings and move
 descriptors can be mixed across plays. A `play()` without `history`, or
 whose `history` does not lead to its `fen`, never starts a new game, and
-`analyze()` neither
-starts one nor counts as the previous play. Neither does a play the engine
+`analyze()` neither starts one nor counts as the previous play. Neither
+does a play the engine
 rejects before searching (an invalid field such as `fen`, `sims`, `batch`
 or `maxMs`, or a position with no move to search): it changes nothing, and
 a ponder result waiting for the next move survives it. A play that fails
@@ -245,6 +245,13 @@ to the worker directly follow the same rule (an `analyze: true` message
 counts as an analysis). A host that sends the worker a second `init` with
 another model, or that lands on another backend, also clears the table:
 its corrections were learned against the old network's outputs.
+
+Within a game the table is capped at 50,000 entries, about 17 MB. Before each move's search the engine drops the entries past
+the cap that were updated least often. Entries that were never updated go
+first, and dropping those changes nothing. Below `awakened` a typical game
+never reaches the cap. Once the cap drops entries that hold corrections,
+replies later in that game can differ from the Python reference engine,
+which never drops any.
 
 ## Analysis, stop, and progress
 

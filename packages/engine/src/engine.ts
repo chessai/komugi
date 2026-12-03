@@ -143,6 +143,16 @@ export const ANALYSIS_NODE_BYTES_ESTIMATE = 3000;
 export const ANALYSIS_DEFAULT_NODE_CEILING = 20_000;
 export const ANALYSIS_MAX_NODE_CEILING = 80_000;
 
+// The bias table's cap within a game: before each real search the engine
+// drops entries past it (`SubtreeValueBias.evictToCap`: lowest update count
+// first, so never-updated placeholders go first and change nothing). Sized
+// from the fake-evaluator measurements: a search adds about 61/247/458/835
+// entries at casual/focused/sharp/awakened, about 40% of them placeholders,
+// at about 340 bytes each. 50,000 entries (about 17 MB) is never reached in
+// a 190-ply game below awakened, and at awakened the cap drops only
+// placeholders for the first ~100 engine moves.
+export const BIAS_TABLE_CAP = 50_000;
+
 function formatMlhStamp(config: MlhConfig): string {
   return `${config.lam}/${config.tau0}/${config.tau1}/${config.slope}`;
 }
@@ -1045,6 +1055,8 @@ export class WorkerEngine {
       built;
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
     this.resetBiasOnNewGame(request, built);
+    // Between searches: the search below clears the nodes before writing.
+    this._tree?.bias.evictToCap(BIAS_TABLE_CAP);
 
     const mlhCtx = new MlhContext();
     const evaluator = wrap(this.leafEvaluator, mlhConfig, mlhCtx);
@@ -1142,6 +1154,9 @@ export class WorkerEngine {
     const { started, clock, t0, sims, discovery, draftmin, mlhConfig, rootBoard, stamp, state, treeConfig, turns, config } =
       built;
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
+    // Between searches (the search clears the nodes before writing); never
+    // for an analysis, which restores the table it started from.
+    if (!target.analysis) this._tree?.bias.evictToCap(BIAS_TABLE_CAP);
 
     const { batch, maxMs } = this.validateFastParams(request);
 

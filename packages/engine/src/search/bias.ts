@@ -125,6 +125,37 @@ export class SubtreeValueBias {
     this.entries.clear();
   }
 
+  // Not in bias.py: drops entries until at most `max` remain, lowest `gen`
+  // (update count) first, ties in insertion order; returns how many went. A
+  // gen-0 entry was never updated (zero weight and error), so `read`,
+  // `generation` and `update` treat its key exactly as a missing one and
+  // dropping it changes nothing. Call only between searches: a node holding
+  // a contribution to a dropped gen>0 entry would remove it from a fresh one.
+  evictToCap(max: number): number {
+    const excess = this.entries.size - max;
+    if (excess <= 0) return 0;
+    const counts = new Map<number, number>();
+    for (const stored of this.entries.values()) counts.set(stored.gen, (counts.get(stored.gen) ?? 0) + 1);
+    // Every entry below `threshold` goes, plus the first `atThreshold` at it.
+    let threshold = 0;
+    let atThreshold = excess;
+    for (const gen of [...counts.keys()].sort((a, b) => a - b)) {
+      const count = counts.get(gen)!;
+      threshold = gen;
+      if (atThreshold <= count) break;
+      atThreshold -= count;
+    }
+    for (const [key, stored] of this.entries) {
+      if (stored.gen < threshold) {
+        this.entries.delete(key);
+      } else if (stored.gen === threshold && atThreshold > 0) {
+        this.entries.delete(key);
+        atThreshold -= 1;
+      }
+    }
+    return excess;
+  }
+
   get size(): number {
     return this.entries.size;
   }
