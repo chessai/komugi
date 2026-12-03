@@ -83,8 +83,9 @@ def validate_fen(fen: str) -> dict:
     reach it. It accepts exactly the strings ``parse_fen`` and
     ``board_from_fen`` accept, and agrees with the strict ``validateFen`` of
     ``@komugi-ai/engine`` (packages/engine/src/fen.ts, chessai/komugi#5), error
-    messages included, except that it also caps the move number at
-    ``MAX_MOVE_NUMBER``, which the board stores as a C int.
+    messages included, the move-number cap at ``MAX_MOVE_NUMBER`` (the board
+    stores it as a C int) among them. The one difference: a character outside
+    the BMP in a hand, which both reject, with different messages.
     """
     parts = fen.split(" ")
     if len(parts) != 6:
