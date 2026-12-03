@@ -148,27 +148,37 @@ export function historyKey(
 // default). The mode digit and hands the replay ends up with come from
 // `start`, not from `fen` -- a Beginner `start` plus a Beginner-legal
 // history replays under Beginner's own tower cap and piece set.
+// `sanHistory` is the replayed history as canonical SAN (`replayHistory`),
+// present only with stamp present.
 export function rootGame(
   fen: string,
   history: unknown,
   start?: string,
   rules?: RulesProfile | RulesConfig,
-): { game: Game; stamp: HistoryStamp } {
+): { game: Game; stamp: HistoryStamp; sanHistory: string[] | null } {
   const effectiveRules = rules ?? DEFAULT_RULES_PROFILE;
   if (history === undefined || history === null) {
-    return { game: new Game(boardFromFen(fen), RepetitionRule.FULL, 1, effectiveRules), stamp: HISTORY_ABSENT };
+    return {
+      game: new Game(boardFromFen(fen), RepetitionRule.FULL, 1, effectiveRules),
+      stamp: HISTORY_ABSENT,
+      sanHistory: null,
+    };
   }
   try {
     if (!Array.isArray(history)) {
       throw new Error(`history must be a list of SANs, got ${typeof history}`);
     }
-    const replayed = gameFromHistory(history as readonly MoveHistoryEntry[], start, effectiveRules);
-    const replayedFen = boardToFen(replayed.board);
+    const replayed = replayHistory(history as readonly MoveHistoryEntry[], start, effectiveRules);
+    const replayedFen = boardToFen(replayed.game.board);
     if (canonicalFen(replayedFen) !== canonicalFen(fen)) {
       throw new Error(`the history replays to ${replayedFen}, not to ${fen}`);
     }
-    return { game: replayed, stamp: HISTORY_PRESENT };
+    return { game: replayed.game, stamp: HISTORY_PRESENT, sanHistory: replayed.sanHistory };
   } catch {
-    return { game: new Game(boardFromFen(fen), RepetitionRule.FULL, 1, effectiveRules), stamp: HISTORY_MISMATCH };
+    return {
+      game: new Game(boardFromFen(fen), RepetitionRule.FULL, 1, effectiveRules),
+      stamp: HISTORY_MISMATCH,
+      sanHistory: null,
+    };
   }
 }

@@ -19,9 +19,11 @@ import { WorkerEngine } from '../src/engine.ts';
 import type { WorkerInitEnv } from '../src/engine.ts';
 import { makeFakeMlhEvaluator } from '../src/fake_evaluator.ts';
 import { boardToFen } from '../src/fen.ts';
+import { describeMove } from '../src/move_io.ts';
+import type { MoveHistoryEntry } from '../src/move_io.ts';
 import type { WorkerAnalyzeRequest, WorkerReply, WorkerRequest } from '../src/protocol.ts';
 import { gameFromHistory } from '../src/root.ts';
-import { buildSan } from '../src/san.ts';
+import { buildSan, resolveSan } from '../src/san.ts';
 import type { BiasEntry } from '../src/search/bias.ts';
 import type { MatchState } from '../src/search/state.ts';
 
@@ -207,6 +209,37 @@ test('a history of fewer than two moves always starts a new game ([] then [x]; [
     }
   }
   assert.deepEqual(inherited, [], 'new games that inherited the previous table');
+});
+
+test('the prefix check compares canonical SAN, whatever spelling each request uses', async () => {
+  // resolveSan accepts a trailing `=`; descriptors replay to canonical SAN.
+  const descriptors = (h: string[]): MoveHistoryEntry[] =>
+    h.map((san, i) => {
+      const board = gameFromHistory(h.slice(0, i)).board;
+      return describeMove(board, resolveSan(board, san));
+    });
+  const trailingEq = (h: string[]): MoveHistoryEntry[] => h.map((san) => `${san}=`);
+  const plain = (h: string[]): MoveHistoryEntry[] => [...h];
+  const pairs: Array<[string, (h: string[]) => MoveHistoryEntry[], (h: string[]) => MoveHistoryEntry[]]> = [
+    ['descriptors, then SAN with a trailing =', descriptors, trailingEq],
+    ['SAN with a trailing =, then plain SAN', trailingEq, plain],
+  ];
+  const reset: string[] = [];
+  for (const [name, first, second] of pairs) {
+    const engine = quietEngine();
+    const p = probe(() => engine);
+    const h = await playGame(engine, p.evaluator, 2);
+    const mid = expectOk(await engine.handleFast({ ...request('mid', h), history: first(h) }, p.evaluator));
+    assert.equal(mid.stamp, 'present', `${name}: precondition: the first spelling replays`);
+    const before = biasPlain(engine);
+    const next = [...h, opponentSan(h)];
+    next.push(opponentSan(next));
+    p.arm();
+    const reply = expectOk(await engine.handleFast({ ...request('next', next), history: second(next) }, p.evaluator));
+    assert.equal(reply.stamp, 'present', `${name}: precondition: the second spelling replays`);
+    if (!isDeepStrictEqual(p.seen(), before)) reset.push(`${name}: started from ${p.seen().length} of ${before.length}`);
+  }
+  assert.deepEqual(reset, [], 'continuing requests that were taken for a new game');
 });
 
 test('a continuing game (history extends the previous request) keeps its table', async () => {

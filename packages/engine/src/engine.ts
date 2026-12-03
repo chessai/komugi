@@ -350,6 +350,8 @@ interface RootBuild {
   mlhConfig: MlhConfig;
   rootBoard: RootBoard;
   stamp: HistoryStamp;
+  // The replayed history as canonical SAN, only with stamp present.
+  sanHistory: string[] | null;
   state: MatchGameState;
   treeConfig: TreeConfig;
   turns: number;
@@ -894,7 +896,7 @@ export class WorkerEngine {
     // undefined), never the resolved `config` -- `rootGame`/`gameFromHistory`
     // resolve and default it themselves, and pass the original through into
     // `new Game` (Game.rules round-trips exactly what the caller passed).
-    const { game, stamp } = rootGame(request.fen, request.history, request.start, request.rules);
+    const { game, stamp, sanHistory } = rootGame(request.fen, request.history, request.start, request.rules);
     // KOM-1203 unit 6 (section 4, N3): installed on the root Game only --
     // every Game reachable from the search tree below carries the same
     // reference via `Game.clone()`, so `winState()` stays zero-argument.
@@ -935,6 +937,7 @@ export class WorkerEngine {
       mlhConfig,
       rootBoard,
       stamp,
+      sanHistory,
       state,
       treeConfig,
       turns: game.turns,
@@ -972,14 +975,15 @@ export class WorkerEngine {
   // A new game clears the bias table and the ponder state built from it
   // (the in-flight session, the cache, the standing snapshot `handlePonderNow`
   // resumes from). A new game is a real (non-analysis) request whose
-  // `history` (as `historyKey`'s SAN list) has fewer than two moves (it is
-  // always the engine's first move of a game, even when it extends the
-  // previous history: [] then [x], or [a] then [a]), or, when an earlier one
-  // was recorded, whose effective start differs from it or whose history
-  // does not extend it (prefix check; an equal history continues, a takeback
-  // starts a new game). A request with no `history` array, or one
-  // `historyKey` cannot resolve, has no game identity: it neither resets nor
-  // is recorded, as before. Analyses never come here (their bias state is
+  // `history` (as the canonical SAN `buildRoot` replayed, so SAN spellings
+  // and descriptors compare alike) has fewer than two moves (it is always
+  // the engine's first move of a game, even when it extends the previous
+  // history: [] then [x], or [a] then [a]), or, when an earlier one was
+  // recorded, whose effective start differs from it or whose history does
+  // not extend it (prefix check; an equal history continues, a takeback
+  // starts a new game). A request with no `history` array, or one that does
+  // not replay to its `fen` (stamp mismatch), has no game identity: it
+  // neither resets nor is recorded. Analyses never come here (their bias state is
   // restored on exit), so they neither reset nor become the history the next
   // request must extend. Called only once the request has passed validation
   // (root build and batch/maxMs: `handleFast` checks them first, `prepare()`
@@ -989,9 +993,8 @@ export class WorkerEngine {
   // state, so a `BackendError` retry restores the cleared table. The rules
   // key needs no reset: `resetBiasOnRulesChange` records this request's key
   // either way.
-  private resetBiasOnNewGame(request: WorkerRequest, config: RulesConfig): void {
-    if (!Array.isArray(request.history)) return;
-    const history = historyKey(request.history, request.start, config);
+  private resetBiasOnNewGame(request: WorkerRequest, built: RootBuild): void {
+    const history = built.sanHistory;
     if (history === null) return;
     const start = request.start ?? ADVANCED_POSITION;
     const previous = this._lastGame;
@@ -1023,7 +1026,7 @@ export class WorkerEngine {
     const { started, clock, t0, sims, discovery, draftmin, mlhConfig, rootBoard, stamp, state, treeConfig, turns, config } =
       built;
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
-    this.resetBiasOnNewGame(request, config);
+    this.resetBiasOnNewGame(request, built);
 
     const mlhCtx = new MlhContext();
     const evaluator = wrap(this.leafEvaluator, mlhConfig, mlhCtx);
@@ -1278,9 +1281,8 @@ export class WorkerEngine {
         // request, with `level` removed, is what both `lookupPonder` and
         // `runFast` get from here on.
         let resolved: WorkerRequest;
-        let rulesConfig: RulesConfig;
         try {
-          rulesConfig = toRulesConfig(request.rules);
+          toRulesConfig(request.rules);
           parsePlaneMapVersion(request.planeMapVersion);
           resolved = this.resolveRequest(request);
         } catch (error) {
@@ -1318,7 +1320,7 @@ export class WorkerEngine {
         this.abortPonder();
         // Before the forced-move check, the ponder lookup (a new game must
         // never adopt a pondered tree) and `runFast`'s bias snapshot.
-        if (!stopTarget.analysis) this.resetBiasOnNewGame(resolved, rulesConfig);
+        if (!stopTarget.analysis) this.resetBiasOnNewGame(resolved, built);
         // KOM-1219 design section 2.1 (D1/D2): checked before `lookupPonder`
         // on every `handleFast` path, ponder hit or not -- a width-1 root is
         // decided before the ponder cache is even consulted. Excluded for

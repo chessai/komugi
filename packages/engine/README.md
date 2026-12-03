@@ -229,8 +229,11 @@ game's first move exactly as a fresh one would. A `play()` starts a new game
 when its `history` has fewer than two moves (the engine's first move of a
 game, whether it plays first or second), or when its `start` or `history`
 does not continue the previous `play()` that had a `history` (same `start`,
-and the previous `history` as a prefix; a takeback counts as a new game). A
-`play()` without `history` never starts a new game, and `analyze()` neither
+and the previous `history` as a prefix; a takeback counts as a new game).
+Moves are compared as the engine replays them, so SAN spellings and move
+descriptors can be mixed across plays. A `play()` without `history`, or
+whose `history` does not lead to its `fen`, never starts a new game, and
+`analyze()` neither
 starts one nor counts as the previous play. Neither does a play the engine
 rejects before searching (an invalid field such as `fen`, `sims`, `batch`
 or `maxMs`, or a position with no move to search): it changes nothing, and
