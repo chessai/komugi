@@ -640,6 +640,8 @@ export class WorkerEngine {
   // request that carried a usable `history` array and passed validation;
   // `null` before the first. See `resetBiasOnNewGame`.
   private _lastGame: GameRecord | null = null;
+  // The model sha of the last successful `init` (`null` before the first).
+  private _initModelSha256: string | null = null;
   // KOM-1203 unit 6 (section 4, N3): engine-scoped for this engine's whole
   // lifetime, set once at construction and installed on the root `Game`
   // every `buildRoot` call builds (never per-request).
@@ -782,6 +784,7 @@ export class WorkerEngine {
 
       try {
         const evaluator = await env.createBatchBackend(probe.backend, probe.threads);
+        this.adoptEvaluator(request.modelSha256, probe.backend);
         this._backend = probe.backend;
         this._threads = probe.threads;
         this._fastEvaluator = evaluator;
@@ -794,6 +797,7 @@ export class WorkerEngine {
         const message = buildError instanceof Error ? buildError.message : String(buildError);
         const advanced = await this.fallbackLadder(env.createBatchBackend, probe.backend, probe.threads, message);
         if (advanced === null) throw buildError;
+        this.adoptEvaluator(request.modelSha256, advanced.backend);
         this._backend = advanced.backend;
         this._threads = advanced.threads;
         this._fastEvaluator = advanced.evaluator;
@@ -818,6 +822,20 @@ export class WorkerEngine {
       const message = error instanceof Error ? error.message : String(error);
       return { id: request.id, err: message };
     }
+  }
+
+  // A successful `init` whose model or backend kind differs from the current
+  // one (the first `init` included: searches before it used another
+  // evaluator) replaces the network the bias table's corrections were learned
+  // against, so it clears the table and the recorded game. `queueInit` has
+  // already dropped the ponder state. Called before `_backend` is replaced.
+  private adoptEvaluator(modelSha256: string, backend: BackendKind): void {
+    const sha = modelSha256.toLowerCase();
+    if (this._initModelSha256 !== sha || this._backend !== backend) {
+      if (this._tree !== null) this._tree.bias.clear();
+      this._lastGame = null;
+    }
+    this._initModelSha256 = sha;
   }
 
   // KOM-1096 item 4 (design 6.3 M-4/M-6c): `init`'s own counterpart to

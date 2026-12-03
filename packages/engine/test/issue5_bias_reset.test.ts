@@ -21,7 +21,7 @@ import { makeFakeMlhEvaluator } from '../src/fake_evaluator.ts';
 import { boardToFen } from '../src/fen.ts';
 import { describeMove } from '../src/move_io.ts';
 import type { MoveHistoryEntry } from '../src/move_io.ts';
-import type { WorkerAnalyzeRequest, WorkerReply, WorkerRequest } from '../src/protocol.ts';
+import type { WorkerAnalyzeRequest, WorkerInitRequest, WorkerReply, WorkerRequest } from '../src/protocol.ts';
 import { gameFromHistory } from '../src/root.ts';
 import { buildSan, resolveSan } from '../src/san.ts';
 import type { BiasEntry } from '../src/search/bias.ts';
@@ -571,4 +571,43 @@ test('a new-game request whose first attempt falls back (BackendError) still end
   const freshReply = expectOk(await fresh.engine.handleFast(req('game2', game2), fresh.engine.currentBatchEvaluator!));
   assert.equal(reply.action, freshReply.action);
   assert.deepEqual(biasPlain(engine), biasPlain(fresh.engine), 'no game 1 entries survived the fallback retry');
+});
+
+test('a re-init to another model or backend drops the bias table; the same model and backend keep it', async () => {
+  const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
+  const cases: Array<[string, Partial<WorkerInitRequest>, 'webgpu' | 'wasm', boolean]> = [
+    ['same model and backend', {}, 'webgpu', true],
+    ['another model', { modelSha256: 'sha-b' }, 'webgpu', false],
+    ['another backend', { backend: 'wasm' }, 'wasm', false],
+  ];
+  const wrong: string[] = [];
+  for (const [name, change, backend, keeps] of cases) {
+    const { factory, now } = fakeProbeFactory();
+    const env: WorkerInitEnv = {
+      sessionFactory: factory,
+      gpu: realAdapterGpu(),
+      isolated: true,
+      hardwareConcurrency: 8,
+      now,
+      createBatchBackend: async () => (states) => states.map((state) => leaf(state)),
+    };
+    const engine = quietEngine();
+    const first = await engine.queueInit({ id: 'i1', type: 'init', modelUrl: 'm.onnx', modelSha256: 'sha-a' }, env);
+    assert.ok(!('err' in first) && first.backend === 'webgpu', JSON.stringify(first));
+    const h = await playGame(engine, engine.currentBatchEvaluator!, 2);
+    const before = biasPlain(engine);
+    assert.ok(before.length > 0, `${name}: precondition: a table`);
+    const again = await engine.queueInit(
+      { id: 'i2', type: 'init', modelUrl: 'm.onnx', modelSha256: 'sha-a', ...change },
+      env,
+    );
+    assert.ok(!('err' in again) && again.backend === backend, `${name}: ${JSON.stringify(again)}`);
+    const after = biasPlain(engine);
+    if (keeps ? !isDeepStrictEqual(after, before) : after.length !== 0) {
+      wrong.push(`${name}: ${before.length} -> ${after.length} entries`);
+    }
+    // The game goes on either way.
+    expectOk(await engine.handleFast(request('next', h), engine.currentBatchEvaluator!));
+  }
+  assert.deepEqual(wrong, [], 're-inits that kept or dropped the table wrongly');
 });

@@ -242,7 +242,9 @@ during its search (an evaluator error with no backend left to fall back
 to) still counts: it may already have started a new game. Send `history`
 with every play so the engine can tell games apart. Search messages sent
 to the worker directly follow the same rule (an `analyze: true` message
-counts as an analysis).
+counts as an analysis). A host that sends the worker a second `init` with
+another model, or that lands on another backend, also clears the table:
+its corrections were learned against the old network's outputs.
 
 ## Analysis, stop, and progress
 
