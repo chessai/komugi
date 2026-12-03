@@ -237,6 +237,10 @@ interface PreparedSearch {
     // Fast-mode U6a (design 1.7 C3): present only when the request set
     // `maxMs`, checked once per completed batch by searchFastAsync.
     shouldStop?: () => boolean;
+    // Present only when the request set `maxMs` or is stoppable: the
+    // deadline or a user stop, with no side effects, ending the post-search
+    // refutation survey's sweep.
+    surveyShouldStop?: () => boolean;
     // KOM-1195 design section 3 (U4a): present only for an opted-in fast
     // request's async search -- see `prepareFast`.
     yieldToHost?: () => Promise<WdlEval[]>;
@@ -1083,6 +1087,12 @@ export class WorkerEngine {
     };
     if (clock !== null) searchOpts.clock = clock;
     if (shouldStop !== undefined) searchOpts.shouldStop = shouldStop;
+    // The survey's sweep stops at the deadline or a user stop (pure reads;
+    // `stopped` is only ever set on a stoppable target).
+    if (maxMs !== undefined || target.stoppable) {
+      searchOpts.surveyShouldStop = () =>
+        target.stopped || (maxMs !== undefined && this.clock() - deadlineStart >= maxMs);
+    }
     // KOM-1195 design section 3 (review F2, re-review N1): only an opted-in
     // request's async search yields to the macrotask queue between chunks --
     // an un-opted request (even with a `maxMs` deadline) keeps today's exact
@@ -1795,6 +1805,10 @@ export class WorkerEngine {
         tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
       };
       if (shouldStop !== undefined) searchOpts.shouldStop = shouldStop;
+      // The survey runs synchronously inside the search's last generator
+      // step, where no abort can land, so a ponder search skips its sweep:
+      // only the move a hit would play (and any replacement) is surveyed.
+      searchOpts.surveyShouldStop = () => true;
 
       const result = await runPonderSearch(
         scratchTree,

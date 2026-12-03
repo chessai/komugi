@@ -7,6 +7,14 @@
 - Pondering no longer blocks the worker on single-threaded wasm. A ponder search now yields to the worker's message
   loop before each batch, so a move request that arrives while the engine is pondering stops it after the current
   batch instead of waiting for the whole ponder search, which could make the move time out. (#2)
+- The tactical check after the search, which keeps the engine from playing a move that allows an immediate Marshal
+  capture, now checks the move the search would play, and each replacement if that move is refuted, before anything
+  else (only the existing 20,000-step limit can cut that short). The rest of the check stops at `maxMs`, at
+  `moveNow()` or a stop, and is skipped by ponder searches, so a move request that arrives as a ponder search ends no
+  longer waits for a full check either. It used to run up to about 1.5 s past `maxMs` on a desktop and, in many
+  middlegame positions, never reach the chosen move, so the engine could play a move that loses its Marshal. When
+  the check is cut short, the reply and `stats.tactical` can differ from 0.1.2 (a pondered reply reports
+  `truncated` with far fewer transitions); complete checks give the same result as before. (#3)
 
 ## 0.1.2
 

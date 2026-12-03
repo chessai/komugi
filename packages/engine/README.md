@@ -394,7 +394,16 @@ round-trip time of a reply. A reply's wall time can exceed `capMs` by:
   evaluation, and the batch of evaluator calls already in flight when the
   cap is reached (at most one evaluator call's worth of extra time).
 - *after the last check:* the post-search refutation survey, then move
-  notation and predicted-reply bookkeeping.
+  notation and predicted-reply bookkeeping. The survey (can any reply
+  capture the Marshal?) always finishes checking the move the search will
+  play, even past the cap: the chosen move and, when that one allows a
+  capture, each replacement in turn, bounded only by its 20,000-position
+  budget. The rest of the survey stops at the cap (or at `moveNow()`),
+  checked every 32 positions, so it usually adds one move's replies (a few
+  hundred positions) rather than up to 20,000. A ponder search surveys only
+  the move it would play, so a request that arrives while one is finishing
+  waits at most for that, and a pondered reply's `stats.tactical` reports
+  that shorter survey.
 
 A host picking a client-side request timeout should budget `capMs` plus
 those terms, not `capMs` alone.
