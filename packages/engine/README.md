@@ -259,9 +259,9 @@ Moves are compared as the engine replays them, so SAN spellings and move
 descriptors can be mixed across plays. A `play()` without `history`, or
 whose `history` does not lead to its `fen`, never starts a new game, and
 `analyze()` neither starts one nor counts as the previous play. Neither
-does a play the engine
-rejects before searching (an invalid field such as `fen`, `sims`, `batch`
-or `maxMs`, or a position with no move to search): it changes nothing, and
+does a play the engine rejects before searching (an invalid field such as
+`fen`, `sims`, `batch` or `maxMs`, or a position with no move to search):
+it changes nothing, and
 a ponder result waiting for the next move survives it. A play that fails
 during its search (an evaluator error with no backend left to fall back
 to) still counts: it may already have started a new game. Send `history`
@@ -269,7 +269,10 @@ with every play so the engine can tell games apart. Search messages sent
 to the worker directly follow the same rule (an `analyze: true` message
 counts as an analysis). A host that sends the worker a second `init` with
 another model, or that lands on another backend, also clears the table:
-its corrections were learned against the old network's outputs.
+its corrections were learned against the old network's outputs. So does
+`stop()` with nothing pending (see below), which also forgets the previous
+`history`: call it when a game ends, and the next game starts exactly as
+on a fresh worker, whatever its first `history`.
 
 Within a game the table is capped at 50,000 entries, about 17 MB. Before
 each search (pondering included) the engine drops entries until the table
@@ -322,12 +325,15 @@ result early and can watch it while it runs.
   latches `failed` as for any failed init, and the next `play()` reports it;
   call `retry()` to start over. With the worker ready and no search sent
   (including with no play pending, as after a reply), the worker is kept and
-  told to abandon pondering: the ponder session the last reply started ends
+  told the game is abandoned: the ponder session the last reply started ends
   within about one batch of evaluator calls, and its results are dropped, so
   the next move gets no pondered result even if it is the predicted reply.
-  The model and the ponder settings stay, and the next `play()` needs no new
-  init. Call `stop()` when the host abandons a game, not between the moves of
-  a game it continues.
+  The game's search corrections and its recorded `history` are dropped too
+  (see "One client, many games"), so the next `play()` is answered exactly as
+  by a fresh worker. The model and the ponder settings stay, and the next
+  `play()` needs no new init. Call `stop()` when the host abandons a game,
+  not between the moves of a game it continues: there it costs the next
+  move its pondered result and the corrections of the moves before.
   Use `moveNow()` when you want the search's current best move instead.
 
 For time-only play (no `sims`), see "Thinking: sims, time, or both" above.
@@ -395,8 +401,11 @@ session is running (`already_pondering`). Once a session has ended,
 replies still missing, or starts nothing when none is (`already_pondered`).
 `{ id, type: 'ponderAbandon' }`, which `KomugiClient.stop()` sends, ends the
 running ponder session and drops its results and the standing position
-(`ponderNow` then answers `no_prior_reply`); the worker answers
-`{ id, wasPondering }` (see `WorkerPonderAbandonRequest`).
+(`ponderNow` then answers `no_prior_reply`), and drops the game's search
+corrections and recorded `history`, as a new game does. A search request
+still pending when it arrives runs on the corrections it had; they are
+dropped once it has replied. The worker answers `{ id, wasPondering }` (see
+`WorkerPonderAbandonRequest`).
 
 ## Loading a model
 

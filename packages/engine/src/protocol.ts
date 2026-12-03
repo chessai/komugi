@@ -495,19 +495,24 @@ export interface WorkerPonderNowReply {
     | 'already_pondered';
 }
 
-// The page's request to abandon pondering: `KomugiClient.stop()` sends it
+// The page's request to abandon its game: `KomugiClient.stop()` sends it
 // when no search is pending, as a host abandoning its game does. The worker
 // aborts the running ponder session (it ends within about one batch of
 // evaluator calls; a batch already in flight finishes first) and drops the
 // ponder cache and the standing position, so `ponderNow` cannot resume it
-// (`no_prior_reply`). The worker, its model and the ponder settings stay. A
-// search request already queued or running is not affected, and its reply
-// ponders as usual. A separate message rather than `stop`: `stop` names one
-// search and asks for its best move so far; this has no target and drops
-// state. A worker older than this message (0.1.2 and before) answers
-// `{ id, err: 'unknown message type: ponderAbandon' }` and keeps pondering
-// until the next search or until its searches finish; `KomugiClient`
-// ignores the reply.
+// (`no_prior_reply`). It also drops the game's search corrections (the bias
+// table) and the history the next request would be compared against, as a
+// new game does, so the next request is answered as by a fresh worker
+// whatever its `history`. The worker, its model and the ponder settings
+// stay. A search request already pending (queued, running, or waiting for
+// an init) still runs on the corrections it had and replies as usual; the
+// corrections are dropped once the last such search has replied, together
+// with any pondering its reply started. A separate message rather than
+// `stop`: `stop` names one search and asks for its best move so far; this
+// has no target and drops state. A worker older than this message (0.1.2
+// and before) answers `{ id, err: 'unknown message type: ponderAbandon' }`
+// and keeps pondering until the next search or until its searches finish;
+// `KomugiClient` ignores the reply.
 export interface WorkerPonderAbandonRequest {
   id: string | number;
   type: 'ponderAbandon';

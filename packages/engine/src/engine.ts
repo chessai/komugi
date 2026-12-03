@@ -657,6 +657,10 @@ export class WorkerEngine {
   // search supersedes the standing position, and a session started now
   // would run alongside it on the same evaluator.
   private readonly _pendingSearches = new Set<StopTarget>();
+  // The searches that were pending when a `ponderAbandon` arrived; the
+  // abandoned game's state is dropped once the last of them has replied.
+  // `null` when no abandon is waiting.
+  private _abandonAfter: Set<StopTarget> | null = null;
   // KOM-1105/KOM-1203: the previous request's effective `rulesConfigKey`,
   // `null` before the first search -- lets `resetBiasOnRulesChange` tell "no
   // prior request" apart from "prior request used the default profile".
@@ -1050,10 +1054,23 @@ export class WorkerEngine {
       history.length > 1 &&
       (previous === null || (previous.start === start && extendsHistory(history, previous.history)));
     if (continues) return;
+    this.dropGameState();
+  }
+
+  // What a new game drops: the bias table and the ponder state built from it
+  // (the running session, the cache, the standing snapshot).
+  private dropGameState(): void {
     this.abortPonder();
     this._ponderCache.clear();
     this._lastStanding = null;
     if (this._tree !== null) this._tree.bias.clear();
+  }
+
+  // A game the host abandoned (`handlePonderAbandon`): the same, plus the
+  // recorded game, so the next request starts as on a fresh engine.
+  private dropAbandonedGame(): void {
+    this.dropGameState();
+    this._lastGame = null;
   }
 
   // Installs the wrapped single-leaf evaluator -- everything `answer()` used
@@ -1286,6 +1303,11 @@ export class WorkerEngine {
     this._pendingSearches.delete(target);
     if (this._stopTargets.get(target.id) === target) {
       this._stopTargets.delete(target.id);
+    }
+    // Before the reply resolves and the next queued request starts.
+    if (this._abandonAfter !== null && this._abandonAfter.delete(target) && this._abandonAfter.size === 0) {
+      this._abandonAfter = null;
+      this.dropAbandonedGame();
     }
   }
 
@@ -2217,17 +2239,27 @@ export class WorkerEngine {
     return { id: request.id, started: true };
   }
 
-  // The host abandoned the game the engine is pondering for (see
-  // `WorkerPonderAbandonRequest`): aborts the running session, which ends
-  // before its next batch, and drops what `ponderNow` or a ponder hit could
-  // reuse -- the cache and the standing snapshot. Settings, gating, the
-  // model and a queued or running search are untouched; the next request's
-  // `runFast` still waits for a batch already in flight.
+  // The host abandoned its game (see `WorkerPonderAbandonRequest`): aborts
+  // the running session, which ends before its next batch, and drops what
+  // `ponderNow` or a ponder hit could reuse -- the cache and the standing
+  // snapshot -- at once. The bias table and the recorded game go too
+  // (`dropAbandonedGame`), so the next game starts as on a fresh engine
+  // whatever its first history; with a search request still pending
+  // (queued, running, or waiting for an init), only once the last of those
+  // has replied (`closeStopTarget`), so none loses its table mid-way and the
+  // pondering their replies start is dropped as well. Settings, gating and
+  // the model are untouched; the next request's `runFast` still waits for a
+  // batch already in flight.
   handlePonderAbandon(request: WorkerPonderAbandonRequest): WorkerPonderAbandonReply {
     const wasPondering = this._ponderSignal !== null;
     this.abortPonder();
     this._ponderCache.clear();
     this._lastStanding = null;
+    if (this._pendingSearches.size === 0) {
+      this.dropAbandonedGame();
+    } else {
+      this._abandonAfter = new Set([...(this._abandonAfter ?? []), ...this._pendingSearches]);
+    }
     return { id: request.id, wasPondering };
   }
 
