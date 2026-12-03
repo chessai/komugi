@@ -35,9 +35,9 @@
   waiting ponder result survives it. (#5)
 - `KomugiClient.stop()` while a play is still waiting for the worker to start now settles only that play as
   `stopped`. The start-up, and its runtime and model downloads, carry on, and the next play uses them. `stop()` with
-  no play pending does nothing. `stop()` during a search that was already sent still ends the worker, as before.
-  After a `stop()` during start-up, `state` stays `'starting'`, and a start-up that later fails latches `failed`
-  as usual. (#5)
+  no play pending leaves the start-up alone too. `stop()` during a search that was already sent still ends the
+  worker, as before. After a `stop()` during start-up, `state` stays `'starting'`, and a start-up that later fails
+  latches `failed` as usual. (#5)
 - `KomugiClient` checks its timer values. The constructor throws a `RangeError` for `initTimeoutMs`,
   `moveTimeoutMs` or `stopGraceMs` outside 1 to 2147483647 ms, or `moveTimeoutGraceMs` outside 0 to 2147483647 ms,
   and `play()` rejects a `maxMs` that is not finite or is above 2147483647 (with `sims`, 0 is allowed). Such values
@@ -66,7 +66,10 @@
   only the raw `init` message had. The client sends it with every init, including the one-thread restart after a
   threads-timeout, and the constructor throws a `RangeError` for a value outside 1 to 2147483647 ms or not below
   `initTimeoutMs` (60 s by default), since the init would always time out first. Without it the init message is
-  unchanged and the worker keeps its 10 s default. (#5)
+  unchanged and the worker keeps its 10 s default. The worker checks the `init` message's `threadsTimeoutMs` the same
+  way and answers a value that is not a number from 1 to 2147483647 ms with an error. It used to pass the value to the
+  timer unchecked, so 0, a negative number, `NaN` or `Infinity` failed a threaded start with `threads-timeout` at once
+  and left the failure mark that keeps the device on one thread. (#5)
 - `makeOrtSessionFactory` no longer hands a model URL to onnxruntime-web unchecked. Given a URL it now requires
   `options.sha256` (64 hex digits; its TypeScript signature requires it, and it throws a `TypeError` without it),
   fetches the model once (`options.fetch`, default `fetch`), checks the digest and creates both sessions from the
