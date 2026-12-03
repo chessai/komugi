@@ -684,9 +684,10 @@ model is committed to this package.
 
 - `npm test` — the default suite against the committed fixtures; the
   ONNX-backed suites skip. Two suites type-check a small fixture project
-  with `tsc`: they use `KOM_TSC` (set by the Nix shells), else `typescript`
-  installed under `node_modules`, else a `tsc` on `PATH`, and skip, saying
-  so, when none is found (under `test:full` they fail instead).
+  with `tsc`: they use `KOM_TSC` (set by `nix develop .#ci`, not `.#test`),
+  else `typescript` installed under `node_modules`, else a `tsc` on `PATH`,
+  and skip, saying so, when none is found (under `test:full` they fail
+  instead).
 - `npm run test:full` — the same suite with `KOM_FULL_REGRESSION=1` and
   every fixture environment variable set (`KOM_MODEL` to an `.onnx` model
   and `KOM_ONNX_FIXTURE` to inputs and outputs for it); nothing skips. The

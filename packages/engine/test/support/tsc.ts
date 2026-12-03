@@ -1,6 +1,7 @@
 // Finds a TypeScript compiler for the tests that type-check a fixture project
 // (kom1226_host.test.ts, kom1228_think_cap.test.ts), so the suite also runs
-// outside the Nix shell. Order: KOM_TSC (the Nix shells set it), then
+// outside `nix develop .#ci`. Order: KOM_TSC (only `.#ci` sets it; `.#test`
+// has neither KOM_TSC nor typescript), then
 // typescript installed under node_modules (resolved from this package, so a
 // workspace root install counts), then a `tsc` on PATH: its real path when
 // that is a Node script, else the typescript package installed beside a

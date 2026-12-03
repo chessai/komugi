@@ -30,7 +30,8 @@ bash ci/check.sh
 `pytest`, and a stub-consistency check (`mypy.stubtest`) against the
 compiled engine modules.
 
-The TypeScript package has its own checks, run from `packages/engine`
+The TypeScript package has its own checks, run from `packages/engine` inside
+`nix develop .#ci`, which adds the TypeScript compiler and onnxruntime-web
 (scripts defined in [`packages/engine/package.json`](packages/engine/package.json)):
 
 ```sh
