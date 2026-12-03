@@ -1,8 +1,10 @@
-// Issue #5 (client and loader), review finding: a host that shares the
-// worker with its own message type (installWorkerHost next to its own
-// listener) may send objects with a `fen` and no id. 0.1.2 ignored them.
-// They must stay ignored: no `{ id: null }` reply from the worker, and no
-// failed (or latched) init or search in KomugiClient because of them. The
+// Issue #5 (client and loader): a regression guard, not a reproduction.
+// A host that shares the worker with its own message type
+// (installWorkerHost next to its own listener) may send objects with a
+// `fen` and no id. 0.1.2 ignored them, so these tests pass there too; they
+// failed only against an earlier draft of this change, whose worker
+// answered such messages with `{ id: null }` and whose client then failed a
+// healthy init or search. They pin that such messages stay ignored. The
 // client and the real worker host are joined in-process; a gated evaluator
 // keeps the search in flight while the host message arrives.
 
@@ -93,7 +95,7 @@ test('host fen message during init must not fail (and latch) a healthy init', as
   } finally { client.dispose(); }
 });
 
-test('three host fen messages over three searches latch the client failed', async () => {
+test('three host fen messages over three searches leave all three moves (and the client usable)', async () => {
   const b = bridge();
   const client = mk(b.factory);
   try {
