@@ -106,10 +106,18 @@ model once (with `options.fetch`, default `fetch`) and checks its SHA-256
 before the first session, and a failed fetch or a mismatch rejects
 `createWasm()`/`createWebgpu()` with `code: 'model-fetch'` or
 `'sha-mismatch'`. That fetch has the worker's 128 MiB limit
-(`MAX_UNSIZED_MODEL_BYTES`): a larger model rejects `model-fetch`. Given bytes (such as `request.modelBytes`), it takes them
-as already verified, and checks them as well when `options.sha256` is
-passed. `makeOrtBackend`, which the default worker uses, also takes bytes
-the caller has verified.
+(`MAX_UNSIZED_MODEL_BYTES`): a larger model rejects `model-fetch`. Given
+bytes (such as `request.modelBytes`), it takes them as already verified,
+and checks them as well when `options.sha256` is passed. It keeps its own
+copy of the model and gives each session a fresh copy, so it works with
+`env.wasm.proxy = true` (where onnxruntime-web transfers the model's buffer
+to its proxy worker) and never empties your bytes.
+
+`makeOrtBackend`, which the default worker uses, also takes bytes the
+caller has verified, and gives both of its sessions those same bytes. It
+relies on setting `env.wasm.proxy = false` on the module `loadOrt` returns,
+before the first session: with the proxy on, onnxruntime-web would transfer
+(and empty) the buffer.
 
 ## Using KomugiClient
 

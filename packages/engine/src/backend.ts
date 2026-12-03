@@ -651,7 +651,10 @@ function hexOf(digest: ArrayBuffer): string {
 // once, on the first create, and checked; a failed fetch rejects every
 // create with code 'model-fetch', a mismatch with 'sha-mismatch'. Bytes are
 // taken as already verified by the caller, and checked too when `sha256` is
-// given.
+// given. The factory keeps its own copy of the model and hands each create
+// a fresh copy of that: with `env.wasm.proxy = true`, onnxruntime-web
+// transfers the model's buffer to its proxy worker, which would otherwise
+// detach it for the next session and for the caller.
 export function makeOrtSessionFactory(
   ort: OrtModule,
   modelUrl: string,
@@ -684,28 +687,26 @@ export function makeOrtSessionFactory(
   }
   const expected = typeof sha256 === 'string' ? sha256.toLowerCase() : null;
 
-  async function loadVerified(): Promise<Uint8Array> {
-    let bytes: Uint8Array;
-    if (typeof model === 'string') {
-      bytes = await fetchModelBytes(options?.fetch ?? (globalThis.fetch as unknown as ModelFetchLike), model);
-    } else {
-      bytes = model;
-    }
+  async function loadVerified(): Promise<Uint8Array<ArrayBuffer>> {
+    // The factory's own copy: what is hashed is what every session gets,
+    // whatever the caller later does with its bytes.
+    const bytes = typeof model === 'string' ? await fetchModelBytes(options?.fetch ?? (globalThis.fetch as unknown as ModelFetchLike), model) : model.slice();
     if (expected !== null) {
       if (globalThis.crypto?.subtle === undefined) {
         throw codedError('init-failed', 'model verification needs crypto.subtle, which requires a secure context');
       }
-      const digest = hexOf(await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
+      const digest = hexOf(await globalThis.crypto.subtle.digest('SHA-256', bytes));
       if (digest !== expected) throw codedError('sha-mismatch', `model sha256 mismatch: expected ${expected}, got ${digest}`);
     }
     return bytes;
   }
 
-  // One fetch and check, shared by both sessions.
-  let verified: Promise<Uint8Array> | null = null;
-  function verifiedModel(): Promise<Uint8Array> {
+  // One fetch and check, shared by both sessions; each create gets a fresh
+  // copy, since onnxruntime-web's proxy (`env.wasm.proxy`) transfers it.
+  let verified: Promise<Uint8Array<ArrayBuffer>> | null = null;
+  async function modelForSession(): Promise<Uint8Array<ArrayBuffer>> {
     verified ??= loadVerified();
-    return verified;
+    return (await verified).slice();
   }
 
   function probeSessionOf(session: OrtSession): ProbeSession {
@@ -731,11 +732,11 @@ export function makeOrtSessionFactory(
       ort.env.wasm.numThreads = threads;
     },
     async createWebgpu(): Promise<ProbeSession> {
-      const session = await ort.InferenceSession.create(await verifiedModel(), { executionProviders: ['webgpu'], logSeverityLevel });
+      const session = await ort.InferenceSession.create(await modelForSession(), { executionProviders: ['webgpu'], logSeverityLevel });
       return probeSessionOf(session);
     },
     async createWasm(): Promise<ProbeSession> {
-      const session = await ort.InferenceSession.create(await verifiedModel(), { executionProviders: ['wasm'], logSeverityLevel });
+      const session = await ort.InferenceSession.create(await modelForSession(), { executionProviders: ['wasm'], logSeverityLevel });
       return probeSessionOf(session);
     },
   };

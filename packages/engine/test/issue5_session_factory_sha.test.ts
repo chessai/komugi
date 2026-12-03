@@ -119,7 +119,10 @@ test('bytes without sha256 are used as given (the caller verified them); nothing
   const factory = makeOrtSessionFactory(ort, MODEL, OBS_SHAPE, { logSeverityLevel: 2 });
   await factory.createWasm();
   assert.equal(creates.length, 1);
-  assert.equal(creates[0]?.model, MODEL);
+  // A copy of the caller's bytes (each create gets its own, see
+  // issue5_session_bytes_copy.test.ts), with the same content.
+  assert.ok(creates[0]?.model instanceof Uint8Array);
+  assert.deepEqual(Array.from(creates[0].model), Array.from(MODEL));
   assert.equal(creates[0]?.opts.logSeverityLevel, 2);
 });
 
