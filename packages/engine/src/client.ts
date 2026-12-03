@@ -22,6 +22,7 @@ import type {
   WorkerReplyOk,
   WorkerRequest,
   WorkerStopRequest,
+  WorkerPonderAbandonRequest,
 } from './protocol.ts';
 import type { RulesProfile } from './repetition.ts';
 import type { RulesConfig } from './rules_config.ts';
@@ -466,18 +467,36 @@ export class KomugiClient {
     return this.postPonderSettings(worker);
   }
 
-  // Abandons the pending play/analysis. A search already posted to the
-  // worker cannot be interrupted, so the worker is terminated. A play still
-  // waiting on init is only settled: the init (and a warm-up init() with no
-  // play) keeps running, and the next play reuses its worker.
+  // Abandons the pending play/analysis and the worker's pondering. A search
+  // already posted to the worker cannot be interrupted, so the worker is
+  // terminated (and its pondering with it). Otherwise the worker is kept: a
+  // play still waiting on init is only settled (the init, and a warm-up
+  // init() with no play, keeps running, and the next play reuses its
+  // worker), and a ready worker is sent `ponderAbandon`, which ends the
+  // ponder session the last reply started and drops its results.
   // stop() and retry() are no-ops after dispose(), like dispose() itself:
   // there is nothing left to stop or restart.
   stop(): void {
     if (this.disposed) return;
     const play = this.pendingPlay;
-    if (play === null) return; // nothing to stop: keep the worker and any init
-    this.settlePlay(play, { status: 'stopped' });
-    if (play.id !== null) this.toIdle();
+    if (play !== null) {
+      this.settlePlay(play, { status: 'stopped' });
+      if (play.id !== null) {
+        this.toIdle();
+        return;
+      }
+    }
+    this.abandonPonder();
+  }
+
+  // Fire-and-forget, like the stored ponder settings: the reply (or an older
+  // worker's unknown-type error) matches no pending request and is ignored.
+  // A worker still starting has nothing to ponder yet.
+  private abandonPonder(): void {
+    const worker = this.worker;
+    if (worker === null || this.readyInfo === null) return;
+    const message: WorkerPonderAbandonRequest = { id: this.nextId('p'), type: 'ponderAbandon' };
+    worker.postMessage(message);
   }
 
   retry(): void {

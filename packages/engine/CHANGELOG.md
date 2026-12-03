@@ -161,6 +161,26 @@
   which needs Node's type stripping, on by default from Node 22.18 and 23.6 (Node 22.6 to 22.17 and 23.0 to 23.5 need
   `--experimental-strip-types`). This affects only the Node tooling; the engine runs in the browser as before. CI tests
   Node 22 and 24. (#6)
+- New worker message `{ id, type: 'ponderAbandon' }`, answered `{ id, wasPondering }`: the worker aborts the running
+  ponder session (it ends within about one batch of evaluator calls) and drops the ponder results and the standing
+  position, so `ponderNow` answers `no_prior_reply`. It also clears the search's bias table and forgets the previous
+  play's `history`, as a new game does, so the next request is answered as by a fresh worker. The worker, its model
+  and the ponder settings stay. A search already pending when it arrives (queued, running or waiting for init) runs on
+  the table it had and replies as usual; the table is cleared once it has replied, along with any pondering that reply
+  started. A worker from 0.1.2 or earlier answers it with `{ id, err: 'unknown message type: ponderAbandon' }` and
+  keeps pondering.
+- `KomugiClient.stop()` also ends the worker's pondering. With no play pending (as after a reply, when a host
+  abandons the game) it used to do nothing, and the ponder session the last reply started kept using the CPU or GPU
+  until the next play or until its searches finished. Now, with the worker ready and no search sent, `stop()` sends
+  `ponderAbandon`: the session ends within about one batch of evaluator calls and its results are dropped, so the
+  next move gets no pondered result, even if it is the predicted reply. The game's bias table and recorded `history`
+  are dropped too, so the next game starts exactly as on a fresh worker, whatever its first `history`. Call `stop()`
+  when abandoning a game, not between the moves of a game that continues: there it costs the next move its pondered
+  result and the corrections from the moves before. The worker is not terminated, the model and the ponder settings
+  stay, and the next `play()` needs no new init. `stop()` while the worker is still starting leaves the init alone,
+  and `stop()` during a search already sent still terminates the worker, as before. Hosts that already call `stop()`
+  only when a game is abandoned need no change. With a worker from 0.1.2 or earlier, `stop()` behaves as before (the
+  client ignores the worker's error reply).
 
 ## 0.1.2
 
