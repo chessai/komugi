@@ -165,3 +165,56 @@ test('dropping the placeholders a real game left changes no later reply', async 
   const zero = (r: OkReply): unknown => ({ ...r, stats: { ...r.stats, ms: 0 } });
   assert.deepEqual(zero(await play(a, h)), zero(await play(b, h)));
 });
+
+// Copy-on-write snapshots: `share()` hands out a Map sharing every entry
+// object and `adopt()` installs one; an entry is copied on its first write.
+test('share() copies no entry, and writes on either side never reach the other', () => {
+  const zero = new Float64Array(3);
+  const plain = (b: SubtreeValueBias): unknown =>
+    b.keys().map((k) => [k, Array.from(b.entry(k)!.errSum), b.entry(k)!.weightSum, b.entry(k)!.gen]);
+  const write = (b: SubtreeValueBias, key: number): void => {
+    b.update({ key, contribution: zero, weight: 0, gen: 0, delta: Float64Array.from([0.3, 0, -0.3]), newWeight: 2 });
+  };
+  const live = freshTable();
+  for (let key = 0; key < 4; key++) write(live, key);
+  const before = plain(live);
+  const snapshot = live.share();
+  for (const [key, stored] of snapshot) assert.equal(stored, live.entry(key), 'the snapshot shares the entry object');
+
+  write(live, 1);
+  live.decayAll();
+  const a = freshTable();
+  const b = freshTable();
+  a.adopt(snapshot);
+  b.adopt(snapshot);
+  write(a, 2);
+  write(b, 3);
+  const asTable = (map: Map<number, BiasEntry>): SubtreeValueBias => {
+    const t = freshTable();
+    t.entries = map;
+    return t;
+  };
+  assert.deepEqual(plain(asTable(snapshot)), before, 'the snapshot never moved');
+  assert.notDeepEqual(plain(live), before);
+  assert.equal(a.entry(3), snapshot.get(3), 'a shares what it did not write');
+  assert.notEqual(a.entry(2), snapshot.get(2), 'a copied what it wrote');
+  assert.deepEqual(plain(a).slice(3), (before as unknown[]).slice(3), 'b wrote nothing into a');
+  assert.deepEqual(plain(b).slice(2, 3), (before as unknown[]).slice(2, 3), 'a wrote nothing into b');
+});
+
+test('a ponder hit adopts a table that shares the untouched entries of the main table', async () => {
+  const engine = new WorkerEngine();
+  const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
+  const evaluator: MlhBatchEvaluator = (states) => states.map((state) => leaf(state));
+  const first = expectOk(await engine.handleFast(request('g0', []), evaluator));
+  await engine.ponderingPromise();
+  const main = engine.tree!;
+  const predicted = (first as { predictedReply?: { san: string } }).predictedReply!.san;
+  const hit = expectOk(await engine.handleFast(request('g2', [first.san, predicted]), evaluator));
+  assert.equal(hit.stats.pondered, true, 'precondition: a ponder hit');
+  const adopted = engine.tree!;
+  assert.notEqual(adopted, main, 'precondition: the pondered tree was adopted');
+  let shared = 0;
+  for (const [key, stored] of adopted.bias.entries) if (main.bias.entries.get(key) === stored) shared += 1;
+  assert.ok(shared > 0, `entries shared between the main and the pondered table: ${shared} of ${adopted.bias.size}`);
+});

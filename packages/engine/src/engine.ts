@@ -547,9 +547,9 @@ interface StandingPonder {
 // merge-restore would keep post-snapshot keys. `snapshotBias` deep-copies
 // every entry; `restoreBias` replaces the whole map (never merges), itself
 // deep-copying again so neither the live table nor a kept snapshot ever
-// alias the same `Float64Array`. The fallback that calls these (a retry
-// after a backend failure) is U6b; this unit only provides them, tested
-// directly.
+// alias the same `Float64Array`. Kept as deep copies for callers outside the
+// engine; the engine's own snapshots (the fallback/analysis restore, the
+// ponder copy) use the table's copy-on-write `share()`/`adopt()` instead.
 export function snapshotBias(tree: MatchTree): Map<number, BiasEntry> {
   const snapshot = new Map<number, BiasEntry>();
   for (const [key, entry] of tree.bias.entries) {
@@ -1483,14 +1483,14 @@ export class WorkerEngine {
   // the search's freshly built tree grew.
   private snapshotBiasState(): BiasState {
     return {
-      table: this._tree !== null ? snapshotBias(this._tree) : null,
+      table: this._tree !== null ? this._tree.bias.share() : null,
       rulesKey: this._lastRulesKey,
       planeMapVersion: this._lastPlaneMapVersion,
     };
   }
 
   private restoreBiasState(state: BiasState): void {
-    if (this._tree !== null) restoreBias(this._tree, state.table ?? new Map<number, BiasEntry>());
+    if (this._tree !== null) this._tree.bias.adopt(state.table ?? new Map<number, BiasEntry>());
     this._lastRulesKey = state.rulesKey;
     this._lastPlaneMapVersion = state.planeMapVersion;
   }
@@ -1878,7 +1878,7 @@ export class WorkerEngine {
     }
     const signal: PonderSignal = { aborted: false };
     this._ponderSignal = signal;
-    const biasSnapshot = snapshotBias(ctx.tree);
+    const biasSnapshot = ctx.tree.bias.share();
 
     // Chained after the session this one replaces, which may have been
     // aborted only now (a ponder hit, or `ponderNow` after gating aborted
@@ -1968,7 +1968,7 @@ export class WorkerEngine {
       // 5.2: "a copy of the main table taken when pondering starts" -- the
       // SAME snapshot for every one of the K searches, each restored into
       // its own tree so they can never see each other's backups.
-      restoreBias(scratchTree, biasSnapshot);
+      scratchTree.bias.adopt(biasSnapshot);
 
       let shouldStop: (() => boolean) | undefined;
       if (ctx.maxMs !== null) {
