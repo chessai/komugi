@@ -1,12 +1,14 @@
 # CI for pull requests and pushes to main.
 #
-# Each job runs one repository script inside a Nix dev shell, the same command a contributor runs locally
+# Each job runs one repository script inside a Nix shell, the same command a contributor runs locally
 # (CONTRIBUTING.md), so a red job reproduces with that one line:
 #   engine:      nix develop .#ci -c bash ci/release/engine.sh       build, npm test, test:pack, strict typecheck,
 #                                                                    and the model-release verifier's tests
 #   python:      nix develop .#test -c bash ci/check.sh              Cython build, mypy --strict, pytest, stubtest (KOMUGI_SKIP_TIMING=1)
 #   engine-full: nix develop .#ci -c bash ci/release/engine-full.sh  test:full with the released model
 #   e2e:         nix develop .#ci -c bash ci/release/e2e.sh          the released model on the mock site, headless Chromium
+#   engine-node22: nix shell --inputs-from . nixpkgs-test#nodejs_22 nixpkgs-test#typescript -c bash ci/release/engine-node22.sh
+#                the default suite and komugi-assets' source fallback on Node 22, the oldest line engines admits
 # (the last two need MODEL_DIR, and e2e also MOCK_PUBLIC_DIR, set as below). They download the model named by
 # ci/release/released-model.json and check it against the sha256s committed there before using it.
 #
@@ -104,3 +106,18 @@ jobs:
           path: ${{ runner.temp }}/e2e.jsonl
           if-no-files-found: ignore
           retention-days: 7
+
+  engine-node22:
+    name: engine on Node 22 (npm test's files, komugi-assets from source)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: ci/release/engine-node22.sh
+        # nodejs_22 from the flake's locked nixpkgs-test input (22.23.5 at this lock), no new input.
+        run: nix shell --inputs-from . nixpkgs-test#nodejs_22 nixpkgs-test#typescript -c bash ci/release/engine-node22.sh

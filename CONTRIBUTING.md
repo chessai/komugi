@@ -57,6 +57,7 @@ locally from the repository root:
 | python | `KOMUGI_SKIP_TIMING=1 nix develop .#test -c bash ci/check.sh` (leaves out the one `timing_sensitive` test, a wall-time ratio a small shared runner cannot hold steady) |
 | engine-full | `MODEL_DIR=<dir> nix develop .#ci -c bash ci/release/engine-full.sh` |
 | e2e | `MODEL_DIR=<dir> MOCK_PUBLIC_DIR=<dir> nix develop .#ci -c bash ci/release/e2e.sh` |
+| engine-node22 | `nix shell --inputs-from . nixpkgs-test#nodejs_22 nixpkgs-test#typescript -c bash ci/release/engine-node22.sh` (the default suite without the no-Python meta-test, and `komugi-assets` from the TypeScript sources, on Node 22) |
 
 The last two test the released model, the one named in
 [`ci/release/released-model.json`](ci/release/released-model.json). They
