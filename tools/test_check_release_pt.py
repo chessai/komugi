@@ -351,15 +351,38 @@ def _unicode_path_differential(zip64: bool, raw_pickle: bytes = _calls_print(b"P
     ], zip64=zip64)
 
 
+def _zipfile_applies_unicode_path() -> bool:
+    """Whether this Python's zipfile renames an entry to its Info-ZIP Unicode
+    Path name (Python 3.12 and later)."""
+    probe = _raw_zip([{"raw": b"a", "data": b"", "cd_extra": _unicode_path(b"b", b"a")}])
+    return zipfile.ZipFile(io.BytesIO(probe)).namelist() == ["b"]
+
+
+_ZIPFILE_APPLIES_UNICODE_PATH = _zipfile_applies_unicode_path()
+#: For cases that only differ between the readers because zipfile applies the
+#: Unicode Path field.
+_NEEDS_UNICODE_PATH_RENAME = pytest.mark.skipif(
+    not _ZIPFILE_APPLIES_UNICODE_PATH,
+    reason="zipfile applies Info-ZIP Unicode Path fields only from Python 3.12; before that it reads the raw "
+    "names, as torch does, so these files are no differential (the zip layer still refuses the field)",
+)
+
+
 @pytest.mark.parametrize("zip64", [False, True], ids=["zip32", "zip64"])
 def test_a_unicode_path_rename_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], zip64: bool,
 ) -> None:
     path = tmp_path / "model.pt"
     path.write_bytes(_unicode_path_differential(zip64))
-    assert zipfile.ZipFile(path).read("archive/data.pkl") == _HARMLESS
     assert torch._C.PyTorchFileReader(str(path)).get_record("data.pkl").startswith(_calls_print(b"PWNED_UPATH")[:20])
-    _refused(path, capsys)
+    if _ZIPFILE_APPLIES_UNICODE_PATH:
+        # zipfile reads a harmless member under the name torch unpickles.
+        assert zipfile.ZipFile(path).read("archive/data.pkl") == _HARMLESS
+        assert "zipfile reads the member named 'archive/data.pkl' as 'archive/data/0'" in _refused(path, capsys)
+    else:
+        # zipfile reads the raw names, as torch does; the field itself is refused.
+        assert zipfile.ZipFile(path).read("archive/data.pkl").startswith(_calls_print(b"PWNED_UPATH")[:20])
+        assert "central directory extra fields ['0x7075']" in _refused(path, capsys)
 
 
 def test_a_local_header_name_mismatch_is_refused_not_a_crash(
@@ -423,11 +446,20 @@ _READER_DIFFERENTIALS: dict[str, Callable[[], bytes]] = {
 
 
 @pytest.mark.parametrize("case", sorted(_READER_DIFFERENTIALS))
-def test_each_layer_alone_refuses_a_reader_differential(tmp_path: Path, case: str) -> None:
+def test_the_zip_layer_alone_refuses_a_reader_differential(tmp_path: Path, case: str) -> None:
     path = tmp_path / "model.pt"
     path.write_bytes(_READER_DIFFERENTIALS[case]())
     with pytest.raises(check_release_pt.PtCheckError):
         check_release_pt.check_zip_layer(path.read_bytes())
+
+
+@pytest.mark.parametrize("case", [
+    pytest.param(case, marks=_NEEDS_UNICODE_PATH_RENAME) if case == "unicode_path_harmless" else case
+    for case in sorted(_READER_DIFFERENTIALS)
+])
+def test_the_torch_layer_alone_refuses_a_reader_differential(tmp_path: Path, case: str) -> None:
+    path = tmp_path / "model.pt"
+    path.write_bytes(_READER_DIFFERENTIALS[case]())
     with pytest.raises(check_release_pt.PtCheckError):
         check_release_pt.check_torch_layer(path)
 
@@ -515,7 +547,7 @@ def test_the_torch_layer_requires_torch_load_to_succeed(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("case", "message"), [
     ("directory_offset_harmless", "read different bytes for 'data.pkl'"),
-    ("unicode_path_harmless", "disagree on the members"),
+    pytest.param("unicode_path_harmless", "disagree on the members", marks=_NEEDS_UNICODE_PATH_RENAME),
     ("duplicate_name_identical", "lists duplicate records"),
     ("legacy_prefix", "would not read the file as a zip archive"),
 ])
