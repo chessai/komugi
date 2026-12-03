@@ -29,8 +29,7 @@ export type RepetitionKeyMode = 'placement' | 'full';
 // F7: the only non-null value any shipped profile uses is 512 -- not an open
 // numeric range (section 2's "boolean or closed string union" claim must
 // hold for every row, including this one). With null (no cap), the network's
-// turn and progress clocks stay at their maximum past ply 512
-// (observation.ts).
+// turn clock stays at its maximum past ply 512 (observation.ts).
 export type PlyCap = 512 | null;
 
 export interface RulesConfig {

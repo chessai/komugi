@@ -1,8 +1,10 @@
 // Issue #5 (Rules module): the turn-clock (115) and progress-clock (120)
 // planes past ply 512, where the ligungi profile (plyCap: null) keeps playing.
-// Both planes are min(plies, 512) / 512, exactly as the Python training
-// encoder (src/komugi/engine/observation.py) computes them, so they never
-// leave [0, 1]: past ply 512 they stay at the value of ply 512. The network
+// They are min(turns, 512) / 512 and min(progressPlies, 512) / 512, exactly
+// as the Python training encoder (src/komugi/engine/observation.py) computes
+// them, so they never leave [0, 1]: past ply 512 the turn clock stays at 1,
+// while the progress clock still follows the plies since the last capture,
+// betrayal or arata (1 only after 512 of them). The network
 // was trained under the 512-ply cap (plies 0..511 only, values up to
 // 511/512), so 1.0 is just past its trained range. These tests pin that
 // behaviour; observation.ts and the README describe what it means for play.

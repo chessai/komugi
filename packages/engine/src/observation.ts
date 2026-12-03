@@ -18,17 +18,19 @@
 //   121-127 reserved, always 0 at planeMapVersion 3 (the default); at 4,
 //           121-123 are the rule-feature planes (rule_features.ts, KOM-1162)
 //
-// Past MAX_TURNS (512) plies, which only a profile with no ply cap reaches
-// (plyCap: null, ligungi), planes 115 and 120 stay at 1, their value at ply
-// 512; they never leave [0, 1]. The network was trained under the 512-ply cap,
-// on positions at plies 0-511 (115/120 <= 511/512), so 1 is just past its
+// Only a profile with no ply cap (plyCap: null, ligungi) plays past MAX_TURNS
+// (512) plies. Both planes stay in [0, 1], but they differ there: 115 (turn
+// clock) reaches 1 at ply 512 and stays at 1; 120 (progress clock) reaches 1
+// only after 512 plies without a capture, betrayal or arata, and falls back
+// to 0 at the next one. The network was trained under the 512-ply cap, on
+// positions at plies 0-511 (115/120 <= 511/512), so 1 is just past its
 // trained range, not inside it. The effect starts before ply 512: a ligungi
 // game nearing ply 512 already looks to the network like a capped game about
-// to be drawn, and past it the clock never moves again. Its value estimates
-// there have not been measured. The MLH term (search/mlh.ts, lam 0.05) scales
-// the moves-left head by MAX_TURNS too, so it stops steering toward shorter
-// wins once that head bottoms out near 0. Kept as is, identical to the Python
-// encoder.
+// to be drawn, and past it the turn clock never moves again. Its value
+// estimates there have not been measured. The MLH term (search/mlh.ts, lam
+// 0.05) scales the moves-left head by MAX_TURNS too, so it stops steering
+// toward shorter wins once that head bottoms out near 0. Kept as is,
+// identical to the Python encoder.
 
 import { Board, cellIndex, colorOf, typeIndex } from './board.ts';
 import {
