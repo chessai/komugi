@@ -54,6 +54,20 @@ const game = new Game(boardFromFen(fen), RepetitionRule.FULL);
 const legal = game.validMoves(); // Uint8Array mask over action ids
 ```
 
+`game.play(id)` accepts exactly the ids `game.validMoves()` returns, so it can
+serve as a legality gate: an id outside the game's legal moves for its rules,
+or any move once the game has ended by the rules (checkmate, stalemate,
+fourfold repetition, insufficient material, a captured Marshal), throws
+`No legal move for action <id>` and leaves the game unchanged. The 512-ply cap
+of `komugi` and `gungijs` is not a rule here: like `validMoves()`, `play()`
+ignores it, and only `game.winState()` reports a capped game as a draw. A play
+request whose `history` goes on after the game ended by the rules is treated
+like any other history the engine cannot replay: the engine searches the
+`fen` without the history (the reply's `stamp` is `'mismatch'`), and answers
+with an error if that position is itself over. Under `komugi` and `gungijs`, a
+`history` that reaches the 512-ply cap gets `turn_cap`, even if the game ends
+by the rules after the cap.
+
 ## Running in a worker
 
 Point your bundler's worker constructor at a small host file of your own

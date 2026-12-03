@@ -181,6 +181,15 @@
   and `stop()` during a search already sent still terminates the worker, as before. Hosts that already call `stop()`
   only when a game is abandoned need no change. With a worker from 0.1.2 or earlier, `stop()` behaves as before (the
   client ignores the worker's error reply).
+- `Game.play(id)` accepts exactly the ids `validMoves()` returns: once the game has ended by the rules (checkmate,
+  stalemate, fourfold repetition, insufficient material, a captured Marshal) it rejects every move, under every
+  profile, throwing `No legal move for action <id>` as for an illegal id and leaving the game unchanged. It used to
+  apply any move the move generator still produced there, although `validMoves()` was empty. The 512-ply cap is
+  unchanged: `play()` and `validMoves()` ignore it, and `winState()` scores it. A play request whose `history` goes on
+  after the game ended by the rules is now treated like any other history the engine cannot replay: the engine searches
+  `fen` without the history (`stamp: 'mismatch'`), or answers with an error if `fen` is itself over; it used to replay
+  such a history and search on. A `history` that reaches the ply cap still gets `turn_cap`, even if the game ends by the
+  rules after the cap. The search is unaffected.
 
 ## 0.1.2
 

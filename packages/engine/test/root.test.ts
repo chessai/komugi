@@ -211,8 +211,10 @@ test('replayHistory/rootGame under ligungi: a descriptor move outside the legal 
 // Hand-built position 2 (design section 6): betrayal selections 31332 (sel
 // 1) and 31413 (sel 2) both print the SAN `謀(9-5-2)(8-6-3)返兵`, and
 // resolveSan always resolves that string to the FIRST match, 31332
-// (san.ts:74-80). A descriptor names either id exactly.
-const HAND_BUILT_POSITION_2 = '4m4/9/9/9/9/9/9/3|d:d|5/4|D:T|4 D2/- w 3 - 20';
+// (san.ts:74-80). A descriptor names either id exactly. White's Marshal on
+// 9-1 keeps the game going: without it the position is over (a captured
+// Marshal) and a history from it is refused outright.
+const HAND_BUILT_POSITION_2 = '4m4/9/9/9/9/9/9/3|d:d|5/4|D:T|3M D2/- w 3 - 20';
 const SEL_1_ID = 31332;
 const SEL_2_ID = 31413;
 

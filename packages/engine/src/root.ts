@@ -11,12 +11,13 @@ import { decodeAction } from './actions.ts';
 import type { Board } from './board.ts';
 import { ADVANCED_POSITION } from './constants.ts';
 import { boardFromFen, boardToFen, canonicalFen } from './fen.ts';
-import { Game } from './game.ts';
+import { Game, playLegal } from './game.ts';
 import { resolveMoveDescriptor, type MoveDescriptor, type MoveHistoryEntry } from './move_io.ts';
 import { canonicalMove, DEFAULT_RULES_PROFILE, legalSet, RepetitionRule, type RulesProfile } from './repetition.ts';
 import { toRulesConfig } from './rules_config.ts';
 import type { RulesConfig } from './rules_config.ts';
 import { buildSan, resolveSan } from './san.ts';
+import { isGameOver } from './terminal.ts';
 
 export type HistoryStamp = 'absent' | 'present' | 'mismatch';
 
@@ -58,6 +59,26 @@ function resolveHistoryEntry(board: Board, entry: unknown): number {
 // those three knobs is off its komugi/gungijs default, so such a move throws
 // here (caught by `rootGame`, which falls back to the FEN path with stamp
 // 'mismatch') instead of being accepted -- for both entry types.
+// A history that goes on after the game has ended by the rules (checkmate,
+// stalemate, fourfold repetition, insufficient material, a captured Marshal)
+// throws too, like the Python reference server's game_from_history, so
+// `rootGame` falls back to the FEN. Except once the replay has reached the
+// ply cap (a profile with one): from there the rules are not checked, the
+// replay goes on, and the engine answers `turn_cap` for the root, whatever
+// happened past the cap. Those checks are what Game.play would make, so the
+// replay plays with playLegal and does not repeat them.
+
+// A history entry as it appears in an error message: a SAN as is, a
+// descriptor as JSON.
+function describeEntry(entry: unknown): string {
+  if (typeof entry === 'string') return entry;
+  try {
+    return JSON.stringify(entry) ?? String(entry);
+  } catch {
+    return String(entry);
+  }
+}
+
 function replayEntries(
   history: readonly unknown[],
   start: string = ADVANCED_POSITION,
@@ -69,14 +90,20 @@ function replayEntries(
   const sanHistory: string[] = [];
   const checkLegalSet =
     config.selfExposureFilter || config.archerElbowBlocking || config.tacticianBetrayalMode === 'all-or-nothing';
-  for (const entry of history) {
+  for (let ply = 0; ply < history.length; ply++) {
+    const entry = history[ply];
+    const capped = config.plyCap !== null && game.turns >= config.plyCap;
+    const drafting = game.board.draftW !== 0 || game.board.draftB !== 0;
+    if (!capped && !drafting && isGameOver(game.board, game.repetitionCount(), config)) {
+      throw new Error(`history continues after the game ended at ply ${ply}: ${describeEntry(entry)}`);
+    }
     const action = resolveHistoryEntry(game.board, entry);
     const { struct } = decodeAction(game.board, action);
     if (checkLegalSet && !legalSet(game.board, config).has(canonicalMove(struct))) {
-      throw new Error(`history move outside ligungi legal set: ${String(entry)}`);
+      throw new Error(`history move outside ligungi legal set: ${describeEntry(entry)}`);
     }
     sanHistory.push(buildSan(game.board, struct));
-    game.play(action);
+    playLegal(game, action);
   }
   return { game, sanHistory };
 }
@@ -139,10 +166,12 @@ export function historyKey(
 //     repetition rule (gameFromHistory: PLACEMENT for komugi/gungijs, FULL
 //     for ligungi -- KOM-1107 rule (5)), keys and all, stamp present;
 //   - anything else (not an array, an illegal/unresolvable SAN, an invalid
-//     `start`, a replay landing elsewhere, an unparseable FEN) -- the FEN
-//     path again, stamp mismatch. A wrong history costs the search its
-//     repetition awareness; trusting one would search the wrong position,
-//     which is worse.
+//     `start`, a history that goes on after the game ended by the rules
+//     before the ply cap, a replay landing elsewhere, an unparseable FEN) --
+//     the FEN path again, stamp mismatch. A wrong history costs the search
+//     its repetition awareness; trusting one would search the wrong
+//     position, which is worse. The FEN itself may be a finished position,
+//     which the engine then answers with an error.
 // `start` (KOM-1104) is the FEN the history replays from; absent keeps every
 // existing caller byte-identical (gameFromHistory's own ADVANCED_POSITION
 // default). The mode digit and hands the replay ends up with come from

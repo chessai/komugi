@@ -1,12 +1,14 @@
 // U6: fixture-game replay bench and the byte-exact undo checker
 // (docs/design/clientside-engine-port.md section 3 and unit U6, M9).
 //
-// A *transition* is play(action) followed by isTerminal(), the unit the
+// A *transition* is a move played the way the search plays it (playLegal:
+// the search only plays ids from validMoves(), so it skips the checks the
+// public play() makes) followed by isTerminal(), the unit the
 // Python survey counts (src/komugi/search/match/search.py:326-329).
 
 import { ADVANCED_POSITION } from '../src/constants.ts';
 import { boardFromFen } from '../src/fen.ts';
-import { Game } from '../src/game.ts';
+import { Game, playLegal } from '../src/game.ts';
 import { RepetitionRule } from '../src/repetition.ts';
 import { resolveSan } from '../src/san.ts';
 
@@ -53,7 +55,7 @@ export function replayOnce(games: BenchGame[], rule: RepetitionRule): number {
   for (const g of games) {
     const game = newGame(rule);
     for (let i = 0; i < g.actions.length; i++) {
-      game.play(g.actions[i]);
+      playLegal(game, g.actions[i]!);
       isTerminal(game);
       transitions++;
     }
@@ -86,7 +88,7 @@ export function benchReplay(
 
 export type ReplaySplit = { playMs: number; terminalMs: number; transitions: number };
 
-// Where a replay round's time goes: play() versus isTerminal(), timed
+// Where a replay round's time goes: playLegal() versus isTerminal(), timed
 // separately over one round (diagnostic only, never gated).
 export function splitReplay(games: BenchGame[], rule: RepetitionRule): ReplaySplit {
   let playMs = 0;
@@ -96,7 +98,7 @@ export function splitReplay(games: BenchGame[], rule: RepetitionRule): ReplaySpl
     const game = newGame(rule);
     for (let i = 0; i < g.actions.length; i++) {
       const t0 = performance.now();
-      game.play(g.actions[i]);
+      playLegal(game, g.actions[i]!);
       const t1 = performance.now();
       isTerminal(game);
       terminalMs += performance.now() - t1;

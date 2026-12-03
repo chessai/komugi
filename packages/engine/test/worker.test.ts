@@ -11,6 +11,7 @@ import { Game } from '../src/game.ts';
 import { RepetitionRule } from '../src/repetition.ts';
 import { sanRecords } from '../src/san.ts';
 import { gameFromHistory } from '../src/root.ts';
+import { historyToPly512 } from './support/history_to_cap.ts';
 import { WorkerEngine } from '../src/engine.ts';
 import type { WorkerReply, WorkerRequest } from '../src/protocol.ts';
 
@@ -114,21 +115,12 @@ test('M5: a history-less request answers normally regardless of nominal site ply
 test('M5: a history reaching ply 512 returns err: turn_cap', () => {
   const engine = new WorkerEngine();
   // Built directly on one live Game (O(n) total) rather than by re-replaying
-  // the growing history from scratch every ply: picking the first
-  // enumerated (pseudo-legal) move each time is enough to reach ply 512 --
-  // sanRecords never gates on terminality, so even a repetition the Game
-  // itself would call a draw along the way does not stop the loop, and
-  // `play()` always increments `turns` regardless (game.ts, a verbatim port
-  // of Game.play_action, which does not gate on terminality either).
+  // the growing history from scratch every ply: the first enumerated move
+  // that does not end the game, each ply, reaches ply 512. (A history that
+  // goes on after the game ended, a repetition draw say, is refused with its
+  // own error, and play() no longer plays on in a finished game.)
   const game = new Game(boardFromFen(ADVANCED_POSITION), RepetitionRule.PLACEMENT);
-  const history: string[] = [];
-  for (let i = 0; i < 512; i++) {
-    const records = sanRecords(game.board);
-    assert.ok(records.length > 0, `no legal move at ply ${i}`);
-    const { id, san } = records[0];
-    history.push(san);
-    game.play(id);
-  }
+  const history = historyToPly512(game);
   const fen = boardToFen(game.board);
   const reply = engine.handle({ id: 7, fen, history, sims: 4 });
   assert.ok('err' in reply, `expected err: turn_cap, got ${JSON.stringify(reply)}`);

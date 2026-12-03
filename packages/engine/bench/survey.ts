@@ -8,7 +8,7 @@
 //     opponent; this pass alone is capped (DEFAULT_TRANSITION_CAP = 20000,
 //     search.py:496) and checks the cap before each transition.
 
-import type { Game } from '../src/game.ts';
+import { playLegal, type Game } from '../src/game.ts';
 import { RepetitionRule } from '../src/repetition.ts';
 import { isTerminal, newGame } from './replay.ts';
 import type { BenchGame } from './replay.ts';
@@ -51,7 +51,7 @@ export function survey(game: Game, cap = DEFAULT_TRANSITION_CAP): SurveyResult {
   let decisive = 0;
   let rootWin: number | null = null;
   for (const action of legal) {
-    game.play(action);
+    playLegal(game, action);
     decisive++;
     const won = isTerminal(game) && winner(game) === mover;
     game.undo();
@@ -70,7 +70,7 @@ export function survey(game: Game, cap = DEFAULT_TRANSITION_CAP): SurveyResult {
       truncated = true;
       break;
     }
-    game.play(action);
+    playLegal(game, action);
     spent++;
     if (!isTerminal(game)) {
       for (const reply of legalActions(game)) {
@@ -78,7 +78,7 @@ export function survey(game: Game, cap = DEFAULT_TRANSITION_CAP): SurveyResult {
           truncated = true;
           break;
         }
-        game.play(reply);
+        playLegal(game, reply);
         spent++;
         const refutes = isTerminal(game) && winner(game) === opponent;
         game.undo();
