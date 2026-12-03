@@ -1,7 +1,7 @@
 // Issue #5 (Search, review of the bias reset): the bias table is capped
-// within a game. Before each real search the engine drops entries past
-// BIAS_TABLE_CAP, lowest `gen` (update count) first, ties by insertion order.
-// A gen-0 entry was never updated, so dropping one changes nothing. Fake
+// within a game. Before each real or ponder search the engine drops entries
+// past BIAS_TABLE_CAP: never-updated (gen-0) entries first, oldest first, then
+// the least recently updated. Dropping a gen-0 entry changes nothing. Fake
 // evaluator throughout.
 
 import assert from 'node:assert/strict';
@@ -30,15 +30,29 @@ function entry(gen: number, weight = gen === 0 ? 0 : 1): BiasEntry {
   return { errSum: Float64Array.from(gen === 0 ? [0, 0, 0] : [0.1 * gen, -0.2, 0.05]), weightSum: weight, gen };
 }
 
-test('evictToCap drops the lowest gen first, ties by insertion order, down to exactly the cap', () => {
+test('evictToCap drops never-updated entries first, then the least recently written, down to exactly the cap', () => {
+  const zero = new Float64Array(3);
+  const write = (b: SubtreeValueBias, key: number): void => {
+    b.update({ key, contribution: zero, weight: 0, gen: 0, delta: Float64Array.from([0.1, 0, -0.1]), newWeight: 1 });
+  };
   const bias = freshTable();
-  const gens = [2, 0, 1, 0, 3, 1, 0, 1];
-  gens.forEach((gen, key) => bias.entries.set(key, entry(gen)));
+  for (let key = 0; key < 8; key++) bias.generation(key);
+  // Keys 1 and 3 updated early and often; 5, then 7, once each, later; 1
+  // once more between them. The rest are never-updated placeholders.
+  for (let i = 0; i < 6; i++) {
+    write(bias, 1);
+    write(bias, 3);
+  }
+  write(bias, 5);
+  write(bias, 1);
+  write(bias, 7);
   assert.equal(bias.evictToCap(10), 0, 'under the cap: nothing dropped');
   assert.equal(bias.evictToCap(5), 3);
-  assert.deepEqual(bias.keys(), [0, 2, 4, 5, 7], 'the three gen-0 entries went first');
+  assert.deepEqual(bias.keys(), [1, 3, 5, 6, 7], 'the three oldest placeholders went first');
   assert.equal(bias.evictToCap(3), 2);
-  assert.deepEqual(bias.keys(), [0, 4, 7], 'then the two earliest gen-1 entries');
+  assert.deepEqual(bias.keys(), [1, 5, 7], 'then the last placeholder, then 3 (written least recently, count 6)');
+  assert.equal(bias.evictToCap(2), 1);
+  assert.deepEqual(bias.keys(), [1, 7], 'then 5, written before the last update of 1');
 });
 
 test('dropping gen-0 entries changes no later read, generation or update', () => {

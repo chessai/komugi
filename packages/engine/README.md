@@ -258,12 +258,14 @@ counts as an analysis). A host that sends the worker a second `init` with
 another model, or that lands on another backend, also clears the table:
 its corrections were learned against the old network's outputs.
 
-Within a game the table is capped at 50,000 entries, about 17 MB. Before each move's search the engine drops the entries past
-the cap that were updated least often. Entries that were never updated go
-first, and dropping those changes nothing. Below `awakened` a typical game
-never reaches the cap. Once the cap drops entries that hold corrections,
-replies later in that game can differ from the Python reference engine,
-which never drops any.
+Within a game the table is capped at 50,000 entries, about 17 MB. Before
+each search (pondering included) the engine drops entries until the table
+is back at the cap: first entries that were never updated, oldest first,
+then the entries whose last update is oldest, however often they were
+updated before. Dropping a never-updated entry changes nothing. Below
+`awakened` a typical game never reaches the cap. Once the cap drops entries
+that hold corrections, replies later in that game can differ from the
+Python reference engine, which never drops any.
 
 ## Analysis, stop, and progress
 

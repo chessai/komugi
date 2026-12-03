@@ -144,8 +144,9 @@ export const ANALYSIS_DEFAULT_NODE_CEILING = 20_000;
 export const ANALYSIS_MAX_NODE_CEILING = 80_000;
 
 // The bias table's cap within a game: before each real or ponder search the
-// engine drops entries past it (`SubtreeValueBias.evictToCap`: lowest update count
-// first, so never-updated placeholders go first and change nothing). Sized
+// engine drops entries past it (`SubtreeValueBias.evictToCap`: never-updated
+// placeholders first, which changes nothing, then the least recently
+// updated). Sized
 // from the fake-evaluator measurements: a search adds about 61/247/458/835
 // entries at casual/focused/sharp/awakened, about 40% of them placeholders,
 // at about 340 bytes each. 50,000 entries (about 17 MB) is never reached in

@@ -27,6 +27,11 @@ let nextToken = 1;
 // its first write (`writable`). A snapshot therefore costs one Map copy, not
 // a copy of every entry, and no write on either side reaches the other. The
 // snapshot Map itself must never be written; `adopt` copies it.
+//
+// Recency (not in bias.py): `update` moves its key to the end of `entries`,
+// so the Map's order is creation order for never-updated entries and
+// last-update order for the rest; `share`/`adopt` keep it. Only
+// `evictToCap` reads it.
 export class SubtreeValueBias {
   freeProp: number;
   weightFloor: number;
@@ -117,7 +122,15 @@ export class SubtreeValueBias {
       throw new Error(`a non-finite subtree-value-bias update for key ${key}: new_weight=${newWeight}`);
     }
     const existing = this.entries.get(key);
-    const stored = existing === undefined ? this.insert(key) : this.writable(key, existing);
+    let stored: BiasEntry;
+    if (existing === undefined) {
+      stored = this.insert(key);
+    } else {
+      stored = this.writable(key, existing);
+      // Last-update order: move the key to the end.
+      this.entries.delete(key);
+      this.entries.set(key, stored);
+    }
 
     const scale = Math.pow(this.freeProp, stored.gen - gen);
     for (let i = 0; i < WDL; i++) stored.errSum[i]! -= scale * contribution[i]!;
@@ -156,33 +169,31 @@ export class SubtreeValueBias {
     this.entries.clear();
   }
 
-  // Not in bias.py: drops entries until at most `max` remain, lowest `gen`
-  // (update count) first, ties in insertion order; returns how many went. A
-  // gen-0 entry was never updated (zero weight and error), so `read`,
-  // `generation` and `update` treat its key exactly as a missing one and
-  // dropping it changes nothing. Call only between searches: a node holding
-  // a contribution to a dropped gen>0 entry would remove it from a fresh one.
+  // Not in bias.py: drops entries until at most `max` remain and returns how
+  // many went: first never-updated (gen-0) entries, oldest first, then the
+  // entries whose last update is oldest, whatever their update count. A
+  // gen-0 entry has zero weight and error, so `read`, `generation` and
+  // `update` treat its key exactly as a missing one and dropping it changes
+  // nothing. Recency over count past that: each update scales an entry's sum
+  // by freeProp (0.8), so after ten updates it already holds about 90% of the
+  // weight it can ever reach, while an entry not written for a long time
+  // covers move pairs the game has left. Call only between searches: a node holding a contribution to a
+  // dropped gen>0 entry would remove it from a fresh one.
   evictToCap(max: number): number {
     const excess = this.entries.size - max;
     if (excess <= 0) return 0;
-    const counts = new Map<number, number>();
-    for (const stored of this.entries.values()) counts.set(stored.gen, (counts.get(stored.gen) ?? 0) + 1);
-    // Every entry below `threshold` goes, plus the first `atThreshold` at it.
-    let threshold = 0;
-    let atThreshold = excess;
-    for (const gen of [...counts.keys()].sort((a, b) => a - b)) {
-      const count = counts.get(gen)!;
-      threshold = gen;
-      if (atThreshold <= count) break;
-      atThreshold -= count;
-    }
+    let left = excess;
     for (const [key, stored] of this.entries) {
-      if (stored.gen < threshold) {
+      if (left === 0) break;
+      if (stored.gen === 0) {
         this.entries.delete(key);
-      } else if (stored.gen === threshold && atThreshold > 0) {
-        this.entries.delete(key);
-        atThreshold -= 1;
+        left -= 1;
       }
+    }
+    for (const key of this.entries.keys()) {
+      if (left === 0) break;
+      this.entries.delete(key);
+      left -= 1;
     }
     return excess;
   }
