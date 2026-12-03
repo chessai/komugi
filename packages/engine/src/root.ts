@@ -11,12 +11,13 @@ import { decodeAction } from './actions.ts';
 import type { Board } from './board.ts';
 import { ADVANCED_POSITION } from './constants.ts';
 import { boardFromFen, boardToFen, canonicalFen } from './fen.ts';
-import { Game } from './game.ts';
+import { Game, playLegal } from './game.ts';
 import { resolveMoveDescriptor, type MoveDescriptor, type MoveHistoryEntry } from './move_io.ts';
 import { canonicalMove, DEFAULT_RULES_PROFILE, legalSet, RepetitionRule, type RulesProfile } from './repetition.ts';
 import { toRulesConfig } from './rules_config.ts';
 import type { RulesConfig } from './rules_config.ts';
 import { buildSan, resolveSan } from './san.ts';
+import { isGameOver } from './terminal.ts';
 
 export type HistoryStamp = 'absent' | 'present' | 'mismatch';
 
@@ -58,6 +59,15 @@ function resolveHistoryEntry(board: Board, entry: unknown): number {
 // those three knobs is off its komugi/gungijs default, so such a move throws
 // here (caught by `rootGame`, which falls back to the FEN path with stamp
 // 'mismatch') instead of being accepted -- for both entry types.
+// A history that goes on after the game has ended by the rules (mate,
+// stalemate, fourfold repetition, insufficient material, a captured Marshal)
+// throws HistoryPastEndError, which `rootGame` does not turn into a FEN
+// fallback: there is no move to search in a finished game. The ply cap is
+// left to the engine, which answers `turn_cap` for any root at or past it.
+// Those two checks are exactly what Game.play would check before playing, so
+// the replay plays with playLegal and does not repeat them.
+class HistoryPastEndError extends Error {}
+
 function replayEntries(
   history: readonly unknown[],
   start: string = ADVANCED_POSITION,
@@ -69,14 +79,19 @@ function replayEntries(
   const sanHistory: string[] = [];
   const checkLegalSet =
     config.selfExposureFilter || config.archerElbowBlocking || config.tacticianBetrayalMode === 'all-or-nothing';
-  for (const entry of history) {
+  for (let ply = 0; ply < history.length; ply++) {
+    const entry = history[ply];
+    const drafting = game.board.draftW !== 0 || game.board.draftB !== 0;
+    if (!drafting && isGameOver(game.board, game.repetitionCount(), config)) {
+      throw new HistoryPastEndError(`history continues after the game ended at ply ${ply}: ${String(entry)}`);
+    }
     const action = resolveHistoryEntry(game.board, entry);
     const { struct } = decodeAction(game.board, action);
     if (checkLegalSet && !legalSet(game.board, config).has(canonicalMove(struct))) {
       throw new Error(`history move outside ligungi legal set: ${String(entry)}`);
     }
     sanHistory.push(buildSan(game.board, struct));
-    game.play(action);
+    playLegal(game, action);
   }
   return { game, sanHistory };
 }
@@ -143,6 +158,8 @@ export function historyKey(
 //     path again, stamp mismatch. A wrong history costs the search its
 //     repetition awareness; trusting one would search the wrong position,
 //     which is worse.
+// Except a history that goes on after the game ended (replayEntries): that
+// throws, and the engine answers it with an error reply.
 // `start` (KOM-1104) is the FEN the history replays from; absent keeps every
 // existing caller byte-identical (gameFromHistory's own ADVANCED_POSITION
 // default). The mode digit and hands the replay ends up with come from
@@ -174,7 +191,8 @@ export function rootGame(
       throw new Error(`the history replays to ${replayedFen}, not to ${fen}`);
     }
     return { game: replayed.game, stamp: HISTORY_PRESENT, sanHistory: replayed.sanHistory };
-  } catch {
+  } catch (error) {
+    if (error instanceof HistoryPastEndError) throw error;
     return {
       game: new Game(boardFromFen(fen), RepetitionRule.FULL, 1, effectiveRules),
       stamp: HISTORY_MISMATCH,

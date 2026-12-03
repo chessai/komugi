@@ -14,6 +14,7 @@ import type { MlhBatchEvaluator } from '../src/batch_evaluator.ts';
 import type { WorkerAnalyzeRequest, WorkerReply, WorkerRequest } from '../src/protocol.ts';
 import { rootGame } from '../src/root.ts';
 import { sanRecords } from '../src/san.ts';
+import { historyToPly512 } from './support/history_to_cap.ts';
 import { boardFromFen, boardToFen } from '../src/fen.ts';
 import { Game } from '../src/game.ts';
 import { RepetitionRule } from '../src/repetition.ts';
@@ -225,14 +226,7 @@ test('(h) a history reaching the ply cap gives err: turn_cap, and the next queue
   const engine = new WorkerEngine();
   const evaluator = fakeBatchEvaluator();
   const game = new Game(boardFromFen(ADVANCED_POSITION), RepetitionRule.PLACEMENT);
-  const history: string[] = [];
-  for (let i = 0; i < 512; i++) {
-    const records = sanRecords(game.board);
-    assert.ok(records.length > 0, `no legal move at ply ${i}`);
-    const { id, san } = records[0];
-    history.push(san);
-    game.play(id);
-  }
+  const history = historyToPly512(game);
   const fen = boardToFen(game.board);
   const request: WorkerRequest = { id: 'h1', fen, history, sims: 4 };
   const reply = await engine.handleFast(request, evaluator);

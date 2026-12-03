@@ -138,11 +138,13 @@ export function draftRootMask(
   return masked;
 }
 
-// Search-internal (not exported by the package entry points): plays an id the
-// caller took from this game's own validMoves(), without play()'s re-check
-// under the game's rules. Every profile's legal set is a subset of the
-// default move set and an id names the same record in both, so decoding
-// under the default gives the same result at the search's old cost.
+// Internal (not exported by the package entry points): plays an id the
+// caller already knows is legal here -- the search's ids come from this
+// game's own validMoves(), and root.ts's history replay checks the game is
+// not over and the move is in the rules' legal set -- without play()'s
+// re-checks of both. Every profile's legal set is a subset of the default
+// move set and an id names the same record in both, so decoding under the
+// default gives the same result at the search's old cost.
 export let playLegal: (game: Game, actionId: number) => void;
 
 export class Game {
@@ -296,11 +298,22 @@ export class Game {
     return [...override] as [number, number, number];
   }
 
+  // Whether winState() has decided the game, for any reason, without asking
+  // the scoreTerminal hook (which only rescores a decided game).
+  private isOver(): boolean {
+    if (this.config.plyCap !== null && this.turns >= this.config.plyCap) return true;
+    if (this.board.draftW || this.board.draftB) return false;
+    return isGameOver(this.board, this.repetitionCount(), this.config);
+  }
+
   // Port of Game.play_action (game.py:538-560), with an undo snapshot pushed
   // before the mutation (section 3: make/unmake instead of clone). The id is
   // decoded under this game's own rules: a move outside its legal set throws
-  // and leaves the game unchanged.
+  // and leaves the game unchanged, and so does any move once the game is over
+  // (game.py's play_action does not check that; the reference Gungi.move,
+  // api.py, does, through moves() returning nothing once is_game_over()).
   play(actionId: number): void {
+    if (this.isOver()) throw new Error(`No legal move for action ${actionId}`);
     this.applyRecord(decodeAction(this.board, actionId, this.config).struct);
   }
 
