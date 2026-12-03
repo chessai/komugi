@@ -127,20 +127,31 @@ for (const [name, emitter] of [
   });
 }
 
-test('an outer callback that throws leaves the emitters usable', () => {
-  const board = boardFromFen('4m4/9/9/9/4g4/9/9/4J4/4M4 D1/d1 w 3 - 9');
+// The inner call's own callback throws a host error part-way through, on
+// another board and under other rules; the outer callback catches it and the
+// outer call carries on. The inner call must leave the outer call's state as
+// it found it on that exit path too (each call re-initialises the state on
+// entry, so a later top-level call would not notice).
+test('an inner call whose callback throws restores the outer call, which then emits every move', () => {
+  const outerBoard = boardFromFen('4m4/9/9/9/4g4/9/9/4J4/4M4 D1/d1 w 3 - 9');
+  const innerBoard = boardFromFen('3m5/9/9/2g6/9/9/9/3R5/3M5 N1/r1 b 3 - 12');
   const stop = new Error('stop');
   for (const emitter of [forEachBoardMove, forEachArataMove]) {
-    const alone = run(emitter, board, 'ligungi');
-    assert.throws(
-      () =>
-        emitter(board, () => {
-          run(emitter, board, 'komugi', () => {
-            throw stop;
-          });
-        }, 'ligungi'),
-      (e) => e === stop,
-    );
-    assert.deepEqual(run(emitter, board, 'ligungi'), alone);
+    const alone = run(emitter, outerBoard, 'ligungi');
+    let caught = 0;
+    const nested = run(emitter, outerBoard, 'ligungi', () => {
+      let n = 0;
+      try {
+        emitter(innerBoard, () => {
+          n += 1;
+          if (n === 2) throw stop;
+        }, 'komugi');
+      } catch (e) {
+        if (e !== stop) throw e;
+        caught += 1;
+      }
+    });
+    assert.deepEqual(nested, alone, `the outer call emitted ${nested.length} of ${alone.length} moves`);
+    assert.equal(caught, alone.length, 'every inner call should have thrown');
   }
 });
