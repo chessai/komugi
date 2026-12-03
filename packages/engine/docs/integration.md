@@ -82,7 +82,11 @@ then multi-threaded wasm, then single-threaded wasm, falling back down the
 ladder on each step's failure. The wasm pair
 (`ort-wasm-simd-threaded.{mjs,wasm}`) feeds every wasm step; the
 `--webgpu` pair (`ort-wasm-simd-threaded.asyncify.{mjs,wasm}`) feeds the
-WebGPU step only, and is only copied when the CLI is run with `--webgpu`.
+WebGPU step only, and is only copied when the CLI is run with `--webgpu`;
+without it the WebGPU step is skipped and no adapter is requested. A
+WebGPU step that does not answer within 10 s falls back to wasm, and that
+choice is kept for one day instead of the usual 30 (the engine README's
+hosting notes say what the 10 s covers).
 Multi-threaded wasm needs both the page that creates the worker to be
 cross-origin isolated (Optional COOP/COEP, above) and the bundler's
 extern-wasm condition (Bundler configuration, below): without cross-origin

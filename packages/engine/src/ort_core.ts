@@ -30,6 +30,7 @@ export interface OrtTensorLike {
 }
 export interface OrtSession {
   run(feeds: Record<string, unknown>): Promise<Record<string, OrtTensorLike>>;
+  release?(): Promise<void>;
 }
 export interface OrtModule {
   env: {
@@ -179,6 +180,9 @@ function wrapSession(raw: OrtSession): OrtSession {
         throw new BackendError(error instanceof Error ? error.message : String(error));
       }
     },
+    async release(): Promise<void> {
+      await raw.release?.();
+    },
   };
 }
 
@@ -197,7 +201,7 @@ function probeSessionOf(session: OrtSession, ort: OrtModule, obsShape: readonly 
 // host-supplied `ortAssets` URLs, loading each kind's module (and building
 // its one InferenceSession, from `modelBytes`) at most once, lazily, only
 // when that kind is actually requested. WebGPU is never loaded unless
-// `createWebgpu`/`createBatchBackend('webgpu')` is called, and asking for it
+// `loadWebgpu`/`createWebgpu`/`createBatchBackend('webgpu')` is called, and asking for it
 // without `ortAssets.webgpu` rejects with a `BackendError` instead of
 // calling `loadOrt` at all -- the engine's fallback ladder (`engine.ts`)
 // walks to wasm on exactly that error.
@@ -211,12 +215,15 @@ export function makeOrtBackend(opts: {
   ortLogSeverityLevel?: number;
 }): { sessionFactory: SessionFactory; createBatchBackend: (backend: BackendKind, threads: number) => Promise<MlhBatchEvaluator> } {
   let currentThreads = 1;
+  const modules = new Map<BackendKind, Promise<OrtModule>>();
   const built = new Map<BackendKind, Promise<{ mod: OrtModule; session: OrtSession }>>();
 
-  function getBuilt(kind: BackendKind): Promise<{ mod: OrtModule; session: OrtSession }> {
-    let promise = built.get(kind);
+  // `loadOrt` + asset wiring for one kind, at most once: the part the
+  // probe's WebGPU timeout does not count (SessionFactory.loadWebgpu).
+  function getModule(kind: BackendKind): Promise<OrtModule> {
+    let promise = modules.get(kind);
     if (promise === undefined) {
-      promise = (async (): Promise<{ mod: OrtModule; session: OrtSession }> => {
+      promise = (async (): Promise<OrtModule> => {
         const assets = kind === 'webgpu' ? opts.ortAssets.webgpu : opts.ortAssets.wasm;
         if (assets === undefined) {
           throw new BackendError('makeOrtBackend: webgpu backend requested but ortAssets.webgpu was not supplied');
@@ -226,6 +233,18 @@ export function makeOrtBackend(opts: {
         // wasmPaths/proxy/numThreads set before this kind's first `create`.
         mod.env.wasm.wasmPaths = { mjs: assets.mjs, wasm: assets.wasm };
         mod.env.wasm.proxy = false;
+        return mod;
+      })();
+      modules.set(kind, promise);
+    }
+    return promise;
+  }
+
+  function getBuilt(kind: BackendKind): Promise<{ mod: OrtModule; session: OrtSession }> {
+    let promise = built.get(kind);
+    if (promise === undefined) {
+      promise = (async (): Promise<{ mod: OrtModule; session: OrtSession }> => {
+        const mod = await getModule(kind);
         mod.env.wasm.numThreads = currentThreads;
         const rawSession = await mod.InferenceSession.create(opts.modelBytes, {
           executionProviders: [kind],
@@ -236,6 +255,20 @@ export function makeOrtBackend(opts: {
       built.set(kind, promise);
     }
     return promise;
+  }
+
+  // `release` (used by the probe on a WebGPU session it gave up on) frees
+  // the ORT session and forgets it, so a later request builds a new one.
+  async function builtProbeSession(kind: BackendKind): Promise<ProbeSession> {
+    const promise = getBuilt(kind);
+    const { mod, session } = await promise;
+    return {
+      ...probeSessionOf(session, mod, opts.obsShape),
+      async release(): Promise<void> {
+        if (built.get(kind) === promise) built.delete(kind);
+        await session.release?.();
+      },
+    };
   }
 
   const sessionFactory: SessionFactory = {
@@ -252,13 +285,10 @@ export function makeOrtBackend(opts: {
         }).catch(() => undefined);
       }
     },
-    async createWebgpu(): Promise<ProbeSession> {
-      const { mod, session } = await getBuilt('webgpu');
-      return probeSessionOf(session, mod, opts.obsShape);
-    },
-    async createWasm(): Promise<ProbeSession> {
-      const { mod, session } = await getBuilt('wasm');
-      return probeSessionOf(session, mod, opts.obsShape);
+    createWebgpu: () => builtProbeSession('webgpu'),
+    createWasm: () => builtProbeSession('wasm'),
+    async loadWebgpu(): Promise<void> {
+      await getModule('webgpu');
     },
   };
 

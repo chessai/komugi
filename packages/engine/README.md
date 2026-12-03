@@ -85,7 +85,8 @@ Once the worker is running, initialize it with an `init` message carrying:
   `request.modelBytes` and check its SHA-256 the same way.
 - `ortAssets` — the `onnxruntime-web` build files the host serves:
   `{ wasm: { mjs, wasm }, webgpu?: { mjs, wasm } }`. The `webgpu` build is
-  loaded lazily, only if a WebGPU backend is actually selected.
+  loaded lazily, only when WebGPU is probed or selected. Without `webgpu`
+  the worker never asks the browser for a WebGPU adapter.
 
 After a successful `init`, send search requests as ordinary worker
 messages; replies come back on the same channel.
@@ -487,6 +488,16 @@ failure, typed or not, comes back as a reply on the same channel.
   `probeRecord` and start a *new* worker with `maxThreads: 1` — the failed
   worker cannot usefully retry itself, since the wasm runtime only reads
   its thread count once per worker.
+- A WebGPU adapter request, or a WebGPU session start (creation, warm-up
+  and the probe's timing runs), that does not finish within 10 s counts as
+  a WebGPU failure: `init` continues on wasm in the same worker. Importing
+  the WebGPU build of `onnxruntime-web` does not count toward the 10 s;
+  session creation does, including `onnxruntime-web`'s own fetch of the
+  WebGPU `.wasm`. The reply's `probeRecord` is then flagged
+  `webgpuTimedOut` and keeps later starts on wasm (without asking for the
+  adapter again, if that was the step that stalled) for one day, after
+  which WebGPU is tried again; records without the flag keep their 30-day
+  lifetime. A rejecting adapter request counts as "no adapter".
 
 ## Developing
 
