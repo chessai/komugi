@@ -105,6 +105,8 @@ A workflow in this repository verifies each release's files and attests
 them. [CONTRIBUTING.md](CONTRIBUTING.md#verifying-a-model-release) shows how
 to check a downloaded file with `gh attestation verify`, and
 [what an attestation does and does not prove](CONTRIBUTING.md#making-a-model-release).
+Report a released file that does not match its card, or a way past the
+release verification, privately ([SECURITY.md](./SECURITY.md)).
 
 ## Comparing against an earlier engine
 

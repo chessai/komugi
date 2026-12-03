@@ -291,3 +291,6 @@ done
 Each file passes if GitHub holds an attestation for its sha256 signed by
 that workflow running on `main` of `chessai/komugi`. The engine itself
 checks the `.onnx` against the sha256 in the card when it loads the model.
+A released file that fails these checks or does not match its card, or a way
+to get such a file past the release verification, is a security report:
+send it privately as [SECURITY.md](SECURITY.md) describes, not as an issue.

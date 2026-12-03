@@ -30,12 +30,21 @@ In scope:
   the worker, a model card) that runs code, escapes the worker or exhausts
   memory, or a `komugi-assets` run that writes outside the target
   directory.
-- The published model assets: the `.onnx` model, its `.card.json` and
-  `models.json` on GitHub Releases. For example, an asset that does not
-  match the hashes its card and the release state.
+- The published model assets on GitHub Releases: the `.onnx` model, its
+  `.card.json`, `models.json`, the `<id>.pt` PyTorch weights (a pickle; see
+  the README's "Model releases") and the `LICENSE`. For example, an asset
+  that does not match the hashes its card and the release state, or a `.pt`
+  whose pickle names anything beyond tensors and plain data.
+- The release verification: `tools/check_release_pt.py`,
+  `ci/release/verify-model-release.sh` and `verify-model-release.mjs`, and
+  the `attest-model-release` workflow. For example, a way to get a file
+  past them, and attested, that does not match its card, or a `.pt` that
+  passes `check_release_pt.py` yet runs code when loaded. A way past
+  `torch.load(..., weights_only=True)` itself belongs with PyTorch: report
+  it upstream, and tell us privately too if a published `.pt` is affected.
 
-Out of scope: the Python training and search code in this repository, which
-is not published as a package (report problems with it as ordinary issues);
-vulnerabilities in `onnxruntime-web` or other dependencies themselves (report
-them upstream, unless the problem is how this package uses them); and sites
-that embed the engine (report those to the site).
+Out of scope: the rest of the Python training and search code in this
+repository, which is not published as a package (report problems with it as
+ordinary issues); vulnerabilities in `onnxruntime-web` or other dependencies
+themselves (report them upstream, unless the problem is how this package uses
+them); and sites that embed the engine (report those to the site).
