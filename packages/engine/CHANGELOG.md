@@ -4,6 +4,9 @@
 
 - The ponder cache keeps only the current ponder session (at most `k` entries). It used to keep the search tree of
   every reply the engine did not predict for the life of the worker, tens of MB per move. (#1)
+- Pondering no longer blocks the worker on single-threaded wasm. A ponder search now yields to the worker's message
+  loop before each batch, so a move request that arrives while the engine is pondering stops it after the current
+  batch instead of waiting for the whole ponder search, which could make the move time out. (#2)
 
 ## 0.1.2
 

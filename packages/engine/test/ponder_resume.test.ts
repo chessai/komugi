@@ -47,15 +47,26 @@ function fakeBatchEvaluator(): MlhBatchEvaluator {
 // `open()` resolves it -- used to hold a resumed ponder's first evaluator
 // call in flight so a real request's abort can be observed landing on it,
 // rather than racing a fake evaluator that always resolves instantly.
-function gatedBatchEvaluator(): { evaluator: MlhBatchEvaluator; close: () => void; open: () => void } {
+function gatedBatchEvaluator(): {
+  evaluator: MlhBatchEvaluator;
+  close: () => void;
+  open: () => void;
+  held: () => number;
+} {
   const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
   let gate: Promise<void> | null = null;
   let release: (() => void) | null = null;
+  let held = 0;
   return {
     evaluator: async (states) => {
-      if (gate !== null) await gate;
+      if (gate !== null) {
+        held += 1;
+        await gate;
+        held -= 1;
+      }
       return states.map((state) => leaf(state));
     },
+    held: () => held,
     close: () => {
       gate = new Promise((resolve) => {
         release = resolve;
@@ -245,6 +256,9 @@ test('a real request during a resumed ponder aborts it with no trace', async () 
   const standing = standingAfter(BASE.history, reply1.san);
   const resumed = engine.handlePonderNow(ponderNowRequest('pn1', standing));
   assert.equal(resumed.started, true, JSON.stringify(resumed));
+  // The session's first batch follows one macrotask yield.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(gated.held(), 1, 'expected the resumed ponder`s first batch held on the gate');
 
   // A real request arrives while the resumed ponder's batch is still
   // pending on the gate -- it must abort the ponder first (synchronously,

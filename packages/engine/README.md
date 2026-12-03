@@ -387,8 +387,9 @@ checked between batches of evaluator calls — not a bound on the full
 round-trip time of a reply. A reply's wall time can exceed `capMs` by:
 
 - *before the cap starts:* time spent queued behind other work (including
-  an in-flight ponder search), replaying history, and — on a worker's first
-  request — the one-time backend probe during `init`.
+  the one batch of evaluator calls a ponder search has in flight), replaying
+  history, and — on a worker's first request — the one-time backend probe
+  during `init`.
 - *inside the capped window but never checked against the cap:* the root
   evaluation, and the batch of evaluator calls already in flight when the
   cap is reached (at most one evaluator call's worth of extra time).
