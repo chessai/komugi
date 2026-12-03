@@ -1,6 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+Fixes for the issues filed against 0.1.2 (#1 to #6) and the follow-ups from their review, mostly for pages that keep
+one `KomugiClient` across games on single-threaded wasm. Upgrade the page and the worker together, as always.
+
+### Upgrading from 0.1.x
+
+- Node 22.18 or later on Node 22, or 23.6 or later, for the package's Node tooling (`engines`); the engine itself
+  still runs in the browser.
+- `onnxruntime-web` must be 1.31.x (peer range `~1.31.1`).
+- `makeOrtSessionFactory` given a model URL now requires `options.sha256`, or takes bytes you have verified.
+- `new KomugiClient(...)` throws a `RangeError` for a timer option outside its range, and for a `threadsTimeoutMs`
+  that is not below `initTimeoutMs`. `play()` rejects a `maxMs` that is not finite or is above 2147483647.
+  The worker fails an `init` whose `threadsTimeoutMs` is outside 1 to 2147483647 ms.
+- `stop()` with nothing pending now ends the worker's pondering and drops its results and the game's bias table: call
+  it when abandoning a game, not between moves of a game that continues. `stop()` while a play is waiting for the
+  worker to start no longer ends the start-up, and `stop()` and `retry()` after `dispose()` do nothing.
+- Send `history` with every play: the search's bias table is cleared when a new game starts, and a takeback counts as
+  one.
+- New worker message `ponderAbandon`; new worker replies `{ id: null, err }` (`WorkerUnreadableReply`); new
+  `ponderNow` reasons `already_pondered` and `search_pending`. A host's own messages to the worker must not use the
+  engine's message `type`s.
+- `validateFen` (and so `parseFen`, `canonicalFen`, `boardFromFen` and play requests) rejects FENs that contradict
+  themselves. `Game.play` checks moves under the game's own rules profile and rejects every move once the game has
+  ended by the rules; a play request whose `history` goes on past the end is searched without it.
+- A model download without a size in its card is limited to 128 MiB.
+
+### Changes
 
 - The ponder cache keeps only the current ponder session (at most `k` entries). It used to keep the search tree of
   every reply the engine did not predict for the life of the worker, tens of MB per move. (#1)
