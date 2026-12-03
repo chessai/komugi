@@ -35,18 +35,17 @@ diagnostics.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Any, Final
-
-# Before the engine is imported: ``Game`` reads ``GUNGI_MODE`` for its start
-# mode, and every FEN below is an advanced-mode position.
-os.environ.setdefault("GUNGI_MODE", "advanced")
 
 import numpy as np
 import numpy.typing as npt
 import pytest
 
+# Every root here is built from an explicit FEN, never a bare ``Game()``, so
+# nothing depends on GUNGI_MODE. Setting it at import would leak it to every
+# later test and every process they spawn (collection imports all modules
+# first); tests/test_import_time_environ.py holds that line.
 from komugi.engine.cyboard import board_from_fen
 from komugi.engine.fen import ADVANCED_POSITION
 from komugi.engine.game import Game
@@ -395,10 +394,9 @@ def test_the_exhaustive_scan_skips_the_draft() -> None:
 
     The root is built from :data:`~komugi.engine.fen.ADVANCED_POSITION` rather
     than from a bare ``Game()``: ``engine/game.py`` reads ``GUNGI_MODE`` **once,
-    at import**, so in a full-suite run -- where something imported the engine
-    before this module's ``setdefault`` -- ``Game()`` is the *intro* start, which
-    has no draft and would make this a test of nothing. The FEN is the same
-    position and depends on no environment.
+    at import**, and with it unset (as in the suite) ``Game()`` is the *intro*
+    start, which has no draft and would make this a test of nothing. The FEN is
+    the same position and depends on no environment.
     """
     start = root_state(ADVANCED_POSITION)
     assert start.game.in_draft(0) and start.game.in_draft(1)

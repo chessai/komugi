@@ -4,7 +4,8 @@
 // children of their own -- and bench.test.ts, a machine-dependent timing
 // floor already excluded from the "test" script) runs to green with no
 // Python interpreter reachable at all, and the only skips in that run are
-// the pinned ONNX-model cases. Folds in what used to be a separate
+// the pinned ONNX-model cases (plus the two tsc-backed type checks when no
+// TypeScript compiler can be found, see EXPECTED_SKIPS). Folds in what used to be a separate
 // allowed_skips.test.ts (N4): both spawned the identical child, so one
 // child run now carries both assertions.
 
@@ -17,6 +18,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { cleanEnv } from './fixture.ts';
+import { TSC_SKIP_REASON, TSC_TESTS, resolveTsc } from './support/tsc.ts';
 
 const ENGINE_DIR = fileURLToPath(new URL('..', import.meta.url));
 const TEST_DIR = fileURLToPath(new URL('.', import.meta.url));
@@ -58,6 +60,17 @@ const PINNED_SKIPS = new Map<string, string>([
   ],
 ]);
 
+// The tsc-backed type checks need a compiler. The child gets the one this
+// process resolves (support/tsc.ts) as KOM_TSC, since its PATH holds only
+// node; with none found here, those tests skip in the child too, and the pin
+// grows by exactly them. Inside `nix develop .#ci` KOM_TSC is always set; in
+// `.#test`, which has no typescript, the two tests skip.
+const TSC = resolveTsc();
+const EXPECTED_SKIPS = new Map<string, string>([
+  ...PINNED_SKIPS,
+  ...(TSC === null ? TSC_TESTS.map((name): [string, string] => [name, TSC_SKIP_REASON]) : []),
+]);
+
 // Top level only (test/pack/* is a directory, not a `*.test.ts` name, so it
 // is out of this glob by construction).
 function globFiles(): string[] {
@@ -88,7 +101,7 @@ test('AC1: the committed-fixture suite is python-free, and its only skips are th
   const pathDir = mkdtempSync(join(tmpdir(), 'kom1196-no-python-path-'));
   try {
     symlinkSync(process.execPath, join(pathDir, 'node'));
-    const env = cleanEnv({ PATH: pathDir, NODE_TEST_CONTEXT: undefined });
+    const env = cleanEnv({ PATH: pathDir, NODE_TEST_CONTEXT: undefined, KOM_TSC: TSC ?? undefined });
 
     // Vacuity guard: in the exact env the child below runs under, neither
     // python3 nor python can even be found, let alone run.
@@ -113,15 +126,15 @@ test('AC1: the committed-fixture suite is python-free, and its only skips are th
 
     const skips = skippedNamesAndReasons(output);
     const actualNames = [...skips.keys()].sort();
-    const expectedNames = [...PINNED_SKIPS.keys()].sort();
+    const expectedNames = [...EXPECTED_SKIPS.keys()].sort();
     assert.deepEqual(actualNames, expectedNames, `skip set diverged from the pin\n${output}`);
     for (const [name, reason] of skips) {
-      assert.equal(reason, PINNED_SKIPS.get(name), `${name}: unexpected skip reason "${reason}"`);
+      assert.equal(reason, EXPECTED_SKIPS.get(name), `${name}: unexpected skip reason "${reason}"`);
     }
     assert.match(
       output,
-      new RegExp(`^# skipped ${PINNED_SKIPS.size}$`, 'm'),
-      `child suite's skip count did not match the pin (${PINNED_SKIPS.size})\n${output}`,
+      new RegExp(`^# skipped ${EXPECTED_SKIPS.size}$`, 'm'),
+      `child suite's skip count did not match the pin (${EXPECTED_SKIPS.size})\n${output}`,
     );
   } finally {
     rmSync(pathDir, { recursive: true, force: true });

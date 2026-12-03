@@ -14,11 +14,15 @@ if [ "${1:-}" = "--dry-run" ] || [ "${PUBLISH_DRY_RUN:-}" = "1" ]; then
   dry_run=1
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# LICENSE: the weights' license text, the same file in every model release.
 assets=(
   "$RELEASE_DIR/$EXPECTED_ID.pt"
   "$RELEASE_DIR/$EXPECTED_ID.onnx"
   "$RELEASE_DIR/$EXPECTED_ID.card.json"
   "$RELEASE_DIR/models.json"
+  "$SCRIPT_DIR/model-release/LICENSE"
 )
 
 args=(release create "model-$EXPECTED_ID" "${assets[@]}" --title "$EXPECTED_ID")

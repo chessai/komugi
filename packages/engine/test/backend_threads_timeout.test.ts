@@ -222,7 +222,14 @@ test('a threaded create that succeeds (slowly) is unaffected: same record as wit
 
   assert.equal(resultWithTimeout.backend, resultWithoutOption.backend);
   assert.equal(resultWithTimeout.threads, resultWithoutOption.threads);
-  assert.deepEqual(resultWithTimeout.record.msPerPosition, resultWithoutOption.record.msPerPosition);
+  // msPerPosition holds measured wall-clock timings, so compare the record's shape (the same thread counts, each
+  // a finite, non-negative timing), not the milliseconds, which vary from run to run on a loaded machine.
+  const timedWith = resultWithTimeout.record.msPerPosition;
+  const timedWithout = resultWithoutOption.record.msPerPosition;
+  assert.deepEqual(Object.keys(timedWith).sort(), Object.keys(timedWithout).sort());
+  for (const ms of [...Object.values(timedWith), ...Object.values(timedWithout)]) {
+    assert.ok(Number.isFinite(ms) && ms >= 0, `msPerPosition must be a finite, non-negative timing, got ${ms}`);
+  }
 });
 
 test('a relayed cachedRecord for wasm at threads 4 whose create hangs fails threads-timeout, no re-probe', async () => {

@@ -1,0 +1,123 @@
+# CI for pull requests and pushes to main.
+#
+# Each job runs one repository script inside a Nix shell, the same command a contributor runs locally
+# (CONTRIBUTING.md), so a red job reproduces with that one line:
+#   engine:      nix develop .#ci -c bash ci/release/engine.sh       build, npm test, test:pack, strict typecheck,
+#                                                                    and the model-release verifier's tests
+#   python:      nix develop .#test -c bash ci/check.sh              Cython build, mypy --strict, pytest, stubtest (KOMUGI_SKIP_TIMING=1)
+#   engine-full: nix develop .#ci -c bash ci/release/engine-full.sh  test:full with the released model
+#   e2e:         nix develop .#ci -c bash ci/release/e2e.sh          the released model on the mock site, headless Chromium
+#   engine-node22: nix shell --inputs-from . nixpkgs-test#nodejs_22 nixpkgs-test#typescript -c bash ci/release/engine-node22.sh
+#                the default suite and komugi-assets' source fallback on Node 22, the oldest line engines admits
+# (the last two need MODEL_DIR, and e2e also MOCK_PUBLIC_DIR, set as below). They download the model named by
+# ci/release/released-model.json and check it against the sha256s committed there before using it.
+#
+# Read-only token, no secrets, nothing published. Pull requests from forks run the same jobs.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A newer push to a pull request cancels its running checks. On main a started run is not cancelled, but only
+  # the newest of the pushes waiting behind it runs (GitHub keeps one pending run per group).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  engine:
+    name: engine (build, test, pack, strict typecheck)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: ci/release/engine.sh
+        env:
+          # A 4-core runner is slower than a workstation; give the no-Python meta-test room (40 min, inside the
+          # job's 60).
+          KOM_NO_PYTHON_TIMEOUT_MS: '2400000'
+        run: nix develop .#ci -c bash ci/release/engine.sh
+
+  python:
+    name: python (ci/check.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: ci/check.sh
+        env:
+          # Leaves out the one timing_sensitive test (pyproject.toml): a wall-time ratio of four spawned workers
+          # plus a server, which a 4-vCPU runner cannot hold steady. It still runs in every local check.sh.
+          KOMUGI_SKIP_TIMING: '1'
+        run: nix develop .#test -c bash ci/check.sh
+
+  engine-full:
+    name: engine (test:full with the released model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: ci/release/engine-full.sh
+        env:
+          MODEL_DIR: ${{ runner.temp }}/model
+          KOM_NO_PYTHON_TIMEOUT_MS: '2400000'
+        run: nix develop .#ci -c bash ci/release/engine-full.sh
+
+  e2e:
+    name: mock-site e2e (released model, headless Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: ci/release/e2e.sh
+        env:
+          MODEL_DIR: ${{ runner.temp }}/model
+          MOCK_PUBLIC_DIR: ${{ runner.temp }}/public
+          E2E_LOG: ${{ runner.temp }}/e2e.jsonl
+        run: nix develop .#ci -c bash ci/release/e2e.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-log
+          path: ${{ runner.temp }}/e2e.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+
+  engine-node22:
+    name: engine on Node 22 (npm test's files, komugi-assets from source)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: ci/release/engine-node22.sh
+        # nodejs_22 from the flake's locked nixpkgs-test input (22.23.5 at this lock), no new input.
+        run: nix shell --inputs-from . nixpkgs-test#nodejs_22 nixpkgs-test#typescript -c bash ci/release/engine-node22.sh

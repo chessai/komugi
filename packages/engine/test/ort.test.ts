@@ -20,8 +20,13 @@ import { loadOrtSession } from './support/ort_node.ts';
 import { FULL_REGRESSION, assertNoStrayKomVars } from './fixture.ts';
 import { parsePlaneMapVersion } from '../src/rule_features.ts';
 import type { PlaneMapVersion } from '../src/rule_features.ts';
+import { maxAbsDelta, maxExcess } from './support/tolerance.ts';
 
 const ATOL = 1e-4; // the Python ONNX exporter's / the ORT benchmark's own fixed parity tolerance (KOM-1054/KOM-1056).
+// Plus a relative term, as in numpy's allclose (|got - want| <= ATOL + RTOL * |want|): a released network's policy
+// logits reach a few hundred, where 1e-4 is a handful of float32 ULPs and summation order alone exceeds it (the
+// released model needs 1.8e-7 against the reference evaluator). A NaN or infinite value never passes.
+const RTOL = 2e-6;
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -62,15 +67,6 @@ function decodeFloat32(base64: string, shape: readonly number[]): Float32Array {
   return data;
 }
 
-function maxAbsDelta(a: ArrayLike<number>, b: ArrayLike<number>): number {
-  let max = 0;
-  for (let i = 0; i < a.length; i++) {
-    const delta = Math.abs(a[i] - b[i]);
-    if (delta > max) max = delta;
-  }
-  return max;
-}
-
 test('ORT evaluator: TS observation matches the fixture bit for bit, ORT outputs agree within 1e-4', async (t) => {
   // KOM-1196 (golden-fixtures design section 3.4): no committed model, so
   // this runs only under the full-regression flag; a stray KOM_* without the
@@ -96,6 +92,9 @@ test('ORT evaluator: TS observation matches the fixture bit for bit, ORT outputs
   let worstPolicyDelta = 0;
   let worstWdlDelta = 0;
   let worstMovesLeftDelta = 0;
+  let worstPolicyExcess = -Infinity;
+  let worstWdlExcess = -Infinity;
+  let worstMovesLeftExcess = -Infinity;
 
   for (const pos of fixture.positions) {
     // The Python match server's own history path (its game_from_history,
@@ -125,14 +124,18 @@ test('ORT evaluator: TS observation matches the fixture bit for bit, ORT outputs
 
     worstPolicyDelta = Math.max(worstPolicyDelta, maxAbsDelta(raw.policy, wantPolicy));
     worstWdlDelta = Math.max(worstWdlDelta, maxAbsDelta(raw.wdl, wantWdl));
-    worstMovesLeftDelta = Math.max(worstMovesLeftDelta, Math.abs(raw.movesLeft - wantMovesLeft[0]));
+    worstMovesLeftDelta = Math.max(worstMovesLeftDelta, maxAbsDelta([raw.movesLeft], wantMovesLeft));
+    worstPolicyExcess = Math.max(worstPolicyExcess, maxExcess(raw.policy, wantPolicy, RTOL));
+    worstWdlExcess = Math.max(worstWdlExcess, maxExcess(raw.wdl, wantWdl, RTOL));
+    worstMovesLeftExcess = Math.max(worstMovesLeftExcess, maxExcess([raw.movesLeft], wantMovesLeft, RTOL));
   }
 
   console.log(
     `ort: positions=${fixture.positions.length} max|delta| policy=${worstPolicyDelta} ` +
       `wdl=${worstWdlDelta} moves_left=${worstMovesLeftDelta}`,
   );
-  assert.ok(worstPolicyDelta <= ATOL, `policy delta ${worstPolicyDelta} exceeds ${ATOL}`);
-  assert.ok(worstWdlDelta <= ATOL, `wdl delta ${worstWdlDelta} exceeds ${ATOL}`);
-  assert.ok(worstMovesLeftDelta <= ATOL, `moves_left delta ${worstMovesLeftDelta} exceeds ${ATOL}`);
+  const bound = `${ATOL} + ${RTOL} * |want|`;
+  assert.ok(worstPolicyExcess <= ATOL, `policy delta exceeds ${bound} (max|delta| ${worstPolicyDelta})`);
+  assert.ok(worstWdlExcess <= ATOL, `wdl delta exceeds ${bound} (max|delta| ${worstWdlDelta})`);
+  assert.ok(worstMovesLeftExcess <= ATOL, `moves_left delta exceeds ${bound} (max|delta| ${worstMovesLeftDelta})`);
 });

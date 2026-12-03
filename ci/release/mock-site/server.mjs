@@ -2,7 +2,11 @@
 // komugi release CI: the mock site's static file server (KOM-1221 design
 // docs/design/kom1221-release-ci.md section 4, section 9 unit 3). Plain
 // node:http, no dependencies. Run as:
-//   node ci/release/mock-site/server.mjs --root <dir> --port-file <file>
+//   node ci/release/mock-site/server.mjs --root <dir> --port-file <file> [--no-isolation]
+//
+// --no-isolation leaves out the COOP/COEP pair, so the page is not
+// cross-origin isolated and the engine runs single-threaded wasm, as on a
+// host that does not send those headers.
 //
 // Listens on 127.0.0.1:0 and writes the resolved port (digits only) to
 // <file> the moment it is listening (F17/G11a) -- a caller removes any
@@ -15,8 +19,11 @@ import path from 'node:path';
 function parseArgs(argv) {
   let root;
   let portFile;
+  let isolation = true;
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--root') {
+    if (argv[i] === '--no-isolation') {
+      isolation = false;
+    } else if (argv[i] === '--root') {
       root = argv[i + 1];
       i += 1;
     } else if (argv[i] === '--port-file') {
@@ -27,9 +34,9 @@ function parseArgs(argv) {
     }
   }
   if (root === undefined || portFile === undefined) {
-    throw new Error('server.mjs: usage: --root <dir> --port-file <file>');
+    throw new Error('server.mjs: usage: --root <dir> --port-file <file> [--no-isolation]');
   }
-  return { root: path.resolve(root), portFile: path.resolve(portFile) };
+  return { root: path.resolve(root), portFile: path.resolve(portFile), isolation };
 }
 
 // integration.md section 1's table, plus `.js` (esbuild's own bundle
@@ -48,22 +55,30 @@ const CONTENT_TYPES = {
 const IMMUTABLE_EXTENSIONS = new Set(['.mjs', '.wasm']);
 
 // Resolves strictly under `root`; anything that would escape it (`..`
-// traversal) is treated the same as a missing file, below.
+// traversal), or a malformed percent-encoding, is treated the same as a
+// missing file, below.
 function resolveUnderRoot(root, urlPath) {
-  const decoded = decodeURIComponent(urlPath.split('?')[0].split('#')[0]);
+  let decoded;
+  try {
+    decoded = decodeURIComponent(urlPath.split('?')[0].split('#')[0]);
+  } catch {
+    return null;
+  }
   const resolved = path.normalize(path.join(root, decoded));
   if (resolved !== root && !resolved.startsWith(root + path.sep)) return null;
   return resolved;
 }
 
 function main() {
-  const { root, portFile } = parseArgs(process.argv.slice(2));
+  const { root, portFile, isolation } = parseArgs(process.argv.slice(2));
 
   const server = http.createServer((req, res) => {
     // Section 2's optional pair, set on every response -- including HEAD
-    // and 404s -- never conditionally.
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    // and 404s -- unless the server runs with --no-isolation.
+    if (isolation) {
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    }
 
     const urlPath = req.url === '/' ? '/index.html' : (req.url ?? '/index.html');
     const filePath = resolveUnderRoot(root, urlPath);

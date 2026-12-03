@@ -12,7 +12,20 @@ npm install @komugi-ai/engine
 
 `onnxruntime-web` is an optional peer dependency, needed only if you use
 the neural search (the worker entry or the ORT helpers on the core entry).
-If you only need the rules entry, no peer dependency is required.
+If you only need the rules entry, no peer dependency is required. The
+supported range is `~1.31.1` (1.31.x from 1.31.1): that is the release the
+package is tested with, `komugi-assets` copies its runtime files by name,
+and the worker relies on its entry points and module shape.
+
+```sh
+npm install @komugi-ai/engine onnxruntime-web@~1.31.1
+```
+
+The engine itself runs in the browser. The `komugi-assets` command needs
+Node 22.18 or later on Node 22, or 23.6 or later (the package's `engines`
+range, `>=22.18.0 <23 || >=23.6.0`): run from a checkout with no build, it
+loads the TypeScript sources, which needs Node's type stripping, on by
+default from those versions. CI tests Node 22 and 24.
 
 ## Entry points
 
@@ -653,7 +666,8 @@ while the client's `init` is pending, that `init` fails too.
 
 ## Developing
 
-- Requires Node >= 22.18 (for native TypeScript type stripping).
+- Requires Node 22.18 or later, or 23.6 or later (for native TypeScript
+  type stripping).
 - `npm test` runs the suite.
 - `npm run build` emits the `dist/` directory published to npm.
 - Some suites are fixture-backed and need fixture files exported by the
@@ -671,11 +685,17 @@ that default, with the reason `requires KOM_FULL_REGRESSION=1`, since no
 model is committed to this package.
 
 - `npm test` — the default suite against the committed fixtures; the
-  ONNX-backed suites skip.
+  ONNX-backed suites skip. Two suites type-check a small fixture project
+  with `tsc`: they use `KOM_TSC` (set by `nix develop .#ci`, not `.#test`),
+  else `typescript` installed under `node_modules`, else a `tsc` on `PATH`,
+  and skip, saying so, when none is found (under `test:full` they fail
+  instead).
 - `npm run test:full` — the same suite with `KOM_FULL_REGRESSION=1` and
-  every fixture environment variable pointed at a freshly generated,
-  full-size fixture (produced by the Komugi repository's own Python
-  tooling); nothing skips.
+  every fixture environment variable set (`KOM_MODEL` to an `.onnx` model
+  and `KOM_ONNX_FIXTURE` to inputs and outputs for it); nothing skips. The
+  repository's CI runs it against the released model with
+  `ci/release/engine-full.sh`, which writes that fixture and points the
+  other variables at the committed samples.
 - `npm run test:pack` — the packaging-only suite under `test/pack/`,
   checking what actually ships in the published tarball.
 

@@ -27,10 +27,10 @@ restated FEN is a fixture that can rot away from the one it claims to be.
 
 from __future__ import annotations
 
-import os
-
-os.environ.setdefault("GUNGI_MODE", "advanced")
-
+# No GUNGI_MODE here: every position that matters is an explicit FEN, and the
+# two bare ``Game()`` stubs are mode-agnostic. Setting it at import would leak
+# it to every later test and every process they spawn (collection imports all
+# modules first); tests/test_import_time_environ.py holds that line.
 import importlib.util
 import sys
 from pathlib import Path

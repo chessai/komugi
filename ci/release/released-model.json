@@ -1,0 +1,9 @@
+{
+  "id": "komugi-c6-s716400-f5c5d1a7",
+  "baseUrl": "https://github.com/chessai/komugi/releases/download/model-komugi-c6-s716400-f5c5d1a7/",
+  "sha256": {
+    "komugi-c6-s716400-f5c5d1a7.card.json": "d03db53a8c92a5c7fae6117909973c8d1519e1c9df12db88c42e538e86e02fb0",
+    "komugi-c6-s716400-f5c5d1a7.onnx": "f5c5d1a7b050b2a929c3e173e89f6c5203fa68e56537bc2d04abd9c89c5a7299",
+    "models.json": "4dd54645e33ceccb439c49ff45a5f934d4f2f3cb8d68947627f1c5db4e25e687"
+  }
+}

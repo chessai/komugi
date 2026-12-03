@@ -17,6 +17,10 @@ done
 
 ensure_ort_web_linked
 
+# The model-release verifier's own tests (it decides what gets attested); no
+# other job runs them.
+node --test ci/release/verify-model-release.test.mjs
+
 cd packages/engine
 tsc -p tsconfig.json
 npm run build

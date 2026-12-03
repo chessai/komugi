@@ -5,7 +5,8 @@
 // packages/engine/src/worker.ts's real entry makes, plus one addition: a
 // second `message` listener (addEventListener composes, never clobbers)
 // that reacts to a message with NO `id` field by throwing a real uncaught
-// error. That shape is deliberately safe for the real host:
+// error, synchronously, so it is reported before the worker handles any
+// later message. That shape is deliberately safe for the real host:
 // worker_host.ts's `isEngineMessage` guard (worker_host.ts:287) silently
 // drops any id-less message, and its "unknown message type" `err` reply
 // (worker_host.ts:304-305) fires only when an `id` is present -- so the
@@ -30,8 +31,6 @@ if (
   self.addEventListener('message', (event: MessageEvent) => {
     const data = event.data as unknown;
     if (typeof data !== 'object' || data === null || 'id' in data) return;
-    setTimeout(() => {
-      throw new Error('forced');
-    });
+    throw new Error('forced');
   });
 }

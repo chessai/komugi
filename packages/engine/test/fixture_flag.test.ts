@@ -5,10 +5,14 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 import { cleanEnv } from './fixture.ts';
+import { resolveTsc } from './support/tsc.ts';
 
 const ENGINE_DIR = fileURLToPath(new URL('..', import.meta.url));
 
@@ -58,3 +62,23 @@ test('KOM_FULL_REGRESSION=true: fen.test.ts fails at module load (N11)', () => {
   const r = runChild('test/fen.test.ts', { KOM_FULL_REGRESSION: 'true' });
   assertFailed(r, 'KOM_FULL_REGRESSION must be "1" if set', 'flag=true');
 });
+
+// Nothing may skip under the flag: the two tsc-backed type checks fail, not skip, when no compiler is found. The
+// child's PATH holds only node and KOM_TSC is unset; if typescript is installed under node_modules a compiler is
+// found anyway, and the child must then pass.
+for (const file of ['test/kom1226_host.test.ts', 'test/kom1228_think_cap.test.ts']) {
+  test(`KOM_FULL_REGRESSION=1 with no TypeScript compiler: ${file} fails rather than skips`, () => {
+    const pathDir = mkdtempSync(join(tmpdir(), 'komugi-no-tsc-path-'));
+    try {
+      symlinkSync(process.execPath, join(pathDir, 'node'));
+      const r = runChild(file, { KOM_FULL_REGRESSION: '1', KOM_TSC: undefined, PATH: pathDir });
+      if (resolveTsc({ PATH: pathDir }) !== null) {
+        assert.equal(r.status, 0, `${file}: a compiler is installed under node_modules, so the child must pass\n${r.output}`);
+        return;
+      }
+      assertFailed(r, 'KOM_FULL_REGRESSION=1 but no TypeScript compiler was found', `${file}, no compiler`);
+    } finally {
+      rmSync(pathDir, { recursive: true, force: true });
+    }
+  });
+}

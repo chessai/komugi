@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # komugi CI baseline (KOM-024).
 #
-# Run from the repo root, inside the dev shell:
-#     nix develop -c bash ci/check.sh
+# Run from the repo root, inside a dev shell. CI (.github/workflows/ci.yml)
+# uses the CPU-only test shell:
+#     nix develop .#test -c bash ci/check.sh
 set -euo pipefail
 
 # src layout: nothing is pip-installed, so the compiled extension and the
@@ -19,13 +20,26 @@ echo "==> mypy (strict; config in pyproject.toml)"
 mypy
 
 # KOM-236: the gate sandbox sets KOMUGI_GATE_SANDBOX=1 to say it is running
-# inside the sandbox -- no CUDA, single-threaded BLAS, no room for the
-# bridge's spawned subprocesses. The tests that cannot pass there carry the
+# inside the sandbox -- single-threaded BLAS, no room for spawned
+# subprocesses or for whole played games. The tests that cannot pass there carry the
 # sandbox_unsafe marker (registered in pyproject.toml) and are deselected only
-# in that case; with the variable unset the invocation below is unchanged.
+# in that case. KOMUGI_SKIP_TIMING=1 likewise deselects the timing_sensitive
+# tests, which compare the wall time of two runs sharing the machine (CI sets
+# it). With neither variable set the invocation below is unchanged.
+deselect=()
 if [[ "${KOMUGI_GATE_SANDBOX:-}" == "1" ]]; then
-  echo "==> pytest (gate sandbox: deselecting sandbox_unsafe)"
-  python -m pytest -q -m "not sandbox_unsafe"
+  deselect+=("not sandbox_unsafe")
+fi
+if [[ "${KOMUGI_SKIP_TIMING:-}" == "1" ]]; then
+  deselect+=("not timing_sensitive")
+fi
+if [[ ${#deselect[@]} -gt 0 ]]; then
+  expr="${deselect[0]}"
+  for term in "${deselect[@]:1}"; do
+    expr+=" and $term"
+  done
+  echo "==> pytest (deselecting: $expr)"
+  python -m pytest -q -m "$expr"
 else
   echo "==> pytest"
   python -m pytest -q

@@ -829,6 +829,9 @@ def _best_of_walls(
     return min(walls), failures
 
 
+# Deselected in CI (KOMUGI_SKIP_TIMING=1): four spawned workers and a spawned
+# server on a 4-vCPU runner leave the 1.5x wall-time bound to scheduling noise.
+@pytest.mark.timing_sensitive
 def test_throughput_smoke_is_not_worse() -> None:
     """The pipelined server is not dramatically slower than the serial one.
 

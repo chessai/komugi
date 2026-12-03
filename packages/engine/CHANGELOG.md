@@ -153,6 +153,14 @@
   in White's home ranks during the draft), and if its search runs into a position with no move, the play fails with
   an error reply (`a non-terminal position reported no legal action ...`), depending on the budget. The engine
   answers every FEN it is sent with a reply, never by throwing. (#5)
+- The `onnxruntime-web` peer range is now `~1.31.1` (was `^1.31.0`): 1.31.1 is the version the package is tested
+  with. `komugi-assets` copies that release's runtime files by name, and the worker relies on its `wasm`/`webgpu`
+  entry points and module shape, any of which a later minor version may change. (#6)
+- `engines` now admits Node 22.18 or later on Node 22, and 23.6 or later (`>=22.18.0 <23 || >=23.6.0`; was `>=20.0.0`,
+  and Node 20 is past end of life). Run from a checkout with no build, `komugi-assets` loads the TypeScript sources,
+  which needs Node's type stripping, on by default from Node 22.18 and 23.6 (Node 22.6 to 22.17 and 23.0 to 23.5 need
+  `--experimental-strip-types`). This affects only the Node tooling; the engine runs in the browser as before. CI tests
+  Node 22 and 24. (#6)
 
 ## 0.1.2
 
