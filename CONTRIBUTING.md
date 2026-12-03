@@ -50,7 +50,7 @@ locally from the repository root:
 
 | Job | Command |
 | --- | --- |
-| engine | `nix develop .#ci -c bash ci/release/engine.sh` (build, `npm test`, `test:pack`, strict typecheck) |
+| engine | `nix develop .#ci -c bash ci/release/engine.sh` (build, `npm test`, `test:pack`, strict typecheck, and `ci/release/verify-model-release.test.mjs`) |
 | python | `KOMUGI_SKIP_TIMING=1 nix develop .#test -c bash ci/check.sh` (leaves out the one `timing_sensitive` test, a wall-time ratio a small shared runner cannot hold steady) |
 | engine-full | `MODEL_DIR=<dir> nix develop .#ci -c bash ci/release/engine-full.sh` |
 | e2e | `MODEL_DIR=<dir> MOCK_PUBLIC_DIR=<dir> nix develop .#ci -c bash ci/release/e2e.sh` |
