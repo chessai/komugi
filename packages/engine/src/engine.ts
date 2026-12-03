@@ -38,7 +38,7 @@ import {
   runPonderSearch,
   shouldPonder,
 } from './ponder.ts';
-import type { PonderGating, PonderSettings, PonderSignal } from './ponder.ts';
+import type { PonderCacheEntry, PonderGating, PonderSettings, PonderSignal } from './ponder.ts';
 import { DEFAULT_RULES_PROFILE, RULES_PRESETS, RULES_PROFILES, rulesConfigKey, toRulesConfig } from './rules_config.ts';
 import type { RulesConfig, RulesProfile, ScoreTerminalHook } from './rules_config.ts';
 import { DEFAULT_PLANE_MAP_VERSION, parsePlaneMapVersion } from './rule_features.ts';
@@ -1031,8 +1031,10 @@ export class WorkerEngine {
       // `no_prior_reply` rather than resume from a stale standing snapshot
       // whose evaluation count a 0-evaluation forced reply leaves unchanged.
       // `tryForced` never calls `maybeStartPonder` (no root, nothing to
-      // predict) and never touches the ponder cache.
+      // predict) and never consults the ponder cache; it only empties it,
+      // since this reply moves the game past every cached position.
       this._lastStanding = null;
+      this._ponderCache.clear();
       return this.finishForced(request, built, action);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1330,6 +1332,10 @@ export class WorkerEngine {
     // (`maybeStartPonder`'s own `.catch`), so this await adds no new failure
     // path, and it is a no-op (awaiting `null`) whenever nothing was pondering.
     await this._ponderTask;
+    // This search moves the main tree's epoch, so no entry the settled
+    // session left behind can ever match again. Also covers an analysis,
+    // which never consults the cache.
+    this._ponderCache.clear();
     // KOM-1195 design section 6 (re-review N4): the whole bias state (table
     // AND rules key/plane-map version), taken before `attemptFast` touches
     // the tree. Restored by the `BackendError` fallback below, and -- for an
@@ -1733,6 +1739,9 @@ export class WorkerEngine {
     const predictions = predictReplies(root, ctx.chosenAction, this._ponderSettings.k);
     if (predictions.length === 0) return;
 
+    // The cache only ever holds the current session's entries: an older
+    // session's keys carry an older epoch or position and can never match.
+    this._ponderCache.clear();
     const signal: PonderSignal = { aborted: false };
     this._ponderSignal = signal;
     const biasSnapshot = snapshotBias(ctx.tree);
@@ -1817,6 +1826,10 @@ export class WorkerEngine {
         ctx.batch,
         signal,
       );
+      // An abort that landed after the last batch: drop the result, so an
+      // aborted session never adds an entry (the aborting request may already
+      // have done its lookup and emptied the cache).
+      if (signal.aborted) return;
 
       const key = ponderKey({
         history: nextHistory,
@@ -1860,7 +1873,7 @@ export class WorkerEngine {
   // start and lookup" a built-in miss (ponder.ts's own `ponderKey` doc).
   // `null` when the request carries no history array at all (nothing was
   // ever cached under such a key, design 5.1) or on any miss.
-  private lookupPonder(request: WorkerRequest, batchEvaluator: MlhBatchEvaluator, target: StopTarget): WorkerReply | null {
+  private ponderEntryFor(request: WorkerRequest, target: StopTarget): PonderCacheEntry<PonderContext> | null {
     if (!Array.isArray(request.history)) return null;
     const { discovery, draftmin, mlhConfig } = this.effectiveIdentity(request);
     // Already validated by handleFast before this call; re-resolved here
@@ -1889,7 +1902,14 @@ export class WorkerEngine {
       mainTableEpoch,
       chunked: target.stoppable,
     });
-    const entry = this._ponderCache.get(key);
+    return this._ponderCache.get(key);
+  }
+
+  private lookupPonder(request: WorkerRequest, batchEvaluator: MlhBatchEvaluator, target: StopTarget): WorkerReply | null {
+    const entry = this.ponderEntryFor(request, target);
+    // Consumed hit or miss: once this request is answered (moving the epoch
+    // or the position on), no other entry can match a later one.
+    this._ponderCache.clear();
     if (entry === null) return null;
 
     // F8: the main tree ADOPTS the pondered one -- the next prediction (the

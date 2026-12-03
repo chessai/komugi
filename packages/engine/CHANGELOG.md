@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The ponder cache keeps only the current ponder session (at most `k` entries). It used to keep the search tree of
+  every reply the engine did not predict for the life of the worker, tens of MB per move. (#1)
+
 ## 0.1.2
 
 - The page now hands the verified model to the engine worker as bytes instead of a `blob:` URL. `loadModel` returns
