@@ -23,11 +23,16 @@
   of failing init. Without `ortAssets.webgpu`, the worker no longer calls `requestAdapter()` at all. Custom hosts:
   `ProbeOptions.webgpuTimeoutMs`, `SessionFactory.loadWebgpu`, `BackendRecord.webgpuTimedOut`, and `release()` on
   `ProbeSession` and `OrtSession` are new, all optional. (#4)
-- The search's bias table is cleared when a new game starts: a play whose `history` is empty, whose `start` differs,
-  or whose `history` does not extend the previous play's (so a takeback also counts as a new game). The first reply
-  of a new game is now the same as from a fresh worker, and the table no longer grows across games. Plays without
-  `history`, and analyses, behave as before. A play the engine rejects before searching (an invalid `fen`, `sims`,
-  `batch` or `maxMs`, or a position with no move) changes nothing, and a waiting ponder result survives it. (#5)
+- The search's bias table is cleared when a new game starts: a play whose `history` has fewer than two moves, whose
+  `start` differs, or whose `history` does not extend the previous play's (compared as canonical SAN, so a takeback
+  also counts as a new game), and after a re-init to another model or backend. The first reply of a new game is now
+  the same as from a fresh worker. Within a game the table is capped at 50,000 entries: before each search, pondering
+  included, it drops first the entries that were never updated, oldest first, then those whose last update is oldest.
+  Once the cap drops entries that hold corrections, replies can differ from the Python reference. The engine's own
+  snapshots of the table are copy-on-write, so a move no longer deep-copies it several times. Plays without `history`
+  (or with one that does not replay to its `fen`), and analyses, leave the table alone. A play the engine rejects
+  before searching (an invalid `fen`, `sims`, `batch` or `maxMs`, or a position with no move) changes nothing, and a
+  waiting ponder result survives it. (#5)
 - `KomugiClient.stop()` while a play is still waiting for the worker to start now settles only that play as
   `stopped`. The start-up, and its runtime and model downloads, carry on, and the next play uses them. `stop()` with
   no play pending does nothing. `stop()` during a search that was already sent still ends the worker, as before.
@@ -66,18 +71,22 @@
   `options.sha256` (64 hex digits; its TypeScript signature requires it, and it throws a `TypeError` without it),
   fetches the model once (`options.fetch`, default `fetch`), checks the digest and creates both sessions from the
   verified bytes; a failed fetch or a mismatch rejects `createWasm()`/`createWebgpu()` with `code: 'model-fetch'` or
-  `'sha-mismatch'`. It also takes the model as bytes the caller has verified, checked too when `sha256` is given.
-  Custom hosts that passed only a URL must add `sha256`; nothing in this package or `KomugiClient` calls it. (#5)
+  `'sha-mismatch'`. It also takes the model as bytes the caller has verified, checked too when `sha256` is given. It
+  keeps its own copy of the model and gives each session a fresh copy, so it works with `env.wasm.proxy = true`, where
+  onnxruntime-web transfers the model's buffer, and never empties the caller's bytes. Custom hosts that passed only a
+  URL must add `sha256`; nothing in this package or `KomugiClient` calls it. (#5)
 - The worker's own fetch of `modelUrl` (an init without `modelBytes`, as for a released model or one without
   `bytes`) has the same 128 MiB limit. It fails the init `model-fetch` before reading when `Content-Length` is over
   the limit, cancels a streamed body as soon as it passes it, and rejects a larger non-streamed body, all before
   hashing; it used to read the whole body first. An error while reading the body is now also `model-fetch` (it was
-  `init-failed`). The injectable `WorkerHostOptions.fetch` may now return `headers` and `body`; one that returns
-  only `ok`, `status` and `arrayBuffer()` still works, and a `body` that is not a WHATWG stream (node-fetch v2's
-  Node Readable, say) is read with `arrayBuffer()`, within the same limit. `makeOrtSessionFactory`'s own fetch of a
-  model URL has the same limit and rejects `model-fetch` beyond it; its `options.fetch` may return `headers` and
-  `body` too. `loadModel` also reads such a non-stream `body` with `arrayBuffer()`; it used to fail `init-failed`.
-  (#5)
+  `init-failed`). The injectable `WorkerHostOptions.fetch` may now return `headers` and a `body` that is a
+  `ReadableStream` or any `AsyncIterable<Uint8Array>`; one that returns only `ok`, `status` and `arrayBuffer()` still
+  works. A `body` that is not a WHATWG stream but is async-iterable (node-fetch v2's Node Readable, say) is read chunk
+  by chunk within the same limit and destroyed as soon as it passes it (or, before reading, when `Content-Length` is
+  over it); only a `body` that is neither is read with `arrayBuffer()`, checked after reading. `makeOrtSessionFactory`'s
+  own fetch of a model URL has the same limit and rejects `model-fetch` beyond it, and its `options.fetch`, like
+  `loadModel`'s `fetch`, may return such a `body` too. `loadModel` reads such a body the same way; it used to fail
+  `init-failed`. (#5)
 - Custom hosts that send `ponderNow`: it answers `already_pondering` only while a ponder session is running. Once
   the session has ended (every predicted reply searched, an evaluator error, or stopped by `hidden`/`discharging`),
   `ponderNow` keeps the results already cached and searches only the predicted replies still missing; when none is,
@@ -114,11 +123,12 @@
   `isGameOver`, `Game.validMoves`, `decodeAction`, `generateRecords` or the emitters themselves, on any board. Such a
   callback used to cut the outer call short (it could emit one move and then throw an internal value), and the
   `struct` it was handed could change under it. (#5)
-- Documented, unchanged: under `ligungi` (no ply cap), the network's turn-clock and no-progress inputs reach 1 at
-  ply 512 and stay there, as in the training encoder; that is just past the largest value the network was trained on
+- Documented, unchanged: under `ligungi` (no ply cap), the network's turn-clock input reaches 1 at ply 512 and stays
+  there, and its no-progress input reaches 1 only after 512 plies without a capture, betrayal or arata and drops back to
+  0 at the next one, both as in the training encoder. 1 is just past the largest value the network was trained on
   (511/512, since training games end at ply 512). A ligungi game nearing ply 512 already looks to the network like a
-  capped game about to be drawn, and the moves-left term stops steering once the moves-left estimate bottoms out
-  near 0. See "Using KomugiClient" in the README. (#5)
+  capped game about to be drawn, and the moves-left term stops steering once the moves-left estimate bottoms out near 0.
+  See "Using KomugiClient" in the README. (#5)
 - Faster rules under `ligungi` (or any `RulesConfig` with `selfExposureFilter`): `validMoves()` no longer searches for
   checkmate or stalemate once it has a legal move, and the escape search behind `isCheckmate`, `isStalemate`,
   `isGameOver` and `winState()` no longer re-checks moves the self-exposure filter already passed. Results are
