@@ -972,7 +972,9 @@ export class WorkerEngine {
   // A new game clears the bias table and the ponder state built from it
   // (the in-flight session, the cache, the standing snapshot `handlePonderNow`
   // resumes from). A new game is a real (non-analysis) request whose
-  // `history` (as `historyKey`'s SAN list) is empty, or, when an earlier one
+  // `history` (as `historyKey`'s SAN list) has fewer than two moves (it is
+  // always the engine's first move of a game, even when it extends the
+  // previous history: [] then [x], or [a] then [a]), or, when an earlier one
   // was recorded, whose effective start differs from it or whose history
   // does not extend it (prefix check; an equal history continues, a takeback
   // starts a new game). A request with no `history` array, or one
@@ -995,7 +997,7 @@ export class WorkerEngine {
     const previous = this._lastGame;
     this._lastGame = { start, history };
     const continues =
-      history.length > 0 &&
+      history.length > 1 &&
       (previous === null || (previous.start === start && extendsHistory(history, previous.history)));
     if (continues) return;
     this.abortPonder();

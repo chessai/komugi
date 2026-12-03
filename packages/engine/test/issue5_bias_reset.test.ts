@@ -184,6 +184,31 @@ test('game 2 where the opponent moves first (a one-ply history that does not ext
   assert.deepEqual(biasPlain(engine), fresh.bias);
 });
 
+test('a history of fewer than two moves always starts a new game ([] then [x]; [a] then [a])', async () => {
+  // Each is the engine's first move of a game, even when it extends the
+  // previous request's history: the engine moved first and the game was
+  // abandoned, or it moved second and the player reopened with the same move.
+  const x = opponentSan([]);
+  const cases: Array<[string, string[], string[]]> = [
+    ['[] then [x]', [], [x]],
+    ['[a] then [a]', [x], [x]],
+  ];
+  const inherited: string[] = [];
+  for (const [name, first, second] of cases) {
+    const engine = quietEngine();
+    const p = probe(() => engine);
+    expectOk(await engine.handleFast(request('g1', first), p.evaluator));
+    assert.ok(biasPlain(engine).length > 0, `${name}: precondition: game 1 filled the table`);
+    p.arm();
+    const reply = await engine.handleFast(request('g2', second), p.evaluator);
+    const fresh = await freshAnswer(request('g2', second));
+    if (p.seen().length !== 0 || !isDeepStrictEqual(comparable(reply), comparable(fresh.reply))) {
+      inherited.push(`${name}: started from ${p.seen().length} entries`);
+    }
+  }
+  assert.deepEqual(inherited, [], 'new games that inherited the previous table');
+});
+
 test('a continuing game (history extends the previous request) keeps its table', async () => {
   const engine = quietEngine();
   const p = probe(() => engine);
@@ -499,9 +524,12 @@ test('a new-game request whose first attempt falls back (BackendError) still end
     h.push(opponentSan(h));
   }
   assert.ok(biasPlain(engine).length > 0);
-  // A non-empty new-game history: the retry sees the same history again, so
-  // only a reset taken before the bias snapshot survives the restore.
+  // A two-move history that does not extend game 1 (shorter histories always
+  // reset): the retry sees the same history again, so only a reset taken
+  // before the bias snapshot survives the restore.
   const game2 = [opponentSan([])];
+  game2.push(opponentSan(game2));
+  assert.notEqual(game2[0], h[0], 'precondition: game 2 does not extend game 1');
   failNext.on = true;
   const reply = expectOk(await engine.handleFast(req('game2', game2), engine.currentBatchEvaluator!));
   assert.equal(typeof reply.stats.fallback, 'string', 'precondition: the first attempt fell back');
