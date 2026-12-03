@@ -637,7 +637,9 @@ while the client's `init` is pending, that `init` fails too.
   worker cannot usefully retry itself, since the wasm runtime only reads
   its thread count once per worker. `KomugiClient` does this itself (see
   "Threads-timeout recovery" above) and takes `threadsTimeoutMs` as an
-  option; with the raw protocol it is a field of the `init` message.
+  option; with the raw protocol it is a field of the `init` message, and
+  the worker answers a value that is not a number from 1 to 2147483647 ms
+  with an error, as the client constructor does.
 - A WebGPU adapter request, or a WebGPU session start (creation, warm-up
   and the probe's timing runs), that does not finish within 10 s counts as
   a WebGPU failure: `init` continues on wasm in the same worker. Importing

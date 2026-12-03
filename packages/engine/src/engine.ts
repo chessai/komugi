@@ -301,6 +301,21 @@ interface PreparedFastSearch extends PreparedSearch {
 // same way `env.sessionFactory` below is a fake `SessionFactory`.
 type BatchBackendBuilder = (backend: BackendKind, threads: number) => MlhBatchEvaluator | Promise<MlhBatchEvaluator>;
 
+// The largest delay setTimeout honours; above it the timer fires at once.
+const MAX_TIMER_MS = 2_147_483_647;
+
+// An init's `threadsTimeoutMs`, checked as KomugiClient checks its own
+// option. Unchecked, 0, a negative number, NaN or Infinity made the threads
+// timer fire at once: the threaded start failed `threads-timeout` and its
+// failure mark kept the device on one thread. A string or null was coerced
+// or ignored. Thrown before the probe, so nothing is created or stored.
+function checkThreadsTimeoutMs(value: unknown): void {
+  if (value === undefined) return;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1 || value > MAX_TIMER_MS) {
+    throw new Error(`threadsTimeoutMs must be a number from 1 to ${MAX_TIMER_MS} (ms), got ${String(value)}`);
+  }
+}
+
 // `init()`'s dependencies (design 3.2's probe inputs, plus the real-session
 // builder design 3.1/2.2 calls "the batched session"). Everything here is
 // an already-resolved object or function -- `init()` never dynamic-imports
@@ -767,6 +782,7 @@ export class WorkerEngine {
   async init(request: WorkerInitRequest, env: WorkerInitEnv): Promise<WorkerInitReply> {
     try {
       if (typeof request.modelSha256 !== 'string') throw new Error('modelSha256 must be a string');
+      checkThreadsTimeoutMs(request.threadsTimeoutMs);
       const isolated = env.isolated ?? false;
       const hardwareConcurrency = env.hardwareConcurrency ?? 1;
       // A 'wasm' preference skips WebGPU probing outright -- requestAdapter()

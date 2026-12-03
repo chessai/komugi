@@ -349,6 +349,8 @@ export interface WorkerInitRequest {
   // KOM-1214: how long a threads > 1 wasm session creation/warm-up may run
   // before `init()` fails with the typed `threads-timeout` error. Default
   // 10000 (backend.ts's own default); never applied at threads === 1.
+  // Anything but a number from 1 to 2147483647 fails the init with an
+  // error before the probe (WorkerEngine.init checks it).
   threadsTimeoutMs?: number;
   // The user's backend preference: 'wasm' skips WebGPU probing entirely
   // (never calls requestAdapter()); 'webgpu' changes nothing, since it is
