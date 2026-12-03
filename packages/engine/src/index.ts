@@ -10,6 +10,7 @@ export type {
   WorkerReply,
   WorkerReplyOk,
   WorkerReplyErr,
+  WorkerUnreadableReply,
   WorkerStats,
   WorkerPhases,
   RequestConfig,
@@ -54,6 +55,8 @@ export type {
   GpuLike,
   GpuAdapterLike,
   StorageLike,
+  ModelFetchLike,
+  OrtSessionFactoryOptions,
 } from './backend.ts';
 export {
   probeBackend,

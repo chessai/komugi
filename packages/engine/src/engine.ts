@@ -4,10 +4,13 @@
 // loads the model once and answers one search at a time. Like EngineServer,
 // the NODES are dropped before every request (the Python match server's own
 // request handler -> player.py:239-244 -> search.py:548-550, which only clears the tree) but
-// the ONE MatchTree and its bias table live as long as the engine:
-// tree.py:253-261 keeps the table across clear() on purpose, so a request's
-// answer depends on the requests before it, exactly as the Python server's
-// does.
+// the ONE MatchTree lives as long as the engine and its bias table lives
+// across the requests of one game: tree.py:253-261 keeps the table across
+// clear() on purpose, so within a game a request's answer depends on the
+// requests before it, exactly as the Python server's does. Unlike the Python
+// server, the table is cleared when a new game starts (`resetBiasOnNewGame`),
+// so a long-lived engine answers a new game's first request exactly as a
+// fresh engine would.
 //
 // KOM-1078: `prepare()`/`finish()` hold every statement `handle()`'s request
 // processing used to run; `handleAsync()` is the resumable twin that awaits
@@ -139,6 +142,17 @@ const ZERO_PHASES: SearchPhases = {
 export const ANALYSIS_NODE_BYTES_ESTIMATE = 3000;
 export const ANALYSIS_DEFAULT_NODE_CEILING = 20_000;
 export const ANALYSIS_MAX_NODE_CEILING = 80_000;
+
+// The bias table's cap within a game: before each real or ponder search the
+// engine drops entries past it (`SubtreeValueBias.evictToCap`: never-updated
+// placeholders first, which changes nothing, then the least recently
+// updated). Sized
+// from the fake-evaluator measurements: a search adds about 61/247/458/835
+// entries at casual/focused/sharp/awakened, about 40% of them placeholders,
+// at about 340 bytes each. 50,000 entries (about 17 MB) is never reached in
+// a 190-ply game below awakened, and at awakened the cap drops only
+// placeholders for the first ~100 engine moves.
+export const BIAS_TABLE_CAP = 50_000;
 
 function formatMlhStamp(config: MlhConfig): string {
   return `${config.lam}/${config.tau0}/${config.tau1}/${config.slope}`;
@@ -287,6 +301,21 @@ interface PreparedFastSearch extends PreparedSearch {
 // same way `env.sessionFactory` below is a fake `SessionFactory`.
 type BatchBackendBuilder = (backend: BackendKind, threads: number) => MlhBatchEvaluator | Promise<MlhBatchEvaluator>;
 
+// The largest delay setTimeout honours; above it the timer fires at once.
+const MAX_TIMER_MS = 2_147_483_647;
+
+// An init's `threadsTimeoutMs`, checked as KomugiClient checks its own
+// option. Unchecked, 0, a negative number, NaN or Infinity made the threads
+// timer fire at once: the threaded start failed `threads-timeout` and its
+// failure mark kept the device on one thread. A string or null was coerced
+// or ignored. Thrown before the probe, so nothing is created or stored.
+function checkThreadsTimeoutMs(value: unknown): void {
+  if (value === undefined) return;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1 || value > MAX_TIMER_MS) {
+    throw new Error(`threadsTimeoutMs must be a number from 1 to ${MAX_TIMER_MS} (ms), got ${String(value)}`);
+  }
+}
+
 // `init()`'s dependencies (design 3.2's probe inputs, plus the real-session
 // builder design 3.1/2.2 calls "the batched session"). Everything here is
 // an already-resolved object or function -- `init()` never dynamic-imports
@@ -347,6 +376,8 @@ interface RootBuild {
   mlhConfig: MlhConfig;
   rootBoard: RootBoard;
   stamp: HistoryStamp;
+  // The replayed history as canonical SAN, only with stamp present.
+  sanHistory: string[] | null;
   state: MatchGameState;
   treeConfig: TreeConfig;
   turns: number;
@@ -385,6 +416,15 @@ function hookKeyComponent(hook: ScoreTerminalHook | undefined): string {
     HOOK_IDS.set(hook, id);
   }
   return `|hook:${id}`;
+}
+
+// True when `previous` is a prefix of `history` (equal included).
+function extendsHistory(history: readonly string[], previous: readonly string[]): boolean {
+  if (history.length < previous.length) return false;
+  for (let i = 0; i < previous.length; i++) {
+    if (history[i] !== previous[i]) return false;
+  }
+  return true;
 }
 
 // KOM-1203 F2(b): the echo rule for `stats.rules`. `requestRules` is the
@@ -481,6 +521,25 @@ interface PonderStartCtx {
   chunked: boolean;
 }
 
+// The cache-key parts fixed when a ponder session starts: the main tree's
+// epoch, the config identity, and the backend and model the session runs
+// on, read then -- never when a result is stored, which can be after a
+// re-init to another backend or model.
+interface PonderSessionKey {
+  mainTableEpoch: number;
+  configIdentity: string;
+  backend: BackendKind | null;
+  modelSha256: string | null;
+}
+
+// One predicted reply a ponder session searches: the game after the
+// engine's move and that reply, its SAN history, and its cache key.
+interface PonderTarget {
+  game: Game;
+  history: string[];
+  key: string;
+}
+
 // KOM-1102 item 2: what `handlePonderNow` needs to validate and resume the
 // ponder-start path `maybeStartPonder` would have taken right after the
 // last reply -- `ctx` is that EXACT call's own argument (reused verbatim,
@@ -504,9 +563,9 @@ interface StandingPonder {
 // merge-restore would keep post-snapshot keys. `snapshotBias` deep-copies
 // every entry; `restoreBias` replaces the whole map (never merges), itself
 // deep-copying again so neither the live table nor a kept snapshot ever
-// alias the same `Float64Array`. The fallback that calls these (a retry
-// after a backend failure) is U6b; this unit only provides them, tested
-// directly.
+// alias the same `Float64Array`. Kept as deep copies for callers outside the
+// engine; the engine's own snapshots (the fallback/analysis restore, the
+// ponder copy) use the table's copy-on-write `share()`/`adopt()` instead.
 export function snapshotBias(tree: MatchTree): Map<number, BiasEntry> {
   const snapshot = new Map<number, BiasEntry>();
   for (const [key, entry] of tree.bias.entries) {
@@ -531,6 +590,12 @@ interface BiasState {
   table: Map<number, BiasEntry> | null;
   rulesKey: string | null;
   planeMapVersion: PlaneMapVersion;
+}
+
+// The effective start and SAN history a game-boundary check compares against.
+interface GameRecord {
+  start: string;
+  history: string[];
 }
 
 export class WorkerEngine {
@@ -568,8 +633,10 @@ export class WorkerEngine {
   // Fast-mode U7 (design section 5; ticket KOM-1100): pondering settings/
   // gating (M-6/F7, default on), the cache C2 keys into, and the current
   // in-flight session's abort signal (`null` when nothing is pondering).
-  // `_ponderTask` is exposed (via `ponderingPromise()`) purely for tests --
-  // nothing here ever awaits its own ponder work.
+  // `_ponderTask` settles once every session started so far has (each is
+  // chained after the previous one), and is reset to `null` when it does;
+  // `runFast` awaits it before its first evaluator call, and
+  // `ponderingPromise()` exposes it to tests.
   private _ponderSettings: PonderSettings = { ...DEFAULT_PONDER_SETTINGS };
   private _ponderGating: PonderGating = { ...DEFAULT_PONDER_GATING };
   private _ponderCache = new PonderCache<PonderContext>();
@@ -581,6 +648,13 @@ export class WorkerEngine {
   // tree the last reply left behind," gated or not. `null` before the first
   // reply that carried a history array.
   private _lastStanding: StandingPonder | null = null;
+  // The stop target of every search request that has arrived and not yet
+  // replied: added by `openStopTarget` (which `installWorkerHost` calls as
+  // the message arrives, before the request waits for an `init`), removed by
+  // `closeStopTarget`. `handlePonderNow` refuses while any is pending: that
+  // search supersedes the standing position, and a session started now
+  // would run alongside it on the same evaluator.
+  private readonly _pendingSearches = new Set<StopTarget>();
   // KOM-1105/KOM-1203: the previous request's effective `rulesConfigKey`,
   // `null` before the first search -- lets `resetBiasOnRulesChange` tell "no
   // prior request" apart from "prior request used the default profile".
@@ -588,6 +662,12 @@ export class WorkerEngine {
   // KOM-1162: the previous request's effective plane-map version (only read
   // once `_lastRulesKey` is non-null).
   private _lastPlaneMapVersion: PlaneMapVersion = DEFAULT_PLANE_MAP_VERSION;
+  // The effective start and SAN history of the last real (non-analysis)
+  // request that carried a usable `history` array and passed validation;
+  // `null` before the first. See `resetBiasOnNewGame`.
+  private _lastGame: GameRecord | null = null;
+  // The model sha of the last successful `init` (`null` before the first).
+  private _initModelSha256: string | null = null;
   // KOM-1203 unit 6 (section 4, N3): engine-scoped for this engine's whole
   // lifetime, set once at construction and installed on the root `Game`
   // every `buildRoot` call builds (never per-request).
@@ -702,6 +782,7 @@ export class WorkerEngine {
   async init(request: WorkerInitRequest, env: WorkerInitEnv): Promise<WorkerInitReply> {
     try {
       if (typeof request.modelSha256 !== 'string') throw new Error('modelSha256 must be a string');
+      checkThreadsTimeoutMs(request.threadsTimeoutMs);
       const isolated = env.isolated ?? false;
       const hardwareConcurrency = env.hardwareConcurrency ?? 1;
       // A 'wasm' preference skips WebGPU probing outright -- requestAdapter()
@@ -730,6 +811,7 @@ export class WorkerEngine {
 
       try {
         const evaluator = await env.createBatchBackend(probe.backend, probe.threads);
+        this.adoptEvaluator(request.modelSha256, probe.backend);
         this._backend = probe.backend;
         this._threads = probe.threads;
         this._fastEvaluator = evaluator;
@@ -742,6 +824,7 @@ export class WorkerEngine {
         const message = buildError instanceof Error ? buildError.message : String(buildError);
         const advanced = await this.fallbackLadder(env.createBatchBackend, probe.backend, probe.threads, message);
         if (advanced === null) throw buildError;
+        this.adoptEvaluator(request.modelSha256, advanced.backend);
         this._backend = advanced.backend;
         this._threads = advanced.threads;
         this._fastEvaluator = advanced.evaluator;
@@ -768,13 +851,40 @@ export class WorkerEngine {
     }
   }
 
+  // A successful `init` whose model or backend kind differs from the current
+  // one (the first `init` included: searches before it used another
+  // evaluator) replaces the network the bias table's corrections were learned
+  // against, so it clears the table and the recorded game. `queueInit` has
+  // already dropped the ponder state. Called before `_backend` is replaced.
+  private adoptEvaluator(modelSha256: string, backend: BackendKind): void {
+    const sha = modelSha256.toLowerCase();
+    if (this._initModelSha256 !== sha || this._backend !== backend) {
+      if (this._tree !== null) this._tree.bias.clear();
+      this._lastGame = null;
+    }
+    this._initModelSha256 = sha;
+  }
+
   // KOM-1096 item 4 (design 6.3 M-4/M-6c): `init`'s own counterpart to
   // `handleFast` -- queued onto the SAME `this.queue`, so an `init` posted
   // while a search is still running never swaps `_backend`/`_fastEvaluator`
   // out from under it; it runs only once the running search's queued work
-  // has settled.
+  // has settled. A re-init also replaces the evaluator (and maybe the model)
+  // the ponder state was built on, so before `init` runs it stops the ponder
+  // session, drops the cached results and the standing snapshot (whose ctx
+  // holds the old evaluator), and waits for the session's batch in flight.
+  // Both are dropped before that wait, so a `ponderNow` during it (or during
+  // `init`) has nothing to resume (`no_prior_reply`). A batch that never
+  // settles hangs the re-init here, as it would hang a search; `KomugiClient`
+  // sends one `init` per worker and ends a worker whose init times out.
   queueInit(request: WorkerInitRequest, env: WorkerInitEnv): Promise<WorkerInitReply> {
-    const run = this.queue.then(() => this.init(request, env));
+    const run = this.queue.then(async () => {
+      this.abortPonder();
+      this._ponderCache.clear();
+      this._lastStanding = null;
+      await this._ponderTask;
+      return this.init(request, env);
+    });
     this.queue = run.then(() => undefined);
     return run;
   }
@@ -831,7 +941,7 @@ export class WorkerEngine {
     // undefined), never the resolved `config` -- `rootGame`/`gameFromHistory`
     // resolve and default it themselves, and pass the original through into
     // `new Game` (Game.rules round-trips exactly what the caller passed).
-    const { game, stamp } = rootGame(request.fen, request.history, request.start, request.rules);
+    const { game, stamp, sanHistory } = rootGame(request.fen, request.history, request.start, request.rules);
     // KOM-1203 unit 6 (section 4, N3): installed on the root Game only --
     // every Game reachable from the search tree below carries the same
     // reference via `Game.clone()`, so `winState()` stays zero-argument.
@@ -872,6 +982,7 @@ export class WorkerEngine {
       mlhConfig,
       rootBoard,
       stamp,
+      sanHistory,
       state,
       treeConfig,
       turns: game.turns,
@@ -879,7 +990,7 @@ export class WorkerEngine {
     };
   }
 
-  // KOM-1105: the bias table persists across requests by design (the tree's
+  // KOM-1105: the bias table persists across a game's requests by design (the tree's
   // own nodes already clear every search, `search.ts`'s own `tree.clear()`);
   // this is the one thing that must NOT survive a `rules` change, since a
   // bias entry's mean WDL error was learned under the previous profile's
@@ -906,6 +1017,43 @@ export class WorkerEngine {
     this._lastPlaneMapVersion = planeMapVersion;
   }
 
+  // A new game clears the bias table and the ponder state built from it
+  // (the in-flight session, the cache, the standing snapshot `handlePonderNow`
+  // resumes from). A new game is a real (non-analysis) request whose
+  // `history` (as the canonical SAN `buildRoot` replayed, so SAN spellings
+  // and descriptors compare alike) has fewer than two moves (it is always
+  // the engine's first move of a game, even when it extends the previous
+  // history: [] then [x], or [a] then [a]), or, when an earlier one was
+  // recorded, whose effective start differs from it or whose history does
+  // not extend it (prefix check; an equal history continues, a takeback
+  // starts a new game). A request with no `history` array, or one that does
+  // not replay to its `fen` (stamp mismatch), has no game identity: it
+  // neither resets nor is recorded. Analyses never come here (their bias state is
+  // restored on exit), so they neither reset nor become the history the next
+  // request must extend. Called only once the request has passed validation
+  // (root build and batch/maxMs: `handleFast` checks them first, `prepare()`
+  // after `buildRoot`), so a request rejected before its search changes
+  // nothing; one that fails during its search (an evaluator error with no
+  // backend left) still counts. Called before `runFast` snapshots the bias
+  // state, so a `BackendError` retry restores the cleared table. The rules
+  // key needs no reset: `resetBiasOnRulesChange` records this request's key
+  // either way.
+  private resetBiasOnNewGame(request: WorkerRequest, built: RootBuild): void {
+    const history = built.sanHistory;
+    if (history === null) return;
+    const start = request.start ?? ADVANCED_POSITION;
+    const previous = this._lastGame;
+    this._lastGame = { start, history };
+    const continues =
+      history.length > 1 &&
+      (previous === null || (previous.start === start && extendsHistory(history, previous.history)));
+    if (continues) return;
+    this.abortPonder();
+    this._ponderCache.clear();
+    this._lastStanding = null;
+    if (this._tree !== null) this._tree.bias.clear();
+  }
+
   // Installs the wrapped single-leaf evaluator -- everything `answer()` used
   // to do before calling `search()`. `wrap` is `handle`/`handleAsync`'s own
   // choice of wrapMlhEvaluator/wrapMlhEvaluatorAsync; `prepare()` itself
@@ -923,6 +1071,9 @@ export class WorkerEngine {
     const { started, clock, t0, sims, discovery, draftmin, mlhConfig, rootBoard, stamp, state, treeConfig, turns, config } =
       built;
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
+    this.resetBiasOnNewGame(request, built);
+    // Between searches: the search below clears the nodes before writing.
+    this._tree?.bias.evictToCap(BIAS_TABLE_CAP);
 
     const mlhCtx = new MlhContext();
     const evaluator = wrap(this.leafEvaluator, mlhConfig, mlhCtx);
@@ -978,20 +1129,15 @@ export class WorkerEngine {
 
   // KOM-1219 design section 2.1: certifies a width-1 root off the legal mask
   // alone, before `ensureRootGen`'s one unconditional evaluator call --
-  // AC1's "zero evaluator calls". Wraps its own `buildRoot`/validation work
-  // in its own try/catch so a throw never escapes into `this.queue` (review
-  // V3/V4: the design-review-era snippet let it escape and wedged every
-  // later `handleFast` call). Order: `buildRoot`, then `soleLegalAction`
-  // (width > 1 returns null before any batch/maxMs check, so that error
-  // still comes from `prepareFast`'s own `validateFastParams` call), then --
-  // width 1 only -- `validateFastParams`.
-  private tryForced(request: WorkerRequest): WorkerReply | null {
+  // AC1's "zero evaluator calls". Keeps its own try/catch so a throw never
+  // escapes into `this.queue` (review V3/V4: the design-review-era snippet
+  // let it escape and wedged every later `handleFast` call). `built` is the
+  // root `handleFast` already built
+  // and validated (with `validateFastParams`) before changing any state.
+  private tryForced(request: WorkerRequest, built: RootBuild): WorkerReply | null {
     try {
-      const built = this.buildRoot(request);
-      if ('err' in built) return built;
       const action = soleLegalAction(built.state);
       if (action === null) return null;
-      this.validateFastParams(request);
       // Design 2.1 step 4: a following `handlePonderNow` must see
       // `no_prior_reply` rather than resume from a stale standing snapshot
       // whose evaluation count a 0-evaluation forced reply leaves unchanged.
@@ -1025,6 +1171,9 @@ export class WorkerEngine {
     const { started, clock, t0, sims, discovery, draftmin, mlhConfig, rootBoard, stamp, state, treeConfig, turns, config } =
       built;
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
+    // Between searches (the search clears the nodes before writing); never
+    // for an analysis, which restores the table it started from.
+    if (!target.analysis) this._tree?.bias.evictToCap(BIAS_TABLE_CAP);
 
     const { batch, maxMs } = this.validateFastParams(request);
 
@@ -1119,9 +1268,11 @@ export class WorkerEngine {
       if (existing.stoppable || stoppable) {
         return { id: request.id, err: 'duplicate in-flight search id' };
       }
+      this._pendingSearches.add(target);
       return target;
     }
     this._stopTargets.set(request.id, target);
+    this._pendingSearches.add(target);
     return target;
   }
 
@@ -1130,6 +1281,7 @@ export class WorkerEngine {
   // harmless, and a close for a target that was never registered (the
   // duplicate-un-opted case above) is a no-op.
   closeStopTarget(target: StopTarget): void {
+    this._pendingSearches.delete(target);
     if (this._stopTargets.get(target.id) === target) {
       this._stopTargets.delete(target.id);
     }
@@ -1165,10 +1317,6 @@ export class WorkerEngine {
     const opened = target ?? this.openStopTarget(request);
     if ('err' in opened) return Promise.resolve(opened);
     const stopTarget = opened;
-    // Design 5.3/6.3 M-4: "a real request always aborts pondering first via
-    // the same signal" -- synchronously, before this request even joins the
-    // queue, so pondering never races a real search on the one `MatchTree`.
-    this.abortPonder();
     const run = this.queue
       .then(() => {
         // KOM-1105: validated before the ponder cache lookup AND `buildRoot`
@@ -1197,6 +1345,32 @@ export class WorkerEngine {
         // `lookupPonder` and come back a truncated success.
         const invalid = validateProgressOptions(resolved);
         if (invalid !== null) return { id: request.id, err: invalid };
+        // The root build (fen, sims, a position with a move to search) and
+        // batch/maxMs, checked before anything below changes state: a request
+        // rejected here leaves the bias table, the ponder cache and the
+        // standing snapshot as they were. `prepareFast` builds its own root.
+        let built: RootBuild;
+        try {
+          const root = this.buildRoot(resolved);
+          if ('err' in root) return root;
+          this.validateFastParams(resolved);
+          built = root;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { id: request.id, err: message };
+        }
+        // Design 5.3/6.3 M-4: "a real request always aborts pondering first
+        // via the same signal" -- once it has passed validation (a rejected
+        // request leaves the session running) and before anything below
+        // touches the tree, the cache or the evaluator. Done when the request
+        // leaves the queue, not when it arrives, so it also stops a session
+        // the search ahead of it started on replying: that session is aborted
+        // before its first batch (a macrotask away), and `runFast` waits for
+        // nothing more than a batch already in flight.
+        this.abortPonder();
+        // Before the forced-move check, the ponder lookup (a new game must
+        // never adopt a pondered tree) and `runFast`'s bias snapshot.
+        if (!stopTarget.analysis) this.resetBiasOnNewGame(resolved, built);
         // KOM-1219 design section 2.1 (D1/D2): checked before `lookupPonder`
         // on every `handleFast` path, ponder hit or not -- a width-1 root is
         // decided before the ponder cache is even consulted. Excluded for
@@ -1208,7 +1382,7 @@ export class WorkerEngine {
           resolved.progressEveryPlayouts === undefined &&
           resolved.progressEveryMs === undefined
         ) {
-          const forced = this.tryForced(resolved);
+          const forced = this.tryForced(resolved, built);
           if (forced !== null) return forced;
         }
         // KOM-1195 design section 6 (review F4): an analysis never takes a
@@ -1221,7 +1395,9 @@ export class WorkerEngine {
       // validation errors, evaluator errors, the `BackendError` fallback
       // retry, and a ponder-cache hit alike -- before the reply above
       // resolves, so no `stop` can be acknowledged for a search that has
-      // already replied.
+      // already replied. It leaves `_pendingSearches` here too, before the
+      // reply is delivered, so a `ponderNow` sent on receiving it is not
+      // refused.
       .finally(() => this.closeStopTarget(stopTarget));
     this.queue = run.then(() => undefined);
     return run;
@@ -1293,8 +1469,8 @@ export class WorkerEngine {
     batchEvaluator: MlhBatchEvaluator,
     target: StopTarget,
   ): Promise<WorkerReply> {
-    // KOM-1102 item 3: `abortPonder()` (called synchronously by `handleFast`
-    // before this ever runs) only flips the signal `runBatchedSearchAbortable`
+    // KOM-1102 item 3: `abortPonder()` (called by `handleFast`'s queue
+    // callback before this ever runs) only flips the signal `runBatchedSearchAbortable`
     // checks before its NEXT `gen.next()` -- the batch already in flight on
     // this same ORT session when the real request arrived is still running,
     // and design 5.3's "an in-flight session.run cannot be cancelled and is
@@ -1324,14 +1500,14 @@ export class WorkerEngine {
   // the search's freshly built tree grew.
   private snapshotBiasState(): BiasState {
     return {
-      table: this._tree !== null ? snapshotBias(this._tree) : null,
+      table: this._tree !== null ? this._tree.bias.share() : null,
       rulesKey: this._lastRulesKey,
       planeMapVersion: this._lastPlaneMapVersion,
     };
   }
 
   private restoreBiasState(state: BiasState): void {
-    if (this._tree !== null) restoreBias(this._tree, state.table ?? new Map<number, BiasEntry>());
+    if (this._tree !== null) this._tree.bias.adopt(state.table ?? new Map<number, BiasEntry>());
     this._lastRulesKey = state.rulesKey;
     this._lastPlaneMapVersion = state.planeMapVersion;
   }
@@ -1688,29 +1864,93 @@ export class WorkerEngine {
   // snapshotting the bias table (5.2: "taken when pondering starts") --
   // everything that needs the just-finished search's root, which the next
   // search's `tree.clear()` would otherwise be free to discard first.
-  private maybeStartPonder(ctx: PonderStartCtx): void {
+  // `resume` is `handlePonderNow`'s call (see there). Returns 'started' when
+  // a session began, 'cached' when (resume only) every predicted reply's
+  // result is already cached, and null otherwise.
+  private maybeStartPonder(ctx: PonderStartCtx, resume = false): 'started' | 'cached' | null {
     this._lastStanding = this.snapshotStanding(ctx);
-    if (!shouldPonder(this._ponderSettings, this._ponderGating)) return;
+    if (!shouldPonder(this._ponderSettings, this._ponderGating)) return null;
     const root = ctx.tree.root;
-    if (root === null) return;
+    if (root === null) return null;
     const predictions = predictReplies(root, ctx.chosenAction, this._ponderSettings.k);
-    if (predictions.length === 0) return;
+    if (predictions.length === 0) return null;
+    const targets = this.ponderTargets(ctx, predictions, {
+      mainTableEpoch: ctx.tree.evaluations,
+      configIdentity: configIdentityString(ctx.discovery, ctx.draftmin, ctx.mlhConfig),
+      backend: this._backend,
+      modelSha256: this.modelSha256,
+    });
 
-    // The cache only ever holds the current session's entries: an older
-    // session's keys carry an older epoch or position and can never match.
-    this._ponderCache.clear();
+    if (resume) {
+      // A resumed session ponders the standing tree with no search since, so
+      // what an earlier session from it cached is still valid: keep the
+      // entries for these predictions (dropping any beyond a lowered `k`),
+      // and search only the rest -- nothing, when every one is cached.
+      this._ponderCache.retainOnly(new Set(targets.map((target) => target.key)));
+      if (targets.every((target) => this._ponderCache.has(target.key))) return 'cached';
+    } else {
+      // The cache only ever holds the current session's entries: an older
+      // session's keys carry an older epoch or position and can never match.
+      this._ponderCache.clear();
+    }
     const signal: PonderSignal = { aborted: false };
     this._ponderSignal = signal;
-    const biasSnapshot = snapshotBias(ctx.tree);
-    const mainTableEpoch = ctx.tree.evaluations;
-    const configIdentity = configIdentityString(ctx.discovery, ctx.draftmin, ctx.mlhConfig);
+    const biasSnapshot = ctx.tree.bias.share();
 
-    this._ponderTask = this.runPonderSession(ctx, predictions, signal, biasSnapshot, mainTableEpoch, configIdentity)
+    // Chained after the session this one replaces, which may have been
+    // aborted only now (a ponder hit, or `ponderNow` after gating aborted
+    // it) and still have a batch in flight on the same evaluator: this
+    // session's first batch waits for it, and a later request's
+    // `await this._ponderTask` covers both. An abort before this session
+    // starts is caught by `runPonderSession`'s own signal checks. With no
+    // session pending (`_ponderTask` null) it starts right away, as before.
+    const start = (): Promise<void> => this.runPonderSession(ctx, targets, signal, biasSnapshot);
+    const previous = this._ponderTask;
+    const task: Promise<void> = (previous === null ? start() : previous.then(start))
       // A ponder session never surfaces anywhere a real request can see it
       // (design 5.3: an aborted/failed speculative search is just
       // discarded) -- this `catch` is what keeps it from becoming an
       // unhandled rejection, not a reply path.
-      .catch(() => {});
+      .catch(() => {})
+      // A session that ended on its own (every prediction searched, or an
+      // evaluator error) no longer counts as pondering, so `ponderNow` can
+      // start another. A newer session's signal and task are left alone.
+      .then(() => {
+        if (this._ponderSignal === signal) this._ponderSignal = null;
+        if (this._ponderTask === task) this._ponderTask = null;
+      });
+    this._ponderTask = task;
+    return 'started';
+  }
+
+  // Each predicted reply a session searches: the position after the
+  // engine's move and that reply, and the cache key its result goes under.
+  private ponderTargets(ctx: PonderStartCtx, predictions: number[], sessionKey: PonderSessionKey): PonderTarget[] {
+    const chosenGame = ctx.preMoveGame.clone();
+    const chosenSan = buildSan(chosenGame.board, decodeAction(chosenGame.board, ctx.chosenAction).struct);
+    chosenGame.play(ctx.chosenAction);
+    return predictions.map((replyAction) => {
+      const game = chosenGame.clone();
+      const replySan = buildSan(game.board, decodeAction(game.board, replyAction).struct);
+      game.play(replyAction);
+      const history = [...ctx.historyBase, chosenSan, replySan];
+      const key = ponderKey({
+        history,
+        fen: boardToFen(game.board),
+        start: ctx.start,
+        rules: rulesConfigKey(ctx.rules) + hookKeyComponent(this._scoreTerminal),
+        planeMapVersion: ctx.planeMapVersion,
+        sims: ctx.sims,
+        batch: ctx.batch,
+        configIdentity: sessionKey.configIdentity,
+        backend: sessionKey.backend,
+        modelSha256: sessionKey.modelSha256,
+        maxMs: ctx.maxMs,
+        mainTableEpoch: sessionKey.mainTableEpoch,
+        chunked: ctx.chunked,
+      });
+      return { game, history, key };
+    });
   }
 
   // Runs the K predicted-reply searches in sequence (design 5.4: "stops
@@ -1718,27 +1958,18 @@ export class WorkerEngine {
   // the C4 abortable driver. Caches each one that finishes before `signal`
   // aborts; a thrown `PonderAborted` (or any other error) ends the whole
   // session right there -- design 5.3's "an aborted generator is dropped,
-  // nothing else touched" extends to the rest of the K loop too.
+  // nothing else touched" extends to the rest of the K loop too. A target
+  // already cached (only possible for a resumed session) is skipped.
   private async runPonderSession(
     ctx: PonderStartCtx,
-    predictions: number[],
+    targets: PonderTarget[],
     signal: PonderSignal,
     biasSnapshot: Map<number, BiasEntry>,
-    mainTableEpoch: number,
-    configIdentity: string,
   ): Promise<void> {
-    const chosenGame = ctx.preMoveGame.clone();
-    const chosenSan = buildSan(chosenGame.board, decodeAction(chosenGame.board, ctx.chosenAction).struct);
-    chosenGame.play(ctx.chosenAction);
-
-    for (const replyAction of predictions) {
+    for (const target of targets) {
       if (signal.aborted) return;
-      const game = chosenGame.clone();
-      const replySan = buildSan(game.board, decodeAction(game.board, replyAction).struct);
-      game.play(replyAction);
-
-      const nextHistory = [...ctx.historyBase, chosenSan, replySan];
-      const nextFen = boardToFen(game.board);
+      if (this._ponderCache.has(target.key)) continue;
+      const game = target.game;
       const state = new MatchGameState(game, {
         minPlacements: ctx.draftmin,
         isRoot: true,
@@ -1754,7 +1985,10 @@ export class WorkerEngine {
       // 5.2: "a copy of the main table taken when pondering starts" -- the
       // SAME snapshot for every one of the K searches, each restored into
       // its own tree so they can never see each other's backups.
-      restoreBias(scratchTree, biasSnapshot);
+      scratchTree.bias.adopt(biasSnapshot);
+      // The same eviction the real search at this position runs first, so a
+      // hit leaves the table the unpondered search would have.
+      scratchTree.bias.evictToCap(BIAS_TABLE_CAP);
 
       let shouldStop: (() => boolean) | undefined;
       if (ctx.maxMs !== null) {
@@ -1792,27 +2026,12 @@ export class WorkerEngine {
       // have done its lookup and emptied the cache).
       if (signal.aborted) return;
 
-      const key = ponderKey({
-        history: nextHistory,
-        fen: nextFen,
-        start: ctx.start,
-        rules: rulesConfigKey(ctx.rules) + hookKeyComponent(this._scoreTerminal),
-        planeMapVersion: ctx.planeMapVersion,
-        sims: ctx.sims,
-        batch: ctx.batch,
-        configIdentity,
-        backend: this._backend,
-        modelSha256: this.modelSha256,
-        maxMs: ctx.maxMs,
-        mainTableEpoch,
-        chunked: ctx.chunked,
-      });
-      this._ponderCache.set(key, {
+      this._ponderCache.set(target.key, {
         result,
         tree: scratchTree,
         context: {
           game,
-          historyBase: nextHistory,
+          historyBase: target.history,
           start: ctx.start,
           rules: ctx.rules,
           planeMapVersion: ctx.planeMapVersion,
@@ -1868,10 +2087,11 @@ export class WorkerEngine {
 
   private lookupPonder(request: WorkerRequest, batchEvaluator: MlhBatchEvaluator, target: StopTarget): WorkerReply | null {
     const entry = this.ponderEntryFor(request, target);
-    // Consumed hit or miss: once this request is answered (moving the epoch
-    // or the position on), no other entry can match a later one.
-    this._ponderCache.clear();
     if (entry === null) return null;
+    // A hit moves the position on, so no other entry can match a later
+    // request. A miss leaves the cache to `runFast`, which empties it once
+    // its search runs (the request is already validated by then).
+    this._ponderCache.clear();
 
     // F8: the main tree ADOPTS the pondered one -- the next prediction (the
     // `maybeStartPonder` call below) reads this tree's root directly, and a
@@ -1949,7 +2169,10 @@ export class WorkerEngine {
   // KOM-1102 item 2 (design 5.1's ponder-start path, reused rather than
   // duplicated): resumes pondering from the standing tree the engine's last
   // reply left behind, for when the page's gating flags clear after that
-  // reply instead of before it. Valid only when a prior reply actually
+  // reply instead of before it. Valid only when no search request is queued
+  // or running (it would supersede the standing position, and its
+  // `runFast` may be waiting on a session it aborted; a session started then
+  // would share the evaluator with it), a prior reply actually
   // built a standing snapshot, nothing has searched the main tree since (the
   // SAME tree instance at the SAME evaluation count `maybeStartPonder`
   // observed -- any intervening real search, or a ponder hit that adopted a
@@ -1961,8 +2184,12 @@ export class WorkerEngine {
   // bias snapshot -- never a parallel implementation of the ponder-start
   // logic. `started` reflects whether a session actually began (a valid
   // resume can still find nothing to predict, same as a reply-triggered
-  // start would).
+  // start would). Unlike a reply-triggered start, it keeps the results an
+  // earlier session from this standing tree cached, and searches only the
+  // predicted replies still missing; with none missing, nothing starts
+  // (`already_pondered`). A session that ended no longer counts as pondering.
   handlePonderNow(request: WorkerPonderNowRequest): WorkerPonderNowReply {
+    if (this._pendingSearches.size > 0) return { id: request.id, started: false, reason: 'search_pending' };
     const standing = this._lastStanding;
     if (standing === null) return { id: request.id, started: false, reason: 'no_prior_reply' };
     if (standing.tree !== this._tree || standing.tree.evaluations !== standing.evaluationsAtReply) {
@@ -1982,15 +2209,16 @@ export class WorkerEngine {
     if (this._ponderSignal !== null) {
       return { id: request.id, started: false, reason: 'already_pondering' };
     }
-    this.maybeStartPonder(standing.ctx);
-    if (this._ponderSignal === null) return { id: request.id, started: false, reason: 'no_prediction' };
+    const outcome = this.maybeStartPonder(standing.ctx, true);
+    if (outcome === 'cached') return { id: request.id, started: false, reason: 'already_pondered' };
+    if (outcome === null) return { id: request.id, started: false, reason: 'no_prediction' };
     return { id: request.id, started: true };
   }
 
-  // Test/diagnostic only: resolves once the current ponder session (if any)
-  // has settled -- never sleeps/polls, just awaits the one promise
-  // `maybeStartPonder` already tracks. Never rejects (`runPonderSession`'s
-  // own `.catch`).
+  // Test/diagnostic only: resolves once the current ponder session (if any),
+  // and every session before it, has settled -- never sleeps/polls, just
+  // awaits the one promise `maybeStartPonder` already tracks. Never rejects
+  // (`runPonderSession`'s own `.catch`).
   async ponderingPromise(): Promise<void> {
     const task = this._ponderTask;
     if (task !== null) await task;

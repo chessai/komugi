@@ -38,6 +38,15 @@ const DEFAULT_MOVE_TIMEOUT_GRACE_MS = 5_000;
 const DEFAULT_MOVE_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_CONSECUTIVE_CRASHES = 3;
 const DEFAULT_STOP_GRACE_MS = 5_000;
+// setTimeout runs NaN, Infinity and any delay above this at once.
+const MAX_TIMER_MS = 2_147_483_647;
+
+function checkTimerOption(name: string, value: unknown, min: number): void {
+  if (value === undefined) return;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > MAX_TIMER_MS) {
+    throw new RangeError(`KomugiClient: ${name} must be a number from ${min} to ${MAX_TIMER_MS} (ms), got ${String(value)}`);
+  }
+}
 
 // The minimum of a DOM `Worker` the client touches. A browser `Worker`
 // satisfies it structurally; Node tests wrap `worker_threads.Worker`
@@ -106,6 +115,11 @@ export interface KomugiClientOptions {
   ortLogSeverityLevel?: number;
   onProbeRecord?: (record: BackendRecord) => void; // host persists it
   initTimeoutMs?: number; // default 60_000
+  // Forwarded as WorkerInitRequest.threadsTimeoutMs, with every init: how
+  // long a wasm start with more than one thread may take before init
+  // fails threads-timeout and the client restarts on one thread. Absent
+  // keeps the worker's default (10_000). Must be below initTimeoutMs.
+  threadsTimeoutMs?: number;
   moveTimeoutGraceMs?: number; // default 5_000, added to maxMs
   moveTimeoutMs?: number; // default 60_000, used when maxMs absent
   maxConsecutiveCrashes?: number; // default 3, then the crash is latched (U3b)
@@ -220,6 +234,17 @@ function isObject(value: unknown): value is object {
   return typeof value === 'object' && value !== null;
 }
 
+// A browser reports a worker crash as an ErrorEvent, which is not an Error:
+// use its message (and filename:lineno) when it has one.
+function crashMessage(event: unknown): string {
+  if (event instanceof Error) return event.message;
+  if (!isObject(event)) return 'worker error';
+  const { message, filename, lineno } = event as { message?: unknown; filename?: unknown; lineno?: unknown };
+  if (typeof message !== 'string' || message.length === 0) return 'worker error';
+  if (typeof filename !== 'string' || filename.length === 0) return message;
+  return typeof lineno === 'number' && lineno > 0 ? `${message} (${filename}:${lineno})` : `${message} (${filename})`;
+}
+
 // A fresh ArrayBuffer copy of model.bytes to transfer with this init --
 // never the view's own buffer: a restart needs its own copy, and the
 // original stays intact for the next spawn.
@@ -272,6 +297,20 @@ export class KomugiClient {
   private readonly pendingPonder = new Map<string, { resolve: (state: KomugiPonderState | null) => void; reject: (error: Error) => void }>();
 
   constructor(options: KomugiClientOptions) {
+    checkTimerOption('initTimeoutMs', options.initTimeoutMs, 1);
+    checkTimerOption('moveTimeoutMs', options.moveTimeoutMs, 1);
+    checkTimerOption('stopGraceMs', options.stopGraceMs, 1);
+    checkTimerOption('threadsTimeoutMs', options.threadsTimeoutMs, 1);
+    checkTimerOption('moveTimeoutGraceMs', options.moveTimeoutGraceMs, 0);
+    // The init timer starts first, so at or above it the threads timer can
+    // never fire and the one-thread restart never runs.
+    const initTimeoutMs = options.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
+    if (options.threadsTimeoutMs !== undefined && options.threadsTimeoutMs >= initTimeoutMs) {
+      throw new RangeError(
+        `KomugiClient: threadsTimeoutMs (${options.threadsTimeoutMs}) must be less than initTimeoutMs ` +
+          `(${initTimeoutMs}${options.initTimeoutMs === undefined ? ', the default' : ''}), or init times out before the one-thread restart`,
+      );
+    }
     this.options = options;
     this.ponderStored = options.ponder !== undefined ? { ...options.ponder } : {};
   }
@@ -315,8 +354,12 @@ export class KomugiClient {
       if (!Number.isInteger(request.sims) || request.sims <= 0) {
         return Promise.reject(new Error('KomugiClient: play() needs sims to be a positive integer'));
       }
-    } else if (!Number.isFinite(request.maxMs) || request.maxMs <= 0) {
-      return Promise.reject(new Error('KomugiClient: play() needs maxMs to be a finite positive number'));
+      // With sims, maxMs 0 stays valid (the worker accepts a 0 deadline).
+      if (request.maxMs !== undefined && (!Number.isFinite(request.maxMs) || request.maxMs < 0 || request.maxMs > MAX_TIMER_MS)) {
+        return Promise.reject(new Error(`KomugiClient: play() needs maxMs to be a finite number from 0 to ${MAX_TIMER_MS}`));
+      }
+    } else if (!Number.isFinite(request.maxMs) || request.maxMs <= 0 || request.maxMs > MAX_TIMER_MS) {
+      return Promise.reject(new Error(`KomugiClient: play() needs maxMs to be a finite positive number up to ${MAX_TIMER_MS}`));
     }
     const play: PendingPlay = {
       id: null,
@@ -423,18 +466,22 @@ export class KomugiClient {
     return this.postPonderSettings(worker);
   }
 
+  // Abandons the pending play/analysis. A search already posted to the
+  // worker cannot be interrupted, so the worker is terminated. A play still
+  // waiting on init is only settled: the init (and a warm-up init() with no
+  // play) keeps running, and the next play reuses its worker.
+  // stop() and retry() are no-ops after dispose(), like dispose() itself:
+  // there is nothing left to stop or restart.
   stop(): void {
-    if (this.disposed) throw new Error('KomugiClient: stop() after dispose()');
+    if (this.disposed) return;
     const play = this.pendingPlay;
-    const init = this.pendingInit;
-    if (play === null && (init === null || init.settled)) return; // nothing pending: keep the worker
-    if (play !== null) this.settlePlay(play, { status: 'stopped' });
-    if (init !== null) this.settleInit(init, { status: 'failed', failure: { code: 'worker-crash', stage: 'init', message: 'stopped' } });
-    this.toIdle();
+    if (play === null) return; // nothing to stop: keep the worker and any init
+    this.settlePlay(play, { status: 'stopped' });
+    if (play.id !== null) this.toIdle();
   }
 
   retry(): void {
-    if (this.disposed) throw new Error('KomugiClient: retry() after dispose()');
+    if (this.disposed) return;
     const play = this.pendingPlay;
     const init = this.pendingInit;
     if (play !== null) this.settlePlay(play, { status: 'stopped' });
@@ -535,6 +582,7 @@ export class KomugiClient {
     if (this.options.threads !== undefined) message.threads = this.options.threads;
     if (this.options.ortLogSeverityLevel !== undefined) message.ortLogSeverityLevel = this.options.ortLogSeverityLevel;
     if (this.maxThreads !== null) message.maxThreads = this.maxThreads;
+    if (this.options.threadsTimeoutMs !== undefined) message.threadsTimeoutMs = this.options.threadsTimeoutMs;
     const cachedRecord = this.probeRecord ?? this.options.cachedRecord;
     if (cachedRecord !== undefined) message.cachedRecord = cachedRecord;
     if (modelBytes !== undefined) message.modelBytes = modelBytes;
@@ -591,7 +639,7 @@ export class KomugiClient {
 
     const budgetMs =
       request.maxMs !== undefined
-        ? request.maxMs + (this.options.moveTimeoutGraceMs ?? DEFAULT_MOVE_TIMEOUT_GRACE_MS)
+        ? Math.min(request.maxMs + (this.options.moveTimeoutGraceMs ?? DEFAULT_MOVE_TIMEOUT_GRACE_MS), MAX_TIMER_MS)
         : (this.options.moveTimeoutMs ?? DEFAULT_MOVE_TIMEOUT_MS);
     play.id = id;
     play.timer = globalThis.setTimeout(() => {
@@ -673,6 +721,10 @@ export class KomugiClient {
       return;
     }
     const id = (data as { id?: unknown }).id;
+    if (id === null && isErrReply(data)) {
+      this.onUnreadableReply(data);
+      return;
+    }
     if (typeof id === 'string') {
       const ponder = this.pendingPonder.get(id);
       if (ponder !== undefined) {
@@ -746,8 +798,24 @@ export class KomugiClient {
     this.settlePlay(play, { status: 'move', reply: checked.reply });
   }
 
+  // protocol.ts's WorkerUnreadableReply. Only a `messageerror` reply while
+  // an init is pending is acted on: the init is the only message this
+  // worker has been sent then, and the only one this client sends with a
+  // transfer (`modelBytes`) that can fail to deserialize, so it will never
+  // be answered. Every other `{ id: null }` reply is ignored: an untagged
+  // one answers a message this client never sends (an engine `type`
+  // without an id), and a `messageerror` outside init cannot be tied to
+  // this client's JSON-safe messages (a host may post to the same worker).
+  private onUnreadableReply(data: object): void {
+    if ((data as { reason?: unknown }).reason !== 'messageerror') return;
+    const init = this.pendingInit;
+    if (init === null || init.settled) return;
+    const err = (data as { err: string }).err;
+    this.failInit(init, { code: 'worker-crash', stage: 'init', message: `the worker could not read the init message: ${err}` });
+  }
+
   private onCrash(event: unknown): void {
-    const message = event instanceof Error ? event.message : 'worker error';
+    const message = crashMessage(event);
     const init = this.pendingInit;
     if (init !== null && !init.settled) {
       this.failInit(init, { code: 'worker-crash', stage: 'init', message });

@@ -7,6 +7,8 @@
 // picked wasm on a box where WebGPU B8 is ~3x cheaper per position. Never
 // a fallback/software adapter, wasm multi-thread only when crossOriginIsolated.
 
+import { fetchModelBytes } from './model_download.ts';
+import type { ModelFetchFn } from './model_download.ts';
 import type { OrtModule, OrtSession } from './ort_core.ts';
 
 export type BackendKind = 'webgpu' | 'wasm';
@@ -609,22 +611,103 @@ export async function probeBackend(opts: ProbeOptions): Promise<ProbeResult> {
   return { ...record, fromCache: false, record, cacheKey: key };
 }
 
+// What makeOrtSessionFactory needs to fetch a model URL: only the fields it
+// reads, so a test can inject one. `headers` and `body` are optional; the
+// download is bounded by MAX_UNSIZED_MODEL_BYTES (model_download.ts).
+export type ModelFetchLike = ModelFetchFn;
+
+export interface OrtSessionFactoryOptions {
+  // Forwarded to every InferenceSession.create; absent defaults to 3
+  // (errors only).
+  logSeverityLevel?: number;
+  // The model's SHA-256 as 64 hex digits. Required with a model URL;
+  // checked against bytes too when given.
+  sha256?: string;
+  // Fetches a model URL; default globalThis.fetch.
+  fetch?: ModelFetchLike;
+}
+
+function codedError(code: string, message: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string };
+  error.code = code;
+  return error;
+}
+
+function hexOf(digest: ArrayBuffer): string {
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 // The real SessionFactory: one onnxruntime-web model, two execution-provider
 // sessions (design 3.1/2.2's "one dynamic ONNX model"). `ort` is loaded by
 // the caller exactly as ort_browser.ts's loadOrtSessionBrowser already does
 // (a caller-supplied browser ESM URL, no vendor filesystem path, no
 // bundler); this module only ever receives the already-imported module, so
 // it stays loadable as a worker script as-is.
+//
+// Sessions are only ever created from verified bytes. A model URL needs
+// `options.sha256` (a TypeError otherwise, at once): the model is fetched
+// once, on the first create, and checked; a failed fetch rejects every
+// create with code 'model-fetch', a mismatch with 'sha-mismatch'. Bytes are
+// taken as already verified by the caller, and checked too when `sha256` is
+// given. The factory keeps its own copy of the model and hands each create
+// a fresh copy of that: with `env.wasm.proxy = true`, onnxruntime-web
+// transfers the model's buffer to its proxy worker, which would otherwise
+// detach it for the next session and for the caller.
 export function makeOrtSessionFactory(
   ort: OrtModule,
   modelUrl: string,
   obsShape: readonly number[],
-  // KOM-1226: forwarded to every InferenceSession.create below; absent
-  // defaults to 3 (errors only), same as before this field existed.
-  options?: { logSeverityLevel?: number },
+  options: OrtSessionFactoryOptions & { sha256: string },
+): SessionFactory;
+export function makeOrtSessionFactory(
+  ort: OrtModule,
+  modelBytes: Uint8Array,
+  obsShape: readonly number[],
+  options?: OrtSessionFactoryOptions,
+): SessionFactory;
+export function makeOrtSessionFactory(
+  ort: OrtModule,
+  model: string | Uint8Array,
+  obsShape: readonly number[],
+  options?: OrtSessionFactoryOptions,
 ): SessionFactory {
   const logSeverityLevel = options?.logSeverityLevel ?? 3;
   const rowSize = obsShape.reduce((a, b) => a * b, 1);
+  const sha256: unknown = options?.sha256;
+  if (sha256 !== undefined && (typeof sha256 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(sha256))) {
+    throw new TypeError(`makeOrtSessionFactory: options.sha256 must be 64 hex digits, got ${String(sha256)}`);
+  }
+  if (typeof model === 'string' && sha256 === undefined) {
+    throw new TypeError(
+      'makeOrtSessionFactory: a model URL needs options.sha256, so the fetched bytes are verified before any session ' +
+        'is created (or pass model bytes you have verified)',
+    );
+  }
+  const expected = typeof sha256 === 'string' ? sha256.toLowerCase() : null;
+
+  async function loadVerified(): Promise<Uint8Array<ArrayBuffer>> {
+    // The factory's own copy: what is hashed is what every session gets,
+    // whatever the caller later does with its bytes.
+    const bytes = typeof model === 'string' ? await fetchModelBytes(options?.fetch ?? (globalThis.fetch as unknown as ModelFetchLike), model) : model.slice();
+    if (expected !== null) {
+      if (globalThis.crypto?.subtle === undefined) {
+        throw codedError('init-failed', 'model verification needs crypto.subtle, which requires a secure context');
+      }
+      const digest = hexOf(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+      if (digest !== expected) throw codedError('sha-mismatch', `model sha256 mismatch: expected ${expected}, got ${digest}`);
+    }
+    return bytes;
+  }
+
+  // One fetch and check, shared by both sessions; each create gets a fresh
+  // copy, since onnxruntime-web's proxy (`env.wasm.proxy`) transfers it.
+  let verified: Promise<Uint8Array<ArrayBuffer>> | null = null;
+  async function modelForSession(): Promise<Uint8Array<ArrayBuffer>> {
+    verified ??= loadVerified();
+    return (await verified).slice();
+  }
 
   function probeSessionOf(session: OrtSession): ProbeSession {
     return {
@@ -649,11 +732,11 @@ export function makeOrtSessionFactory(
       ort.env.wasm.numThreads = threads;
     },
     async createWebgpu(): Promise<ProbeSession> {
-      const session = await ort.InferenceSession.create(modelUrl, { executionProviders: ['webgpu'], logSeverityLevel });
+      const session = await ort.InferenceSession.create(await modelForSession(), { executionProviders: ['webgpu'], logSeverityLevel });
       return probeSessionOf(session);
     },
     async createWasm(): Promise<ProbeSession> {
-      const session = await ort.InferenceSession.create(modelUrl, { executionProviders: ['wasm'], logSeverityLevel });
+      const session = await ort.InferenceSession.create(await modelForSession(), { executionProviders: ['wasm'], logSeverityLevel });
       return probeSessionOf(session);
     },
   };

@@ -6,6 +6,7 @@ import { Board, colorOf } from './board.ts';
 import { decodeAction } from './actions.ts';
 import { applyMove } from './apply.ts';
 import { ACTION_SIZE, C_START, MT_ARATA, MT_BETRAY, MT_CAPTURE } from './constants.ts';
+import { rule1Filtering } from './ligungi_filter.ts';
 import { fillLegalMask } from './movegen.ts';
 import {
   isCheckmate,
@@ -137,7 +138,18 @@ export function draftRootMask(
   return masked;
 }
 
+// Search-internal (not exported by the package entry points): plays an id the
+// caller took from this game's own validMoves(), without play()'s re-check
+// under the game's rules. Every profile's legal set is a subset of the
+// default move set and an id names the same record in both, so decoding
+// under the default gives the same result at the search's old cost.
+export let playLegal: (game: Game, actionId: number) => void;
+
 export class Game {
+  static {
+    playLegal = (game, actionId) => game.applyRecord(decodeAction(game.board, actionId).struct);
+  }
+
   board: Board;
   rule: RepetitionRule;
   // KOM-1105 (plumbing only, no rule change): exactly what the caller passed
@@ -199,7 +211,11 @@ export class Game {
     return this.counts.count(this.keyHi, this.keyLo, this.key);
   }
 
-  // Verbatim port of Game.valid_moves (game.py:524-536).
+  // Port of Game.valid_moves (game.py:524-536). Under rule (1)
+  // filtering (ligungi) a non-empty mask holds only escapes (moves that leave
+  // the mover's marshal unattacked, or capture the opponent's), so the
+  // position is neither checkmate nor stalemate and the mask is returned as
+  // is, without the checkmate/stalemate search that would conclude the same.
   validMoves(): Uint8Array {
     const mask = new Uint8Array(ACTION_SIZE);
     if (isTerminalNonmate(this.board, this.repetitionCount(), this.config)) return mask;
@@ -211,7 +227,7 @@ export class Game {
         break;
       }
     }
-    if (!any) return mask;
+    if (!any || rule1Filtering(this.config)) return mask;
     if (inCheck(this.board, this.board.turn, this.config)) {
       if (isCheckmate(this.board, this.config)) mask.fill(0);
     } else if (isStalemate(this.board, this.config)) {
@@ -281,9 +297,14 @@ export class Game {
   }
 
   // Port of Game.play_action (game.py:538-560), with an undo snapshot pushed
-  // before the mutation (section 3: make/unmake instead of clone).
+  // before the mutation (section 3: make/unmake instead of clone). The id is
+  // decoded under this game's own rules: a move outside its legal set throws
+  // and leaves the game unchanged.
   play(actionId: number): void {
-    const { struct } = decodeAction(this.board, actionId);
+    this.applyRecord(decodeAction(this.board, actionId, this.config).struct);
+  }
+
+  private applyRecord(struct: Int32Array): void {
     const snapshot = this.snapshot();
     // BEFORE apply: from_tier (struct[5]) is the pre-move tower height.
     const lastMove = decodeLastMove(struct);

@@ -263,6 +263,19 @@ export type WorkerErrorCode = (typeof WORKER_ERROR_CODES)[number];
 
 export type WorkerReply = WorkerReplyOk | WorkerReplyErr;
 
+// The worker's answer to a message it could not read as a request. There is
+// no id to answer, so `id` is null; a page that matches replies by id
+// ignores it. Sent for a `messageerror` (a message that could not be
+// deserialized), tagged `reason: 'messageerror'`, and, untagged, for a
+// message with an engine `type` ('init', 'stop', 'ponderSettings',
+// 'ponderNow') but no string or number `id`. Any other message gets no
+// reply: a host's own listeners may handle it.
+export interface WorkerUnreadableReply {
+  id: null;
+  err: string;
+  reason?: 'messageerror';
+}
+
 // KOM-1195 design section 2/3: `stop` is a new message shape, dispatched
 // like `ponderSettings`/`ponderNow` in worker_host.ts -- it targets an
 // in-flight search by id, never a `WorkerRequest` field.
@@ -294,6 +307,7 @@ export interface WorkerProgressEvent {
 // (worker_host.ts, U5).
 export type WorkerOutgoingMessage =
   | WorkerReply
+  | WorkerUnreadableReply
   | WorkerInitReply
   | WorkerPonderSettingsReply
   | WorkerPonderNowReply
@@ -335,6 +349,8 @@ export interface WorkerInitRequest {
   // KOM-1214: how long a threads > 1 wasm session creation/warm-up may run
   // before `init()` fails with the typed `threads-timeout` error. Default
   // 10000 (backend.ts's own default); never applied at threads === 1.
+  // Anything but a number from 1 to 2147483647 fails the init with an
+  // error before the probe (WorkerEngine.init checks it).
   threadsTimeoutMs?: number;
   // The user's backend preference: 'wasm' skips WebGPU probing entirely
   // (never calls requestAdapter()); 'webgpu' changes nothing, since it is
@@ -450,8 +466,32 @@ export interface WorkerPonderNowRequest {
 export interface WorkerPonderNowReply {
   id: string | number;
   started: boolean;
-  // Present only when `started` is false.
-  reason?: 'no_prior_reply' | 'history_changed' | 'real_search_since' | 'gated' | 'already_pondering' | 'no_prediction';
+  // Present only when `started` is false; the first that applies, in order:
+  // - 'search_pending': a search request has arrived and not yet replied
+  //   (queued or running). It supersedes the standing position, so nothing
+  //   starts; its own reply starts pondering as usual.
+  // - 'no_prior_reply': no reply carrying `history` has left a standing tree
+  //   (or a re-init dropped it).
+  // - 'real_search_since': a search has run since that reply.
+  // - 'history_changed': `fen`/`history` are not the position after that reply.
+  // - 'gated': pondering is disabled, or the page is hidden or discharging.
+  // - 'already_pondering': a ponder session is running. One that has ended
+  //   (every predicted reply searched, an evaluator error, or aborted) no
+  //   longer counts: `ponderNow` then searches the predicted replies whose
+  //   results are not cached, keeping those that are.
+  // - 'no_prediction': the standing tree predicts no reply to ponder.
+  // - 'already_pondered': every predicted reply's result is already cached
+  //   (an earlier session from this position finished them), so nothing
+  //   starts and the next move can still be a ponder hit.
+  reason?:
+    | 'no_prior_reply'
+    | 'history_changed'
+    | 'real_search_since'
+    | 'gated'
+    | 'already_pondering'
+    | 'no_prediction'
+    | 'search_pending'
+    | 'already_pondered';
 }
 
 // PRODUCTION_IDENTITY: discovery on, DRAFTMIN 10, MLH lam 0.05 / tau0 0.8 /

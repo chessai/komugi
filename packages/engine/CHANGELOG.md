@@ -23,6 +23,136 @@
   of failing init. Without `ortAssets.webgpu`, the worker no longer calls `requestAdapter()` at all. Custom hosts:
   `ProbeOptions.webgpuTimeoutMs`, `SessionFactory.loadWebgpu`, `BackendRecord.webgpuTimedOut`, and `release()` on
   `ProbeSession` and `OrtSession` are new, all optional. (#4)
+- The search's bias table is cleared when a new game starts: a play whose `history` has fewer than two moves, whose
+  `start` differs, or whose `history` does not extend the previous play's (compared as canonical SAN, so a takeback
+  also counts as a new game), and after a re-init to another model or backend. The first reply of a new game is now
+  the same as from a fresh worker. Within a game the table is capped at 50,000 entries: before each search, pondering
+  included, it drops first the entries that were never updated, oldest first, then those whose last update is oldest.
+  Once the cap drops entries that hold corrections, replies can differ from the Python reference. The engine's own
+  snapshots of the table are copy-on-write, so a move no longer deep-copies it several times. Plays without `history`
+  (or with one that does not replay to its `fen`), and analyses, leave the table alone. A play the engine rejects
+  before searching (an invalid `fen`, `sims`, `batch` or `maxMs`, or a position with no move) changes nothing, and a
+  waiting ponder result survives it. (#5)
+- `KomugiClient.stop()` while a play is still waiting for the worker to start now settles only that play as
+  `stopped`. The start-up, and its runtime and model downloads, carry on, and the next play uses them. `stop()` with
+  no play pending leaves the start-up alone too. `stop()` during a search that was already sent still ends the
+  worker, as before. After a `stop()` during start-up, `state` stays `'starting'`, and a start-up that later fails
+  latches `failed` as usual. (#5)
+- `KomugiClient` checks its timer values. The constructor throws a `RangeError` for `initTimeoutMs`,
+  `moveTimeoutMs` or `stopGraceMs` outside 1 to 2147483647 ms, or `moveTimeoutGraceMs` outside 0 to 2147483647 ms,
+  and `play()` rejects a `maxMs` that is not finite or is above 2147483647 (with `sims`, 0 is allowed). Such values
+  used to time the move out at once and restart a healthy worker. (#5)
+- A worker crash reported as a browser `ErrorEvent` now keeps its message, file and line in the failure instead of
+  "worker error". `stop()` and `retry()` after `dispose()` do nothing instead of throwing. (#5)
+- `loadModel` limits the download for a card without `assets.onnx.bytes` to `MAX_UNSIZED_MODEL_BYTES` (128 MiB, a
+  new export). It cancels the download as soon as it passes the limit, or before reading when `Content-Length` is
+  already larger, and fails `model-fetch`; it used to read until the server stopped. Cards with `bytes`, which every
+  released card has, are unchanged. When it cancels a body (here, or when a body is longer than the card's `bytes`)
+  it no longer waits for the cancel to settle, so a stream whose cancel never settles cannot hang it. With a known
+  size it copies the body into one buffer as it arrives, holding the model once instead of as chunks plus their
+  joined copy: allocated in full from the card's `bytes`, and from a `Content-Length` (which may lie) started at no
+  more than 8 MiB and grown as the body arrives. A failed allocation fails `model-fetch` (it was `init-failed`). The
+  worker's own fetch does the same. (#5)
+- The worker answers two kinds of message it used to drop, with `{ id: null, err }` (the new
+  `WorkerUnreadableReply` type): a message that arrives as a `messageerror` because it could not be deserialized (for
+  example an init whose `modelBytes` failed to arrive), tagged `reason: 'messageerror'`, and, untagged, a message
+  whose `type` is `'init'`, `'stop'`, `'ponderSettings'` or `'ponderNow'` but has no string or number `id`. A page
+  that matches replies by id ignores both, as earlier clients do. Every other message without a usable `id` (a host's
+  own `{ fen }` or `{ id: {...} }` objects included) still gets no reply. `KomugiClient` fails a pending init with
+  `worker-crash` on a `messageerror` reply at once instead of waiting out `initTimeoutMs`, and ignores every other
+  `{ id: null }` reply. `WorkerScopeLike.addEventListener` also takes `'messageerror'` now, and the host acts only on
+  events whose `type` is `'messageerror'`. (#5)
+- `KomugiClientOptions` takes `threadsTimeoutMs`, which the README's threads-timeout recovery already pointed to but
+  only the raw `init` message had. The client sends it with every init, including the one-thread restart after a
+  threads-timeout, and the constructor throws a `RangeError` for a value outside 1 to 2147483647 ms or not below
+  `initTimeoutMs` (60 s by default), since the init would always time out first. Without it the init message is
+  unchanged and the worker keeps its 10 s default. The worker checks the `init` message's `threadsTimeoutMs` the same
+  way and answers a value that is not a number from 1 to 2147483647 ms with an error. It used to pass the value to the
+  timer unchecked, so 0, a negative number, `NaN` or `Infinity` failed a threaded start with `threads-timeout` at once
+  and left the failure mark that keeps the device on one thread. (#5)
+- `makeOrtSessionFactory` no longer hands a model URL to onnxruntime-web unchecked. Given a URL it now requires
+  `options.sha256` (64 hex digits; its TypeScript signature requires it, and it throws a `TypeError` without it),
+  fetches the model once (`options.fetch`, default `fetch`), checks the digest and creates both sessions from the
+  verified bytes; a failed fetch or a mismatch rejects `createWasm()`/`createWebgpu()` with `code: 'model-fetch'` or
+  `'sha-mismatch'`. It also takes the model as bytes the caller has verified, checked too when `sha256` is given. It
+  keeps its own copy of the model and gives each session a fresh copy, so it works with `env.wasm.proxy = true`, where
+  onnxruntime-web transfers the model's buffer, and never empties the caller's bytes. Custom hosts that passed only a
+  URL must add `sha256`; nothing in this package or `KomugiClient` calls it. (#5)
+- The worker's own fetch of `modelUrl` (an init without `modelBytes`, as for a released model or one without
+  `bytes`) has the same 128 MiB limit. It fails the init `model-fetch` before reading when `Content-Length` is over
+  the limit, cancels a streamed body as soon as it passes it, and rejects a larger non-streamed body, all before
+  hashing; it used to read the whole body first. An error while reading the body is now also `model-fetch` (it was
+  `init-failed`). The injectable `WorkerHostOptions.fetch` may now return `headers` and a `body` that is a
+  `ReadableStream` or any `AsyncIterable<Uint8Array>`; one that returns only `ok`, `status` and `arrayBuffer()` still
+  works. A `body` that is not a WHATWG stream but is async-iterable (node-fetch v2's Node Readable, say) is read chunk
+  by chunk within the same limit and destroyed as soon as it passes it (or, before reading, when `Content-Length` is
+  over it); only a `body` that is neither is read with `arrayBuffer()`, checked after reading. `makeOrtSessionFactory`'s
+  own fetch of a model URL has the same limit and rejects `model-fetch` beyond it, and its `options.fetch`, like
+  `loadModel`'s `fetch`, may return such a `body` too. `loadModel` reads such a body the same way; it used to fail
+  `init-failed`. (#5)
+- Custom hosts that send `ponderNow`: it answers `already_pondering` only while a ponder session is running. Once
+  the session has ended (every predicted reply searched, an evaluator error, or stopped by `hidden`/`discharging`),
+  `ponderNow` keeps the results already cached and searches only the predicted replies still missing; when none is,
+  it starts nothing and answers `{ started: false, reason: 'already_pondered' }` (a new `reason` value). It used to
+  answer `already_pondering` after a session that ended on its own, and after one stopped by `hidden`/`discharging`
+  it searched every predicted reply again, dropping the cached results meanwhile. (#5)
+- Custom hosts that send `ponderNow`: while a search request is queued or running (including one still waiting for
+  an `init`), `ponderNow` starts nothing and answers `{ started: false, reason: 'search_pending' }` (a new `reason`
+  value). It used to start a ponder session that then ran alongside that search, on the same evaluator. The search's
+  own reply starts pondering as usual. (#5)
+- A ponder session that replaces one still finishing its last batch of evaluator calls (after a ponder hit with `k`
+  of 2 or more, or a `ponderNow` after `hidden`/`discharging` stopped a session) now waits for that batch before
+  its own first batch, and the next move request waits for both. With an asynchronous backend (WebGPU) the two
+  sessions' batches, or the old session's batch and the move request's search, could run at the same time. (#5)
+- Custom hosts that send a search request while another is still running: the queued request no longer waits for
+  the whole ponder session the running search's reply starts; that session stops before its first batch.
+  (`KomugiClient` sends one request at a time.) (#5)
+- Custom hosts that send `init` again to a running worker: before the new `init` runs, the worker stops any ponder
+  session, drops the ponder results and the standing position built with the old evaluator (from then on `ponderNow`
+  answers `no_prior_reply` until the next reply), and waits for the session's batch of evaluator calls in flight; a
+  batch that never settles holds up the `init`, as it would a search. A ponder result is also
+  keyed by the backend and model its session started on. A session that finished after a re-init to another model
+  used to be stored under the new model and could be played as a pondered reply. (#5)
+- A search request the engine rejects before searching (an invalid `fen`, `sims`, `batch`, `maxMs`, `level` or
+  progress option, or a position with no move) no longer stops a running ponder session, so its results can still
+  be hits. A request stops pondering once it has passed those checks, when it leaves the queue. (#5)
+- `Game.play(id)` checks the move against the game's own rules. Under `ligungi` (or a `RulesConfig` with
+  `selfExposureFilter`, `archerElbowBlocking` or all-or-nothing betrayal) it used to accept a move that is only legal
+  under the default rules, such as one that exposes the mover's own Marshal; it now throws
+  `No legal move for action <id>`, as for any other illegal id, and leaves the game unchanged. `decodeAction` takes
+  an optional third `rules` argument (default `'komugi'`, as before). The engine's search, which only plays moves from
+  `validMoves()`, is unaffected and no slower. (#5)
+- `forEachBoardMove` and `forEachArataMove` are reentrant: their callback may call `isStalemate`, `isCheckmate`,
+  `isGameOver`, `Game.validMoves`, `decodeAction`, `generateRecords` or the emitters themselves, on any board. Such a
+  callback used to cut the outer call short (it could emit one move and then throw an internal value), and the
+  `struct` it was handed could change under it. (#5)
+- Documented, unchanged: under `ligungi` (no ply cap), the network's turn-clock input reaches 1 at ply 512 and stays
+  there, and its no-progress input reaches 1 only after 512 plies without a capture, betrayal or arata and drops back to
+  0 at the next one, both as in the training encoder. 1 is just past the largest value the network was trained on
+  (511/512, since training games end at ply 512). A ligungi game nearing ply 512 already looks to the network like a
+  capped game about to be drawn, and the moves-left term stops steering once the moves-left estimate bottoms out near 0.
+  See "Using KomugiClient" in the README. (#5)
+- Faster rules under `ligungi` (or any `RulesConfig` with `selfExposureFilter`): `validMoves()` no longer searches for
+  checkmate or stalemate once it has a legal move, and the escape search behind `isCheckmate`, `isStalemate`,
+  `isGameOver` and `winState()` no longer re-checks moves the self-exposure filter already passed. Results are
+  unchanged; `validMoves()` takes about a third less time there. (#5)
+- `validateFen` rejects a tower whose pieces are not single piece letters, such as `|fd:D|` or `|:|`, which it used
+  to accept and `parseFen` then rejected: the two now agree on every string. (#5)
+- A FEN whose hand lists the same piece twice (`D1D1/-`) is rejected (`[repeated piece]`) by `validateFen`, and so by
+  `parseFen`, `canonicalFen`, `boardFromFen` and a play request. It used to be accepted, with the last count kept and
+  every drop of that piece generated twice. (#5)
+- `validateFen` (and so `parseFen`, `canonicalFen`, `boardFromFen` and a play request) also rejects well-formed FENs
+  that contradict themselves: a move number below 1 or above 2147483647; an empty drafting field; a 3-piece tower in modes 0 to 2; a
+  Marshal with a piece on top of it; a Marshal on a tower in modes 0 and 1 (from mode 2 it may stack); more than one
+  Marshal of a colour, counting the board and the hand (none is fine: it was captured); a Marshal in hand while its
+  side is not drafting; one side drafting while the other is to move, such as `-/- b 3 w 1`; and a drafting side with
+  nothing in hand. Some of these had no legal move without being over, and a play request for them failed with the
+  search's internal `no legal actions` error (under `ligungi`, the Marshal cases failed with the move filter's
+  internal errors); they now fail with `Invalid FEN: ...` before any search. `validateFen` checks each FEN's own
+  consistency, not that a game can reach the position: one no game reaches can still pass (for example, Black pieces
+  in White's home ranks during the draft), and if its search runs into a position with no move, the play fails with
+  an error reply (`a non-terminal position reported no legal action ...`), depending on the budget. The engine
+  answers every FEN it is sent with a reply, never by throwing. (#5)
 
 ## 0.1.2
 

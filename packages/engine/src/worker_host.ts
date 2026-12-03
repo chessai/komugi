@@ -19,6 +19,8 @@ import { WorkerEngine } from './engine.ts';
 import type { WorkerInitEnv } from './engine.ts';
 import type { OrtModule } from './ort_core.ts';
 import { makeOrtBackend } from './ort_core.ts';
+import { fetchModelBytes } from './model_download.ts';
+import type { ModelFetchFn } from './model_download.ts';
 import { observationSize } from './observation.ts';
 import type { ScoreTerminalHook } from './rules_config.ts';
 import type {
@@ -31,22 +33,27 @@ import type {
   WorkerReplyErr,
   WorkerRequest,
   WorkerStopRequest,
+  WorkerUnreadableReply,
 } from './protocol.ts';
 
 // What a real Worker global (or a test's fake one) needs to offer --
 // registering with `addEventListener`, never `onmessage =` (installing
-// twice must compose, not clobber).
+// twice must compose, not clobber). The 'messageerror' listener acts only
+// on an event whose `type` is 'messageerror', as a real worker global
+// dispatches it, so a scope that hands every listener every message still
+// works.
 export interface WorkerScopeLike {
-  addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
+  addEventListener(type: 'message' | 'messageerror', listener: (event: { data: unknown }) => void): void;
   postMessage(reply: WorkerOutgoingMessage): void;
 }
 
 // What `installWorkerHost`'s default `makeInitEnv` needs to fetch the model
 // -- narrower than the real `fetch`/`Response` DOM types (only the fields
 // this module reads), so a test can inject one with no real network.
-export interface FetchLike {
-  (url: string): Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> }>;
-}
+// `headers` and `body` are optional: a response without `body` is read
+// with `arrayBuffer()`. The download is bounded by MAX_UNSIZED_MODEL_BYTES
+// (model_download.ts).
+export type FetchLike = ModelFetchFn;
 
 // `options.makeInitEnv` overrides the default `makeInitEnv` wholesale (a
 // test, or a host with its own asset-loading story); `loadOrt`/`fetch`/
@@ -76,6 +83,18 @@ function isEngineMessage(data: unknown): data is IncomingMessage {
   if (typeof data !== 'object' || data === null) return false;
   const id = (data as Record<string, unknown>).id;
   return typeof id === 'string' || typeof id === 'number';
+}
+
+const ENGINE_MESSAGE_TYPES: ReadonlySet<unknown> = new Set(['init', 'ponderSettings', 'ponderNow', 'stop']);
+
+// The engine's typed messages ('init', 'stop', ...) without a usable `id`
+// get an error reply. Only the `type` decides: a host's own messages may
+// carry a `fen` or an `id` key, and are left to its own listeners, as the
+// README allows.
+function engineTypeOf(data: unknown): string | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const type = (data as { type?: unknown }).type;
+  return ENGINE_MESSAGE_TYPES.has(type) ? (type as string) : null;
 }
 
 // A thrown `makeInitEnv` error may carry its own `code` (section 8's
@@ -195,16 +214,7 @@ function buildDefaultMakeInitEnv(options: WorkerHostOptions): (request: WorkerIn
       }
       modelBytes = new Uint8Array(request.modelBytes);
     } else {
-      let response: { ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> };
-      try {
-        response = await doFetch(request.modelUrl);
-      } catch (error) {
-        throw typedError('model-fetch', `model fetch failed for ${request.modelUrl}: ${errorMessage(error)}`);
-      }
-      if (!response.ok) {
-        throw typedError('model-fetch', `model fetch for ${request.modelUrl} returned status ${response.status}`);
-      }
-      modelBytes = new Uint8Array(await response.arrayBuffer());
+      modelBytes = await fetchModelBytes(doFetch, request.modelUrl);
     }
 
     const digest = hexDigest(await globalThis.crypto.subtle.digest('SHA-256', modelBytes));
@@ -314,7 +324,14 @@ export function installWorkerHost(scope: WorkerScopeLike, options: WorkerHostOpt
 
   scope.addEventListener('message', (event) => {
     const data = event.data;
-    if (!isEngineMessage(data)) return;
+    if (!isEngineMessage(data)) {
+      const type = engineTypeOf(data);
+      if (type !== null) {
+        const reply: WorkerUnreadableReply = { id: null, err: `${type} message has no string or number id` };
+        scope.postMessage(reply);
+      }
+      return;
+    }
     if ('type' in data) {
       if (data.type === 'init') {
         void handleInit(data);
@@ -356,5 +373,18 @@ export function installWorkerHost(scope: WorkerScopeLike, options: WorkerHostOpt
       return;
     }
     void handleSearch(data, opened).finally(() => engine.closeStopTarget(opened));
+  });
+
+  // A message whose structured clone the worker could not deserialize (an
+  // init's `modelBytes`, say) arrives here, never as a 'message': answer it
+  // so the page does not wait out a timeout for it.
+  scope.addEventListener('messageerror', (event) => {
+    if ((event as { type?: unknown }).type !== 'messageerror') return;
+    const reply: WorkerUnreadableReply = {
+      id: null,
+      err: 'a message to the worker could not be deserialized (messageerror)',
+      reason: 'messageerror',
+    };
+    scope.postMessage(reply);
   });
 }

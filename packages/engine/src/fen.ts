@@ -2,7 +2,7 @@
 // board conversions board_from_fen / board_to_fen (src/komugi/engine/cyboard.pyx:180-339).
 
 import { Board, colorOf, makeCode, typeIndex } from './board.ts';
-import { FEN_LETTERS, FEN_LETTER_TO_INDEX } from './constants.ts';
+import { FEN_LETTERS, FEN_LETTER_TO_INDEX, MARSHAL } from './constants.ts';
 
 export type FenPiece = { type: number; color: number };
 // A square: [null] when empty, else its pieces bottom to top.
@@ -72,7 +72,10 @@ export function validateFen(fen: string): FenValidation {
             error: `1st field (piece positions) is invalid [tower size] @(${i + 1}-${fileCount})`,
           };
         }
-        if (!towerPieces.every((p) => pyIn(p, VALID_PIECES))) {
+        // Exactly one piece letter each (Python's `p in _VALID_PIECES` is a
+        // substring test, which also passes "", "fd" and "Dd", all of which
+        // parseFen then rejects).
+        if (!towerPieces.every((p) => p.length === 1 && pyIn(p, VALID_PIECES))) {
           return {
             ok: false,
             error: `1st field (piece positions) is invalid [invalid piece] @(${i + 1}-${fileCount})`,
@@ -131,6 +134,13 @@ export function validateFen(fen: string): FenValidation {
           return { ok: false, error: '2nd field (hand pieces) is invalid [invalid count]' };
         }
       }
+      // A piece listed twice cannot occur (boardFromFen would keep the last
+      // count and generate its drops twice). Python's validate_fen accepts it.
+      for (let j = 2; j < hand.length; j += 2) {
+        for (let k = 0; k < j; k += 2) {
+          if (hand[k] === hand[j]) return { ok: false, error: '2nd field (hand pieces) is invalid [repeated piece]' };
+        }
+      }
     }
   }
 
@@ -146,8 +156,8 @@ export function validateFen(fen: string): FenValidation {
       error: `4th field (setup mode) is invalid [expected '0', '1', '2', or '3', received ${mode}]`,
     };
   }
-  // Python's `drafting not in "wb"` also admits the empty string.
-  if (drafting !== '-' && !pyIn(drafting, 'wb')) {
+  // Python's `drafting not in "wb"` also admits the empty string; this does not.
+  if (drafting === '' || (drafting !== '-' && !pyIn(drafting, 'wb'))) {
     return {
       ok: false,
       error:
@@ -160,6 +170,119 @@ export function validateFen(fen: string): FenValidation {
       ok: false,
       error: `6th field (full move number) is invalid [expected an integer, received ${moveNumber}]`,
     };
+  }
+  if (pyInt(moveNumber) < 1) {
+    return {
+      ok: false,
+      error: `6th field (full move number) is invalid [expected an integer >= 1, received ${moveNumber}]`,
+    };
+  }
+  // The Python reference stores the move number in a C int.
+  if (pyInt(moveNumber) > 2147483647) {
+    return {
+      ok: false,
+      error: `6th field (full move number) is invalid [expected an integer <= 2147483647, received ${moveNumber}]`,
+    };
+  }
+  return inconsistentState(ranks, whiteHand, blackHand, turn, Number(mode), drafting);
+}
+
+const COLOR_NAMES = ['White', 'Black'] as const;
+
+function isMarshal(letter: string): boolean {
+  return FEN_LETTER_TO_INDEX[letter.toLowerCase()] === MARSHAL;
+}
+
+// Python's validate_fen stops at syntax. These well-formed strings contradict
+// themselves: a tower taller than the mode allows, a covered marshal, a
+// marshal on a tower before mode 2, more than one marshal a side (board and
+// hand), a marshal in hand outside its side's draft, the side to move not
+// drafting while the other side is, a drafting side with nothing in hand.
+// Move generation assumes these away, or they leave a position with no legal
+// move. This checks the FEN on its own; it does not check that a game can
+// reach it (enemy pieces in a drafting side's home ranks pass, for one), and
+// the engine answers a position it cannot search with an error reply. Only
+// called once every field is well formed.
+function inconsistentState(
+  ranks: string[],
+  whiteHand: string,
+  blackHand: string,
+  turn: string,
+  mode: number,
+  drafting: string,
+): FenValidation {
+  const maxTier = mode === 3 ? 3 : 2;
+  const boardMarshals = [0, 0];
+  for (let i = 0; i < ranks.length; i++) {
+    let column = 0;
+    for (const filePart of ranks[i]!.split('|')) {
+      const towers = filePart.includes(':') ? [filePart.split(':')] : [...filePart].map((ch) => [ch]);
+      for (const tower of towers) {
+        if (isDigit(tower[0])) {
+          column += Number(tower[0]);
+          continue;
+        }
+        column += 1;
+        const where = `@(${i + 1}-${column})`;
+        if (tower.length > maxTier) {
+          return { ok: false, error: `1st field (piece positions) is invalid [tower of ${tower.length} in mode ${mode}] ${where}` };
+        }
+        const marshalAt = tower.findIndex(isMarshal);
+        if (marshalAt >= 0 && marshalAt < tower.length - 1) {
+          return { ok: false, error: `1st field (piece positions) is invalid [marshal under another piece] ${where}` };
+        }
+        if (marshalAt > 0 && mode < 2) {
+          return { ok: false, error: `1st field (piece positions) is invalid [marshal on a tower in mode ${mode}] ${where}` };
+        }
+        if (marshalAt >= 0) boardMarshals[tower[marshalAt] === 'M' ? 0 : 1]! += 1;
+      }
+    }
+  }
+
+  // At most one marshal a side: captured pieces never go to hand and a
+  // marshal is never converted. None is fine (it was captured).
+  const hands = [whiteHand, blackHand];
+  const handMarshals = [0, 0];
+  for (const color of [0, 1]) {
+    const hand = hands[color]!;
+    for (let j = 0; j + 1 < hand.length; j += 2) if (isMarshal(hand[j]!)) handMarshals[color] = Number(hand[j + 1]);
+    if (boardMarshals[color]! > 1) {
+      return { ok: false, error: `1st field (piece positions) is invalid [${boardMarshals[color]} ${COLOR_NAMES[color]} Marshals]` };
+    }
+  }
+  for (const color of [0, 1]) {
+    const total = boardMarshals[color]! + handMarshals[color]!;
+    if (total > 1) {
+      return { ok: false, error: `2nd field (hand pieces) is invalid [${total} ${COLOR_NAMES[color]} Marshals, counting the hand]` };
+    }
+  }
+
+  const draftingBy = [drafting.includes('w'), drafting.includes('b')];
+  const mover = turn === 'w' ? 0 : 1;
+  if (draftingBy[0] !== draftingBy[1] && !draftingBy[mover]) {
+    return {
+      ok: false,
+      error:
+        `5th field (drafting availability) is invalid [only ${COLOR_NAMES[1 - mover]} is drafting, ` +
+        `but ${COLOR_NAMES[mover]} is to move]`,
+    };
+  }
+  // Each side places its marshal first, so one in hand means that side is
+  // still drafting.
+  for (const color of [0, 1]) {
+    if (handMarshals[color]! > 0 && !draftingBy[color]) {
+      const name = COLOR_NAMES[color];
+      return { ok: false, error: `2nd field (hand pieces) is invalid [${name} Marshal in hand, but ${name} is not drafting]` };
+    }
+  }
+  for (const color of [0, 1]) {
+    if (!draftingBy[color]) continue;
+    let pieces = 0;
+    const hand = hands[color]!;
+    if (hand.length > 1) for (let j = 1; j < hand.length; j += 2) pieces += Number(hand[j]);
+    if (pieces === 0) {
+      return { ok: false, error: `2nd field (hand pieces) is invalid [${COLOR_NAMES[color]} is drafting with an empty hand]` };
+    }
   }
   return { ok: true };
 }

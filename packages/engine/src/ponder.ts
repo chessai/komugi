@@ -218,7 +218,9 @@ export interface PonderCacheEntry<TContext> {
 // -- design 5.1's "a key match is necessary but not sufficient" means a used
 // prediction never lingers to be matched twice. The engine also `clear()`s it
 // when a session starts and after every lookup, so it only ever holds the
-// current session's entries (at most K).
+// current session's entries (at most K). A session resumed by `ponderNow`
+// keeps the entries for its own predictions (`retainOnly`) instead, and
+// `has` lets it skip those.
 export class PonderCache<TContext> {
   private entries = new Map<string, PonderCacheEntry<TContext>>();
 
@@ -230,6 +232,18 @@ export class PonderCache<TContext> {
     const entry = this.entries.get(key);
     this.entries.delete(key);
     return entry ?? null;
+  }
+
+  // Unlike `get`, does not consume the entry.
+  has(key: string): boolean {
+    return this.entries.has(key);
+  }
+
+  // Drops every entry whose key is not in `keys`.
+  retainOnly(keys: ReadonlySet<string>): void {
+    for (const key of this.entries.keys()) {
+      if (!keys.has(key)) this.entries.delete(key);
+    }
   }
 
   clear(): void {

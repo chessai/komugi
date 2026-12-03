@@ -66,17 +66,24 @@ composing its own worker module instead (for example, to add its own
 message types alongside the engine's) can call `installWorkerHost(self,
 options)` (from the core entry) directly; it has no side effects of its
 own, so it can be combined with the host's own message types in the same
-file. `options` lets a host inject its own model fetcher, its own
-`onnxruntime-web` loader, or its own GPU adapter in place of the defaults
-(used by this package's own tests to run without a real network or a real
-browser).
+file. The engine takes any message with a string or number `id` as its
+own, and answers one whose `type` is `'init'`, `'stop'`, `'ponderSettings'`
+or `'ponderNow'` (see Failure codes); it leaves every other message to the
+host's listeners. `options` lets a host inject its own
+model fetcher, its own `onnxruntime-web` loader, or its own GPU adapter in
+place of the defaults (used by this package's own tests to run without a
+real network or a real browser).
 
 Once the worker is running, initialize it with an `init` message carrying:
 
 - `modelUrl` / `modelSha256` — the URL of the ONNX model, and the expected
   SHA-256 digest of its bytes. Without `modelBytes` the worker fetches the
   model itself and verifies the digest before building a session; a
-  mismatch never reaches inference.
+  mismatch never reaches inference. That download stops as soon as it
+  passes `MAX_UNSIZED_MODEL_BYTES` (128 MiB), or before it starts when
+  `Content-Length` is already larger, and `init` fails `model-fetch` (see
+  "Size limit" under Loading a model for an injected `fetch` whose `body`
+  is not a stream).
 - `modelBytes` (optional) — the model itself as an `ArrayBuffer`, best
   moved with the message's transfer list
   (`worker.postMessage(message, [message.modelBytes])`). The worker
@@ -90,6 +97,27 @@ Once the worker is running, initialize it with an `init` message carrying:
 
 After a successful `init`, send search requests as ordinary worker
 messages; replies come back on the same channel.
+
+A host with its own `makeInitEnv` can build the probe's `sessionFactory`
+with `makeOrtSessionFactory(ort, model, obsShape, options)`, which creates
+sessions only from verified bytes. Given a model URL it needs
+`options.sha256` (it throws a `TypeError` without one): it fetches the
+model once (with `options.fetch`, default `fetch`) and checks its SHA-256
+before the first session, and a failed fetch or a mismatch rejects
+`createWasm()`/`createWebgpu()` with `code: 'model-fetch'` or
+`'sha-mismatch'`. That fetch has the worker's 128 MiB limit
+(`MAX_UNSIZED_MODEL_BYTES`): a larger model rejects `model-fetch`. Given
+bytes (such as `request.modelBytes`), it takes them as already verified,
+and checks them as well when `options.sha256` is passed. It keeps its own
+copy of the model and gives each session a fresh copy, so it works with
+`env.wasm.proxy = true` (where onnxruntime-web transfers the model's buffer
+to its proxy worker) and never empties your bytes.
+
+`makeOrtBackend`, which the default worker uses, also takes bytes the
+caller has verified, and gives both of its sessions those same bytes. It
+relies on setting `env.wasm.proxy = false` on the module `loadOrt` returns,
+before the first session: with the proxy on, onnxruntime-web would transfer
+(and empty) the buffer.
 
 ## Using KomugiClient
 
@@ -145,15 +173,35 @@ sent with it, and a `play()` asking for a different one fails
 `incompatible-model`. The card's `rulesProfile` is recorded only; `play()`
 uses the request's `rules` (or the engine default) exactly as before.
 
+Under `rules: 'ligungi'` a game has no ply cap, but the network was trained
+under a 512-ply cap, on positions up to ply 511. Its turn-clock input grows
+toward 1 as the game nears ply 512 and stays at 1 past it, just beyond the
+largest value it was trained on (511/512). Its no-progress input counts plies
+since the last capture, betrayal or arata the same way: it reaches 1 only after
+512 such plies and drops back to 0 at the next one. So a ligungi game nearing
+ply 512 already looks to the network like a capped game about to be drawn, and
+a longer one keeps looking that way. The moves-left term that nudges a winning
+side toward shorter wins is scaled the same way, and stops steering once the
+network's moves-left estimate bottoms out near 0. How well the engine plays
+such positions has not been measured.
+
 Two behaviours worth knowing before wiring up a host UI:
 
 - **Threads-timeout recovery.** If a worker's threaded wasm startup does not
-  finish within `threadsTimeoutMs` (see "Hosting requirements" above), the
+  finish within the client's `threadsTimeoutMs` option (default 10 s, sent
+  with every init; it applies only with more than one thread, so only on a
+  cross-origin isolated page; see "Hosting requirements" below), the
   client relays that reply's `probeRecord` to `onProbeRecord` exactly as it
   would on a normal init, then transparently starts one fresh worker capped
   at `maxThreads: 1` and retries the same `init` — a host sees this as a
   slightly slower `init()`/`play()`, not a failure, unless that retry itself
-  fails.
+  fails. The init timer starts before the threads timer, so the restart
+  needs `initTimeoutMs` to be well above the threads timeout. The
+  constructor rejects a `threadsTimeoutMs` you set that is not below
+  `initTimeoutMs`, but it does not reject a short `initTimeoutMs` alone: with
+  more than one thread, an `initTimeoutMs` at or below the worker's default
+  threads timeout (10 s) leaves no time for the restart, and `init` fails
+  `timeout` instead.
 - **Crash cap.** A search-stage timeout, crash, or malformed reply restarts
   the worker automatically and keeps the client usable for the next `play()`;
   the client only gives up after `maxConsecutiveCrashes` (default 3) such
@@ -168,6 +216,13 @@ Two behaviours worth knowing before wiring up a host UI:
 `{ maxMs }` alone — whichever of `sims` and `maxMs` is hit first stops the
 search. `{ fen }` with neither is a type error, and also a runtime rejection
 (`play() needs sims, maxMs, or both`) if it somehow reaches `play()` unchecked.
+`maxMs` must be a finite number of at most 2,147,483,647 (the largest timer
+delay), and above 0 when it is the only budget; `play()` rejects anything
+else. Likewise the constructor throws a `RangeError` for an `initTimeoutMs`,
+`moveTimeoutMs`, `stopGraceMs` or `threadsTimeoutMs` outside 1 to
+2,147,483,647, a `moveTimeoutGraceMs` outside 0 to 2,147,483,647, or a
+`threadsTimeoutMs` that is not below `initTimeoutMs` (60,000 by default):
+the init timer starts first, so the one-thread restart could never run.
 
 A time-only request is resolved on the client to a node ceiling,
 `TIME_ONLY_NODE_CEILING` (20,000): the real stop is still the `maxMs`
@@ -175,6 +230,42 @@ deadline, but a reply that the deadline cut off reports `stats.sims === 19999`
 and `stats.deadlineHit === true`. The built-in `LEVELS` (see Strength levels,
 below) always use both — `sims` for a strength that's consistent across
 devices, `maxMs` as a time cap for slow ones.
+
+### One client, many games
+
+Within a game the engine carries a table of search corrections from one
+move's search to the next, so a reply can depend on the moves searched
+before it. When a new game starts, the engine clears that table and drops
+any pondering built on it, so a client kept across games answers a new
+game's first move exactly as a fresh one would. A `play()` starts a new game
+when its `history` has fewer than two moves (the engine's first move of a
+game, whether it plays first or second), or when its `start` or `history`
+does not continue the previous `play()` that had a `history` (same `start`,
+and the previous `history` as a prefix; a takeback counts as a new game).
+Moves are compared as the engine replays them, so SAN spellings and move
+descriptors can be mixed across plays. A `play()` without `history`, or
+whose `history` does not lead to its `fen`, never starts a new game, and
+`analyze()` neither starts one nor counts as the previous play. Neither
+does a play the engine
+rejects before searching (an invalid field such as `fen`, `sims`, `batch`
+or `maxMs`, or a position with no move to search): it changes nothing, and
+a ponder result waiting for the next move survives it. A play that fails
+during its search (an evaluator error with no backend left to fall back
+to) still counts: it may already have started a new game. Send `history`
+with every play so the engine can tell games apart. Search messages sent
+to the worker directly follow the same rule (an `analyze: true` message
+counts as an analysis). A host that sends the worker a second `init` with
+another model, or that lands on another backend, also clears the table:
+its corrections were learned against the old network's outputs.
+
+Within a game the table is capped at 50,000 entries, about 17 MB. Before
+each search (pondering included) the engine drops entries until the table
+is back at the cap: first entries that were never updated, oldest first,
+then the entries whose last update is oldest, however often they were
+updated before. Dropping a never-updated entry changes nothing. Below
+`awakened` a typical game never reaches the cap. Once the cap drops entries
+that hold corrections, replies later in that game can differ from the
+Python reference engine, which never drops any.
 
 ## Analysis, stop, and progress
 
@@ -208,10 +299,15 @@ result early and can watch it while it runs.
   tactical override. The reply's (and any progress event's) `topMoves`
   holds up to `topN` entries, each with `action`, `san`, `descriptor`,
   `visits`, `wdlMean`, `prior`, `lcbEligible`, and `lcbScore`.
-- **`stop()` is unchanged** — it still means *abandon*: it settles
-  `{ status: 'stopped' }` immediately and terminates the worker, and never
-  hands back a move. Use `moveNow()` when you want the search's current
-  best move instead.
+- **`stop()`** means *abandon*: it settles the pending play or analysis
+  `{ status: 'stopped' }` immediately and never hands back a move. If the
+  search has already reached the worker, the worker is terminated and the
+  next `play()` starts a fresh one. A play still waiting for the worker's
+  init is settled without touching the init: it keeps running (as does a
+  warm-up `init()` with no play pending), and the next `play()` reuses that
+  worker. If that init later fails, the client latches `failed` as for any
+  failed init, and the next `play()` reports it; call `retry()` to start over.
+  Use `moveNow()` when you want the search's current best move instead.
 
 For time-only play (no `sims`), see "Thinking: sims, time, or both" above.
 
@@ -265,6 +361,18 @@ discharging; relay that from the page with `setPonder()`'s `hidden`/
 document.addEventListener('visibilitychange', () => client.setPonder({ hidden: document.hidden }));
 ```
 
+A host that talks to the worker directly can also send
+`{ id, type: 'ponderNow', fen, history }`, with the position after the
+engine's last move, to start pondering from it once gating clears instead
+of waiting for the next reply (`KomugiClient` never sends it). The worker
+answers `{ id, started }`, plus a `reason` when nothing started (see
+`WorkerPonderNowReply`). It starts nothing while a search request is
+queued or running (`search_pending`): that search supersedes the position,
+and its own reply ponders as usual. It also starts nothing while a ponder
+session is running (`already_pondering`). Once a session has ended,
+`ponderNow` keeps the results it cached and searches only the predicted
+replies still missing, or starts nothing when none is (`already_pondered`).
+
 ## Loading a model
 
 `loadModel(locator, options?)` fetches a released model once on the main
@@ -302,6 +410,24 @@ The `ModelLocator` takes one of three forms:
 `resolveUrl` maps a card asset to the URL to fetch it from. The card's
 compatibility check runs before anything is fetched, so an incompatible
 card fails `incompatible-model` without downloading the model.
+
+**Size limit.** A card's `assets.onnx.bytes` (released cards always carry
+it) is the most `loadModel` reads: a longer body is cut at that size. For a
+card without `bytes`, the download stops as soon as it passes
+`MAX_UNSIZED_MODEL_BYTES` (128 MiB, about 28 times the released model), or
+before it starts when `Content-Length` is already larger, and the load
+fails `model-fetch`. Give a larger model's card its `bytes`. The worker's
+own fetch of `model.url` (for a released model, or one without `bytes`)
+has the same 128 MiB limit, so a larger model must reach the worker as
+`model.bytes`.
+
+The limit holds while the body arrives when the response's `body` is a
+stream (a browser `ReadableStream`) or async-iterable (the Node `Readable`
+that node-fetch v2 and some polyfills return): it is read chunk by chunk
+and released (`cancel()`, or `destroy()` for a Node `Readable`) as soon as
+it passes the limit. A custom `fetch` whose `body` is neither is read with
+`arrayBuffer()`, which holds the whole body before its size can be
+checked; the limit then applies only after reading.
 
 **Ownership.** `model.bytes` holds the verified model bytes and `model.url`
 is the model's own asset URL. `KomugiClient` posts a fresh copy of
@@ -417,10 +543,12 @@ of a silent fallback. A host should show the user the failure and offer a
 retry, not paper over it with a different engine or a built-in heuristic.
 
 - `not-initialized` — a search arrived before any `init` was sent.
-- `model-fetch` — fetching `modelUrl` failed or returned a non-2xx status.
+- `model-fetch` — fetching `modelUrl` failed, returned a non-2xx status,
+  or delivered more than `MAX_UNSIZED_MODEL_BYTES` (128 MiB).
   `loadModel` emits it too, for a failed manifest or model fetch, a body
-  shorter than the card's declared size, or a relative `manifestUrl` with
-  no base to resolve against. A body *longer* than the declared size is
+  shorter than the card's declared size, a body larger than
+  `MAX_UNSIZED_MODEL_BYTES` (128 MiB) when the card declares no size, or a
+  relative `manifestUrl` with no base to resolve against. A body *longer* than the declared size is
   instead cut at that size and then fails `sha-mismatch`, below.
 - `sha-mismatch` — the fetched model's bytes did not match `modelSha256`.
   `loadModel` emits it too, when verified bytes — including a body cut at
@@ -437,8 +565,8 @@ A search sent after a failed `init` gets that `init`'s own code back
 `KomugiClient` adds its own codes on top of the worker's (`KomugiFailure.code`):
 
 - `timeout` — `init` or a search did not answer within its time budget.
-- `worker-crash` — the worker errored, could not be created, or was stopped
-  mid-`init`.
+- `worker-crash` — the worker errored, could not be created, was stopped
+  mid-`init`, or could not deserialize the client's `init` message (below).
 - `illegal-reply` — the worker's reply was malformed.
 - `backend-unavailable` — a search failed without a typed worker code.
 - `incompatible-model` — a model card does not fit this engine build (wrong
@@ -454,8 +582,28 @@ A failure reply carries both a human-readable message and its code:
 { id, err: 'no init was ever sent', code: 'not-initialized' }
 ```
 
-A request to the worker never throws and never crashes the worker — every
-failure, typed or not, comes back as a reply on the same channel.
+A request with a string or number `id` never throws and never crashes the
+worker — every failure, typed or not, comes back as a reply with that `id`
+on the same channel.
+
+Two kinds of message have no id to answer, and get `{ id: null, err }`
+(`WorkerUnreadableReply`) instead: a message that arrives as a
+`messageerror` because it could not be deserialized (an init whose
+`modelBytes` failed to arrive, say), tagged `reason: 'messageerror'`; and,
+untagged, a message whose `type` is `'init'`, `'stop'`, `'ponderSettings'`
+or `'ponderNow'` but whose `id` is missing or not a string or number. Any
+other message without a usable `id`, including a search (`{ fen, ... }`)
+sent without one, gets no reply and is left to a host's own listeners.
+
+`KomugiClient` always sends an `id`. It acts only on a `messageerror`
+reply that arrives while its `init` is pending (the init is then the only
+message it has sent that worker, and the only one with a transfer):
+it fails that init at once with `worker-crash` instead of waiting out
+`initTimeoutMs`. It ignores every other `{ id: null }` reply, since that
+cannot be tied to one of its own messages. A `messageerror` carries no id,
+so a host that posts its own transferable to the same worker cannot be told
+apart from the init: if one of the host's messages fails to deserialize
+while the client's `init` is pending, that `init` fails too.
 
 ## Hosting requirements
 
@@ -487,7 +635,11 @@ failure, typed or not, comes back as a reply on the same channel.
   instead of hanging forever. The host should persist the reply's
   `probeRecord` and start a *new* worker with `maxThreads: 1` — the failed
   worker cannot usefully retry itself, since the wasm runtime only reads
-  its thread count once per worker.
+  its thread count once per worker. `KomugiClient` does this itself (see
+  "Threads-timeout recovery" above) and takes `threadsTimeoutMs` as an
+  option; with the raw protocol it is a field of the `init` message, and
+  the worker answers a value that is not a number from 1 to 2147483647 ms
+  with an error, as the client constructor does.
 - A WebGPU adapter request, or a WebGPU session start (creation, warm-up
   and the probe's timing runs), that does not finish within 10 s counts as
   a WebGPU failure: `init` continues on wasm in the same worker. Importing
