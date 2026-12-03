@@ -81,7 +81,9 @@ Once the worker is running, initialize it with an `init` message carrying:
   model itself and verifies the digest before building a session; a
   mismatch never reaches inference. That download stops as soon as it
   passes `MAX_UNSIZED_MODEL_BYTES` (128 MiB), or before it starts when
-  `Content-Length` is already larger, and `init` fails `model-fetch`.
+  `Content-Length` is already larger, and `init` fails `model-fetch` (see
+  "Size limit" under Loading a model for an injected `fetch` whose `body`
+  is not a stream).
 - `modelBytes` (optional) — the model itself as an `ArrayBuffer`, best
   moved with the message's transfer list
   (`worker.postMessage(message, [message.modelBytes])`). The worker
@@ -406,6 +408,14 @@ fails `model-fetch`. Give a larger model's card its `bytes`. The worker's
 own fetch of `model.url` (for a released model, or one without `bytes`)
 has the same 128 MiB limit, so a larger model must reach the worker as
 `model.bytes`.
+
+The limit holds while the body arrives when the response's `body` is a
+stream (a browser `ReadableStream`) or async-iterable (the Node `Readable`
+that node-fetch v2 and some polyfills return): it is read chunk by chunk
+and released (`cancel()`, or `destroy()` for a Node `Readable`) as soon as
+it passes the limit. A custom `fetch` whose `body` is neither is read with
+`arrayBuffer()`, which holds the whole body before its size can be
+checked; the limit then applies only after reading.
 
 **Ownership.** `model.bytes` holds the verified model bytes and `model.url`
 is the model's own asset URL. `KomugiClient` posts a fresh copy of

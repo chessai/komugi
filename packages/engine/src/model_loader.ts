@@ -11,14 +11,17 @@ import type { ModelAsset, ModelCard, ModelResolution, ResolveAssetUrl, EngineCom
 import { resolveModelCard, resolveModelById } from './model_registry.ts';
 import type { KomugiModel } from './client.ts';
 import type { KomugiFailure } from './client_failures.ts';
-import { BodyCollector, MAX_UNSIZED_MODEL_BYTES, cancelInBackground, readerOf } from './model_download.ts';
+import { BodyCollector, MAX_UNSIZED_MODEL_BYTES, cancelInBackground, chunkSourceOf } from './model_download.ts';
+import type { ChunkSource } from './model_download.ts';
 
+// `body` may be a WHATWG stream or any async-iterable (node-fetch v2's
+// Node Readable); either is read chunk by chunk.
 export interface StreamFetchLike {
   (url: string): Promise<{
     ok: boolean;
     status: number;
     headers: { get(name: string): string | null };
-    body: ReadableStream<Uint8Array> | null;
+    body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | null;
     arrayBuffer(): Promise<ArrayBuffer>;
     text(): Promise<string>;
   }>;
@@ -167,9 +170,12 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
     cancelInBackground(response.body);
     return tooLargeFailure();
   }
-  const reader = readerOf(response.body);
+  // A stream or async-iterable body (a Node Readable) is read chunk by
+  // chunk; only a body that is neither falls back to `arrayBuffer()`, which
+  // is checked against the limit after reading.
+  const source = chunkSourceOf(response.body);
 
-  if (reader === undefined) {
+  if (source === undefined) {
     let raw: ArrayBuffer;
     try {
       raw = await response.arrayBuffer();
@@ -194,17 +200,18 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
     if (total !== null) report(0, total);
     let cut = false;
     for (;;) {
-      let next: ReadableStreamReadResult<Uint8Array>;
+      let next: Awaited<ReturnType<ChunkSource['next']>>;
       try {
-        next = await reader.read();
+        next = await source.next();
       } catch (error) {
+        source.stop();
         return modelFetchFailure(`model stream failed: ${errorMessage(error)}`);
       }
       if (next.done) break;
       const value = next.value;
       if (value.byteLength === 0) continue;
       if (cardTotal !== null && body.loaded + value.byteLength > cardTotal) {
-        cancelInBackground(reader);
+        source.stop();
         const rest = cardTotal - body.loaded;
         if (rest > 0) {
           body.push(value.subarray(0, rest));
@@ -214,7 +221,7 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
         break;
       }
       if (cardTotal === null && body.loaded + value.byteLength > MAX_UNSIZED_MODEL_BYTES) {
-        cancelInBackground(reader);
+        source.stop();
         return tooLargeFailure();
       }
       if (total !== null && body.loaded + value.byteLength > total) total = null;
@@ -224,7 +231,7 @@ async function fetchAsset(doFetch: StreamFetchLike, url: string, asset: ModelAss
     if (!cut && cardTotal !== null && body.loaded !== cardTotal) return modelFetchFailure(`got ${body.loaded} of ${cardTotal} bytes`);
     collected = body.bytes();
   } catch (error) {
-    cancelInBackground(reader);
+    source.stop();
     return modelFetchFailure(errorMessage(error));
   }
   return verifyBytes(collected, asset);

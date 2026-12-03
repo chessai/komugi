@@ -10,13 +10,14 @@
 export const MAX_UNSIZED_MODEL_BYTES = 128 * 1024 * 1024;
 
 // The fields of a fetch `Response` read here. `headers` and `body` are
-// optional: a response without `body` is read with `arrayBuffer()`.
+// optional. A `body` that is a WHATWG stream or async-iterable (a Node
+// Readable) is read chunk by chunk; without one, `arrayBuffer()` is used.
 export interface ModelResponseLike {
   ok: boolean;
   status: number;
   arrayBuffer(): Promise<ArrayBuffer>;
   headers?: { get(name: string): string | null };
-  body?: ReadableStream<Uint8Array> | null;
+  body?: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | null;
 }
 
 export interface ModelFetchFn {
@@ -113,23 +114,79 @@ export class BodyCollector {
   }
 }
 
-// A reader for a WHATWG stream body, or undefined: a missing body, or one
-// that is not such a stream (node-fetch v2 and some polyfills hand back a
-// Node Readable), is read with `arrayBuffer()` instead.
-export function readerOf(body: ReadableStream<Uint8Array> | null | undefined): ReadableStreamDefaultReader<Uint8Array> | undefined {
-  if (body === null || body === undefined || typeof (body as { getReader?: unknown }).getReader !== 'function') return undefined;
-  return body.getReader();
-}
-
-// Starts a stream or reader cancel without waiting for it: a cancel that
-// never settles (an injected or polyfilled stream) must not hang the
-// download. A rejection or throw is ignored.
-export function cancelInBackground(target: { cancel(): Promise<void> } | null | undefined): void {
+// Releases a body, or a reader of one, without waiting: `cancel()` for a
+// WHATWG stream or reader, else `destroy()` (a Node Readable has no
+// `cancel()`). A cancel that never settles (an injected or polyfilled
+// stream) must not hang the download; a rejection or throw is ignored.
+export function cancelInBackground(target: unknown): void {
+  if (typeof target !== 'object' || target === null) return;
+  const { cancel, destroy } = target as { cancel?: unknown; destroy?: unknown };
   try {
-    void target?.cancel().catch(() => undefined);
+    if (typeof cancel === 'function') {
+      void Promise.resolve((cancel as () => unknown).call(target)).catch(() => undefined);
+    } else if (typeof destroy === 'function') {
+      (destroy as () => unknown).call(target);
+    }
   } catch {
     // ignored: the download fails or finishes regardless
   }
+}
+
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  return Object.prototype.toString.call(value) === '[object ArrayBuffer]';
+}
+
+// A chunk as bytes: a Uint8Array (a Node Buffer is one) as is, any other
+// view or an ArrayBuffer wrapped; anything else (text, say) is an error.
+function asBytes(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) return value;
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (isArrayBuffer(value)) return new Uint8Array(value);
+  throw modelFetchError(`the model body yielded a ${typeof value} chunk, not bytes`);
+}
+
+type Chunk = { done: true } | { done: false; value: Uint8Array };
+
+// Reads a body chunk by chunk, whatever kind it is: a WHATWG stream
+// through its reader, else any async-iterable body (node-fetch v2's Node
+// Readable, some polyfills). `stop()` releases the body without waiting.
+export interface ChunkSource {
+  next(): Promise<Chunk>;
+  stop(): void;
+}
+
+// A ChunkSource for `body`, or undefined when it is missing or neither a
+// stream nor async-iterable; the caller then reads it with `arrayBuffer()`,
+// which can only be checked against the limit after reading.
+export function chunkSourceOf(body: unknown): ChunkSource | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  if (typeof (body as { getReader?: unknown }).getReader === 'function') {
+    const reader = (body as ReadableStream<unknown>).getReader();
+    return {
+      async next(): Promise<Chunk> {
+        const result = await reader.read();
+        return result.done ? { done: true } : { done: false, value: asBytes(result.value) };
+      },
+      stop: () => cancelInBackground(reader),
+    };
+  }
+  const iterate = (body as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator];
+  if (typeof iterate !== 'function') return undefined;
+  const iterator = (iterate as () => AsyncIterator<unknown>).call(body);
+  return {
+    async next(): Promise<Chunk> {
+      const result = await iterator.next();
+      return result.done === true ? { done: true } : { done: false, value: asBytes(result.value) };
+    },
+    stop(): void {
+      cancelInBackground(body);
+      try {
+        void Promise.resolve(iterator.return?.()).catch(() => undefined);
+      } catch {
+        // ignored, as in cancelInBackground
+      }
+    },
+  };
 }
 
 function tooLargeError(url: string): Error & { code: string } {
@@ -150,9 +207,11 @@ export async function fetchModelBytes(doFetch: ModelFetchFn, url: string): Promi
 }
 
 // Reads a model body bounded by MAX_UNSIZED_MODEL_BYTES: a Content-Length
-// over the limit is refused before reading, a streamed body is cancelled
-// as soon as it passes it, and a non-streamed body over it is rejected,
-// each with code 'model-fetch', before the caller hashes anything.
+// over the limit is refused before reading (and the body released); a body
+// that is a stream or async-iterable is read chunk by chunk and released as
+// soon as it passes the limit; only a body that is neither is read with
+// `arrayBuffer()` and checked after reading. Every failure has code
+// 'model-fetch' and comes before the caller hashes anything.
 export async function readModelBody(response: ModelResponseLike, url: string): Promise<Uint8Array<ArrayBuffer>> {
   const encoding = response.headers?.get('content-encoding') ?? null;
   const declared = encoding === null || encoding === 'identity' ? Number(response.headers?.get('content-length') ?? NaN) : NaN;
@@ -160,8 +219,8 @@ export async function readModelBody(response: ModelResponseLike, url: string): P
     cancelInBackground(response.body);
     throw tooLargeError(url);
   }
-  const reader = readerOf(response.body);
-  if (reader === undefined) {
+  const source = chunkSourceOf(response.body);
+  if (source === undefined) {
     let raw: ArrayBuffer;
     try {
       raw = await response.arrayBuffer();
@@ -175,25 +234,26 @@ export async function readModelBody(response: ModelResponseLike, url: string): P
   try {
     body = new BodyCollector(Number.isFinite(declared) ? declared : null);
   } catch (error) {
-    cancelInBackground(reader);
+    source.stop();
     throw error;
   }
   for (;;) {
-    let next: ReadableStreamReadResult<Uint8Array>;
+    let next: Chunk;
     try {
-      next = await reader.read();
+      next = await source.next();
     } catch (error) {
+      source.stop();
       throw modelFetchError(`model stream failed for ${url}: ${errorMessage(error)}`);
     }
     if (next.done) break;
     if (body.loaded + next.value.byteLength > MAX_UNSIZED_MODEL_BYTES) {
-      cancelInBackground(reader);
+      source.stop();
       throw tooLargeError(url);
     }
     try {
       body.push(next.value);
     } catch (error) {
-      cancelInBackground(reader);
+      source.stop();
       throw error;
     }
   }

@@ -2,9 +2,10 @@
 // called `response.body.getReader()` on any truthy `body`, so an injected
 // fetch whose `body` is a Node Readable (node-fetch v2, some polyfills)
 // failed with an uncoded TypeError. 0.1.2's worker read `arrayBuffer()`
-// only, so the worker's own fetch regressed. A body without `getReader` is
-// now read with `arrayBuffer()`, still bounded by MAX_UNSIZED_MODEL_BYTES.
-// loadModel gets the same guard.
+// only, so the worker's own fetch regressed. Such a body is now read (by
+// async iteration, see issue5_async_iterable_body.test.ts); a body that is
+// neither a stream nor async-iterable is read with `arrayBuffer()`, checked
+// against MAX_UNSIZED_MODEL_BYTES after reading. loadModel does the same.
 
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
@@ -51,13 +52,23 @@ function fakeOrt(): OrtModule {
   };
 }
 
-test('shared model download: a body that is not a WHATWG stream is read with arrayBuffer()', async () => {
+// A `body` that is neither a WHATWG stream nor async-iterable.
+function opaqueBodyResponse(bytes: ArrayBuffer): { ok: boolean; status: number; body: ReadableStream<Uint8Array>; arrayBuffer(): Promise<ArrayBuffer> } {
+  return { ok: true, status: 200, body: { kind: 'opaque' } as unknown as ReadableStream<Uint8Array>, arrayBuffer: async () => bytes };
+}
+
+test('shared model download: a body that is not a WHATWG stream is read without getReader()', async () => {
   const fetch: ModelFetchFn = async () => nodeBodyResponse(MODEL.slice().buffer);
   assert.deepEqual(Array.from(await fetchModelBytes(fetch, 'm.onnx')), Array.from(MODEL));
 });
 
-test('shared model download: that arrayBuffer() fallback is still bounded', async () => {
-  const fetch: ModelFetchFn = async () => nodeBodyResponse(new ArrayBuffer(CEILING + 1));
+test('shared model download: a body that is neither a stream nor iterable is read with arrayBuffer()', async () => {
+  const fetch: ModelFetchFn = async () => opaqueBodyResponse(MODEL.slice().buffer);
+  assert.deepEqual(Array.from(await fetchModelBytes(fetch, 'm.onnx')), Array.from(MODEL));
+});
+
+test('shared model download: that arrayBuffer() fallback is still bounded, after reading', async () => {
+  const fetch: ModelFetchFn = async () => opaqueBodyResponse(new ArrayBuffer(CEILING + 1));
   await assert.rejects(fetchModelBytes(fetch, 'm.onnx'), (error: unknown) => {
     assert.equal((error as { code?: unknown }).code, 'model-fetch', String(error));
     assert.match(String(error), new RegExp(String(CEILING)));
