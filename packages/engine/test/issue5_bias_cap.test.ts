@@ -218,3 +218,47 @@ test('a ponder hit adopts a table that shares the untouched entries of the main 
   for (const [key, stored] of adopted.bias.entries) if (main.bias.entries.get(key) === stored) shared += 1;
   assert.ok(shared > 0, `entries shared between the main and the pondered table: ${shared} of ${adopted.bias.size}`);
 });
+
+// F1 (review): a ponder search starts from the table the real search at the
+// same position would start from, cap applied, so a ponder hit over the cap
+// still equals the unpondered reply and leaves the same table.
+test('F1: over the cap, a ponder hit equals the unpondered reply and leaves the same table', async () => {
+  const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
+  const evaluator: MlhBatchEvaluator = (states) => states.map((state) => leaf(state));
+  const withoutTiming = (reply: OkReply): unknown => {
+    const stats = { ...reply.stats };
+    delete stats.ms;
+    delete stats.phases;
+    delete stats.pondered;
+    return { ...reply, stats };
+  };
+  const sorted = (engine: WorkerEngine): unknown =>
+    [...engine.tree!.bias.entries]
+      .map(([k, e]) => [k, Array.from(e.errSum), e.weightSum, e.gen])
+      .sort((a, b) => (a[0] as number) - (b[0] as number));
+  const pondering = new WorkerEngine();
+  const quiet = new WorkerEngine();
+  for (const e of [pondering, quiet]) e.handlePonderSettings({ id: 'p0', type: 'ponderSettings', enabled: false });
+  const r0 = expectOk(await pondering.handleFast(request('r0', []), evaluator));
+  assert.equal(expectOk(await quiet.handleFast(request('r0', []), evaluator)).san, r0.san);
+  // The same synthetic fill on both: CAP much-updated entries on keys a
+  // search never uses.
+  for (const e of [pondering, quiet]) {
+    for (let i = 0; i < BIAS_TABLE_CAP; i++) e.tree!.bias.entries.set(2 ** 40 + i, entry(1000));
+  }
+  pondering.handlePonderSettings({ id: 'p1', type: 'ponderSettings', enabled: true });
+  const reply0 = gameFromHistory([r0.san]);
+  const h1 = [r0.san, buildSan(reply0.board, decodeAction(reply0.board, reply0.validMoves().indexOf(1)).struct)];
+  const r1 = expectOk(await pondering.handleFast(request('r1', h1), evaluator));
+  const q1 = expectOk(await quiet.handleFast(request('r1', h1), evaluator));
+  assert.deepEqual(withoutTiming(r1), withoutTiming(q1));
+  await pondering.ponderingPromise();
+  assert.ok(pondering.tree!.bias.size > BIAS_TABLE_CAP, 'precondition: over the cap when pondering started');
+  const predicted = (r1 as { predictedReply?: { san: string } }).predictedReply!.san;
+  const h2 = [...h1, r1.san, predicted];
+  const r2 = expectOk(await pondering.handleFast(request('r2', h2), evaluator));
+  const q2 = expectOk(await quiet.handleFast(request('r2', h2), evaluator));
+  assert.equal(r2.stats.pondered, true, 'precondition: a ponder hit');
+  assert.deepEqual(withoutTiming(r2), withoutTiming(q2), 'replies');
+  assert.deepEqual(sorted(pondering), sorted(quiet), 'tables');
+});

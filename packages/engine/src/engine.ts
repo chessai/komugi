@@ -143,8 +143,8 @@ export const ANALYSIS_NODE_BYTES_ESTIMATE = 3000;
 export const ANALYSIS_DEFAULT_NODE_CEILING = 20_000;
 export const ANALYSIS_MAX_NODE_CEILING = 80_000;
 
-// The bias table's cap within a game: before each real search the engine
-// drops entries past it (`SubtreeValueBias.evictToCap`: lowest update count
+// The bias table's cap within a game: before each real or ponder search the
+// engine drops entries past it (`SubtreeValueBias.evictToCap`: lowest update count
 // first, so never-updated placeholders go first and change nothing). Sized
 // from the fake-evaluator measurements: a search adds about 61/247/458/835
 // entries at casual/focused/sharp/awakened, about 40% of them placeholders,
@@ -1969,6 +1969,9 @@ export class WorkerEngine {
       // SAME snapshot for every one of the K searches, each restored into
       // its own tree so they can never see each other's backups.
       scratchTree.bias.adopt(biasSnapshot);
+      // The same eviction the real search at this position runs first, so a
+      // hit leaves the table the unpondered search would have.
+      scratchTree.bias.evictToCap(BIAS_TABLE_CAP);
 
       let shouldStop: (() => boolean) | undefined;
       if (ctx.maxMs !== null) {
