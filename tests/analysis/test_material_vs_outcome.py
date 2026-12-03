@@ -378,7 +378,7 @@ def test_every_piece_of_a_tower_is_counted() -> None:
     only the top would under-count every stack on the board.
     """
     flat = "4M4/9/9/9/9/9/9/9/4m4 -/- w 3 - 1"
-    stacked = "4|M:m:M|4/9/9/9/9/9/9/9/4m4 -/- w 3 - 1"
+    stacked = "4|D:d:M|4/9/9/9/9/9/9/9/4m4 -/- w 3 - 1"
 
     flat_material = script.decode_material(
         np.asarray(

@@ -41,7 +41,7 @@ INTERMEDIATE_FEN = (
 # Marshals at rank=1 file=5 (black) and rank=9 file=5 (white).
 STACKED_FEN = (
     "|n:G:S|3m4/9/9/9/9/9/9/9/4M4"
-    " -/- w 0 - 5"
+    " -/- w 3 - 5"  # mode 3: validate_fen rejects a 3-piece tower in modes 0-2
 )
 
 

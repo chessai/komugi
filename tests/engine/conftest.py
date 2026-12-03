@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from komugi.engine import fen as fen_module
+
 GOLDENS_DIR = Path(__file__).parent / "goldens"
 
 
@@ -25,3 +27,15 @@ def load_golden(name: str) -> Any:
         pytest.skip(f"oracle golden {name} not available (goldens corpus not vendored)")
     with path.open(encoding="utf-8") as fh:
         return json.load(fh)
+
+
+@pytest.fixture
+def unvalidated_fens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Switch validate_fen off for a test that crafts an inconsistent position.
+
+    A few ported tests pin code paths only an inconsistent position reaches: a
+    covered (betrayed) marshal, three marshals, a marshal in hand outside the
+    draft. validate_fen rejects those FENs (test_fen_strict.py); this lets
+    parse_fen and board_from_fen build them anyway, for one test.
+    """
+    monkeypatch.setattr(fen_module, "validate_fen", lambda _fen: {"ok": True})

@@ -102,7 +102,9 @@ class TestParseFEN:
                 assert square[0] is None
 
     def test_towers_and_empty_squares(self):
-        fen = "3img3/1sa|a:g:s|1s3/9/9/9/9/9/9/9 M1N3/d2 b 3 b 2"
+        # A General, not a Marshal: validate_fen rejects a Marshal in hand outside its
+        # side's draft, and a second Marshal counting the hand (test_fen_strict.py).
+        fen = "3img3/1sa|a:g:s|1s3/9/9/9/9/9/9/9 G1N3/d2 b 3 b 2"
         result = parse_fen(fen)
         assert result["turn"] == "b"
         assert result["mode"] == "advanced"
@@ -118,10 +120,12 @@ class TestParseFEN:
         assert result["board"][8][8][0] is None
 
     def test_adjacent_towers(self):
-        fen = "3img3/1sa|a:g:s|d:w|k:n|r:w|2/9/9/9/9/9/9/9 M1N3/d2 w 1 w 3"
+        # Mode 3: validate_fen rejects a 3-piece tower in modes 0-2 (was mode 1,
+        # beginner, before the strict rules of test_fen_strict.py).
+        fen = "3img3/1sa|a:g:s|d:w|k:n|r:w|2/9/9/9/9/9/9/9 M1N3/d2 w 3 w 3"
         result = parse_fen(fen)
         assert result["turn"] == "w"
-        assert result["mode"] == "beginner"
+        assert result["mode"] == "advanced"
         assert result["drafting"] == {"b": False, "w": True}
         assert result["moveNumber"] == 3
 
@@ -196,7 +200,9 @@ class TestParseFEN:
         assert result["moveNumber"] == 1
 
     def test_white_empty_hand(self):
-        fen = "3img3/9/9/9/9/9/9/9/9 -/m1r3 b 1 - 1"
+        # A General, not a Marshal: validate_fen rejects a Marshal in hand outside its
+        # side's draft, and a second Marshal counting the hand (test_fen_strict.py).
+        fen = "3img3/9/9/9/9/9/9/9/9 -/g1r3 b 1 - 1"
         result = parse_fen(fen)
         assert result["turn"] == "b"
         assert result["mode"] == "beginner"
@@ -206,11 +212,13 @@ class TestParseFEN:
         for rank in result["board"]:
             assert len(rank) == 9
         assert len(result["hand"]) == 2
-        assert {"color": "b", "type": piece["marshal"], "count": 1} in result["hand"]
+        assert {"color": "b", "type": piece["general"], "count": 1} in result["hand"]
         assert {"color": "b", "type": piece["rider"], "count": 3} in result["hand"]
 
     def test_black_empty_hand(self):
-        fen = "3img3/9/9/9/9/9/9/9/9 M1D3/- w 1 - 1"
+        # A General, not a Marshal: validate_fen rejects a Marshal in hand outside its
+        # side's draft, and a second Marshal counting the hand (test_fen_strict.py).
+        fen = "3img3/9/9/9/9/9/9/9/9 G1D3/- w 1 - 1"
         result = parse_fen(fen)
         assert result["turn"] == "w"
         assert result["mode"] == "beginner"
@@ -220,7 +228,7 @@ class TestParseFEN:
         for rank in result["board"]:
             assert len(rank) == 9
         assert len(result["hand"]) == 2
-        assert {"color": "w", "type": piece["marshal"], "count": 1} in result["hand"]
+        assert {"color": "w", "type": piece["general"], "count": 1} in result["hand"]
         assert {"color": "w", "type": piece["soldier"], "count": 3} in result["hand"]
 
     def test_roundtrip_beginner(self):

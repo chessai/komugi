@@ -430,6 +430,7 @@ class TestGameOverHashCython:
             if m["to_r"] == 4 and m["to_f"] == 4:  # 5-5 in 0-based
                 assert m["san"].endswith("#"), f"Expected '#', got: {m['san']}"
 
+    @pytest.mark.usefixtures("unvalidated_fens")  # an inconsistent position (conftest.py)
     def test_betray_marshal_appends_hash(self):
         """Betray that converts a marshal → SAN ends with '#'."""
         board = _create_empty_board()

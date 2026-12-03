@@ -95,6 +95,7 @@ class TestInsufficientMaterial:
         g = Gungi("m8/9/9/9/9/9/9/9/9 -/- w 3 - 1")
         assert g.is_insufficient_material() is False
 
+    @pytest.mark.usefixtures("unvalidated_fens")  # an inconsistent position (conftest.py)
     def test_three_or_more_marshals(self):
         g = Gungi("mMm6/9/9/9/9/9/9/9/9 -/- w 3 - 1")
         assert g.is_insufficient_material() is False
@@ -127,18 +128,22 @@ class TestDraftPhase:
         assert g.is_game_over() is False
 
     def test_only_draft_end_moves_when_one_piece_left(self):
+        # Black's Marshal on the board: validate_fen rejects a Marshal in hand while
+        # its side is not drafting (test_fen_strict.py).
         g = Gungi(
-            "9/9/9/9/9/9/9/9/4M4"
-            " D1/m1g1i1j2w2n3r2s2f2d4c1a2k1t1 w 3 w 1"
+            "4m4/9/9/9/9/9/9/9/4M4"
+            " D1/g1i1j2w2n3r2s2f2d4c1a2k1t1 w 3 w 1"
         )
         mvs = g.moves()
         assert len(mvs) > 0
         assert all(isinstance(s, str) and s.endswith("\u7d42") for s in mvs)
 
     def test_regular_and_draft_end_moves_when_two_plus_pieces(self):
+        # Black's Marshal on the board: validate_fen rejects a Marshal in hand while
+        # its side is not drafting (test_fen_strict.py).
         g = Gungi(
-            "9/9/9/9/9/9/9/9/4M4"
-            " D2/m1g1i1j2w2n3r2s2f2d4c1a2k1t1 w 3 w 1"
+            "4m4/9/9/9/9/9/9/9/4M4"
+            " D2/g1i1j2w2n3r2s2f2d4c1a2k1t1 w 3 w 1"
         )
         mvs = g.moves()
         regular = [s for s in mvs if not s.endswith("\u7d42")]
