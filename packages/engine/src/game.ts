@@ -139,10 +139,11 @@ export function draftRootMask(
 }
 
 // Internal (not exported by the package entry points): plays an id the
-// caller already knows is legal here -- the search's ids come from this
-// game's own validMoves(), and root.ts's history replay checks the game is
-// not over and the move is in the rules' legal set -- without play()'s
-// re-checks of both. Every profile's legal set is a subset of the default
+// caller already knows it wants played -- the search's ids come from this
+// game's own validMoves(); root.ts's history replay checks the move is in
+// the rules' legal set and, before the ply cap, that the game has not ended
+// (past the cap it replays on regardless, for turn_cap) -- without play()'s
+// re-checks. Every profile's legal set is a subset of the default
 // move set and an id names the same record in both, so decoding under the
 // default gives the same result at the search's old cost.
 export let playLegal: (game: Game, actionId: number) => void;
@@ -298,10 +299,11 @@ export class Game {
     return [...override] as [number, number, number];
   }
 
-  // Whether winState() has decided the game, for any reason, without asking
-  // the scoreTerminal hook (which only rescores a decided game).
-  private isOver(): boolean {
-    if (this.config.plyCap !== null && this.turns >= this.config.plyCap) return true;
+  // Whether the game has ended by the rules (checkmate, stalemate, fourfold
+  // repetition, insufficient material, a captured Marshal): exactly when
+  // validMoves() returns nothing. The ply cap is not a rule; validMoves()
+  // ignores it, and winState() and the engine's turn_cap apply it.
+  private endedByRules(): boolean {
     if (this.board.draftW || this.board.draftB) return false;
     return isGameOver(this.board, this.repetitionCount(), this.config);
   }
@@ -309,11 +311,14 @@ export class Game {
   // Port of Game.play_action (game.py:538-560), with an undo snapshot pushed
   // before the mutation (section 3: make/unmake instead of clone). The id is
   // decoded under this game's own rules: a move outside its legal set throws
-  // and leaves the game unchanged, and so does any move once the game is over
-  // (game.py's play_action does not check that; the reference Gungi.move,
-  // api.py, does, through moves() returning nothing once is_game_over()).
+  // and leaves the game unchanged, and so does any move once the game has
+  // ended by the rules, so play() accepts exactly the ids validMoves()
+  // returns. game.py's play_action checks neither. The reference Gungi.move
+  // (api.py) also refuses every move once its is_game_over() holds; that API
+  // has no ply cap, and its mate test treats capturing the Marshal as no
+  // escape, like the gungijs profile.
   play(actionId: number): void {
-    if (this.isOver()) throw new Error(`No legal move for action ${actionId}`);
+    if (this.endedByRules()) throw new Error(`No legal move for action ${actionId}`);
     this.applyRecord(decodeAction(this.board, actionId, this.config).struct);
   }
 
