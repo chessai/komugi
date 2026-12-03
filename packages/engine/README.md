@@ -22,9 +22,10 @@ npm install @komugi-ai/engine onnxruntime-web@~1.31.1
 ```
 
 The engine itself runs in the browser. The `komugi-assets` command needs
-Node 22.18 or later (the package's `engines` range): run from a checkout
-with no build, it loads the TypeScript sources, which needs Node's type
-stripping, on by default from Node 22.18.
+Node 22.18 or later on Node 22, or 23.6 or later (the package's `engines`
+range, `>=22.18.0 <23 || >=23.6.0`): run from a checkout with no build, it
+loads the TypeScript sources, which needs Node's type stripping, on by
+default from those versions. CI tests Node 22 and 24.
 
 ## Entry points
 
@@ -665,7 +666,8 @@ while the client's `init` is pending, that `init` fails too.
 
 ## Developing
 
-- Requires Node >= 22.18 (for native TypeScript type stripping).
+- Requires Node 22.18 or later, or 23.6 or later (for native TypeScript
+  type stripping).
 - `npm test` runs the suite.
 - `npm run build` emits the `dist/` directory published to npm.
 - Some suites are fixture-backed and need fixture files exported by the

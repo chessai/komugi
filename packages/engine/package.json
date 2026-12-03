@@ -5,7 +5,7 @@
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/chessai/komugi.git", "directory": "packages/engine" },
   "publishConfig": { "access": "public" },
-  "engines": { "node": ">=22.18.0" },
+  "engines": { "node": ">=22.18.0 <23 || >=23.6.0" },
   "files": ["dist", "bin", "docs", "README.md", "CHANGELOG.md", "LICENSE", "NOTICE"],
   "bin": { "komugi-assets": "./bin/komugi-assets.mjs" },
   "sideEffects": ["./dist/worker.js"],
