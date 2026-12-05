@@ -1,7 +1,7 @@
 """Early draft finishes: one seat plays a scripted 終 early (KOM-1322).
 
-Why. KOM-1320's game 2b: Black finished its draft at ply 4 (Marshal + 中) and
-won. Self-play never contains such a game -- DRAFTMIN withholds 終 at every
+Why. An opponent can end its draft after a single placement (Marshal plus one
+piece) and attack at once. Self-play never contains such a game -- DRAFTMIN withholds 終 at every
 root until the mover has placed ``N >= 10`` pieces, and random openings place
 block B only -- so the net ranks the early finish ~560th. This module is the
 machinery for a default-off knob
@@ -12,7 +12,7 @@ own continuation, are trained on it.
 The plan (:class:`EarlyFinish`). Per eligible game, with probability ``prob``:
 a colour ``c ~ U{0 white, 1 black}``, a placement count ``k ~ U{1..9}`` and a
 kind (``"own"`` or ``"uniform"``, even odds). ``{1..9}`` tiles the gap between
-the exploit (``k = 1`` is game 2b) and masked self-play's smallest army (11).
+a one-piece finish (``k = 1``) and masked self-play's smallest army (11).
 
 The trigger (:func:`should_finish`): the first root where ``c`` is to move, is
 still drafting and has placed at least ``k`` pieces. There the worker plays a
@@ -57,7 +57,7 @@ disjoint by composition from all of them.
 """
 
 EARLY_FINISH_K_MIN: Final[int] = 1
-"""Smallest planned placement count before the scripted 終 (game 2b)."""
+"""Smallest planned placement count before the scripted 終 (a one-piece finish)."""
 
 EARLY_FINISH_K_MAX: Final[int] = 9
 """Largest planned placement count: ``k + 1 = 10`` pieces, one short of masked

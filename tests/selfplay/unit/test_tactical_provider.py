@@ -27,10 +27,9 @@ restated FEN is a fixture that can rot away from the one it claims to be.
 
 from __future__ import annotations
 
-# No GUNGI_MODE here: every position that matters is an explicit FEN, and the
-# two bare ``Game()`` stubs are mode-agnostic. Setting it at import would leak
-# it to every later test and every process they spawn (collection imports all
-# modules first); tests/test_import_time_environ.py holds that line.
+# GUNGI_MODE is never set here (tests/test_import_time_environ.py forbids an
+# import-time write); where a test needs the advanced start, the module's
+# autouse fixture sets the class-level start mode and restores it after.
 import importlib.util
 import sys
 from collections.abc import Iterator
@@ -43,7 +42,7 @@ import numpy.typing as npt
 import pytest
 
 from komugi.engine.action_encoding import ACTION_SIZE
-from komugi.engine.cyboard import Board, board_to_fen, make_code
+from komugi.engine.cyboard import Board, board_from_fen, board_to_fen, make_code
 from komugi.engine import fen as fen_module
 from komugi.engine.fen import ADVANCED_POSITION
 from komugi.engine.game import Game
@@ -436,7 +435,7 @@ def test_a_buried_enemy_marshal_is_a_candidate(monkeypatch: pytest.MonkeyPatch) 
     assert not fen_module.validate_fen(BURIED_FEN)["ok"]
     monkeypatch.setattr(fen_module, "validate_fen", lambda _fen: {"ok": True})
     provider = GameMarshalCaptureProvider()
-    state = GameState(Game(board_from_fen(BURIED_FEN)), 0.0)
+    state = GameState(Game(_board_from_fen_unchecked(BURIED_FEN)), 0.0)
     assert state.to_play() == 0 and not state.is_terminal()
     board = state.game._board
     cells = np.asarray(board.cells_arr)
@@ -476,11 +475,10 @@ from komugi.engine.action_encoding import encode_cython_move  # noqa: E402
 from komugi.engine.rules import RulesProfile  # noqa: E402
 
 
-import komugi.engine.fen as _fen_module
 from komugi.engine.cyboard import board_from_fen as _checked_board_from_fen
 
 
-def board_from_fen(fen: str) -> Board:
+def _board_from_fen_unchecked(fen: str) -> Board:
     """Parse `fen` with the consistency half of ``validate_fen`` switched off.
 
     The public ``parse_fen`` refuses inconsistent states (two Marshals, a
@@ -489,12 +487,12 @@ def board_from_fen(fen: str) -> Board:
     and legality, so the check is bypassed for this parse only and restored
     afterwards. The syntax checks still run.
     """
-    original = getattr(_fen_module, "_inconsistent_state")
-    setattr(_fen_module, "_inconsistent_state", lambda *args, **kwargs: {"ok": True})
+    original = getattr(fen_module, "_inconsistent_state")
+    setattr(fen_module, "_inconsistent_state", lambda *args, **kwargs: {"ok": True})
     try:
         return _checked_board_from_fen(fen)
     finally:
-        setattr(_fen_module, "_inconsistent_state", original)
+        setattr(fen_module, "_inconsistent_state", original)
 
 _T6_SEED: Final[int] = 20261115
 _T6_GAMES: Final[int] = 6
@@ -554,7 +552,7 @@ def test_existing_fixtures_take_the_full_path_and_match(
     provider = GameMarshalCaptureProvider()
     kom215 = _state(PLY47_FEN)
     kom215.play(HISTORICAL_WHITE_MOVE)
-    buried = GameState(Game(board_from_fen(BURIED_FEN)), 0.0)
+    buried = GameState(Game(_board_from_fen_unchecked(BURIED_FEN)), 0.0)
     for state in (kom215, buried):
         mask = state.legal_mask()
         expected = _unshortened(state, mask)
@@ -654,7 +652,7 @@ def test_multiple_enemy_marshals_take_the_full_path() -> None:
     refuse rather than certify the second one unattacked.
     """
     fen = "9/9/9/9/4|m:s||F:M|3/9/9/9/9 -/- w 3 - 10"
-    board = board_from_fen(fen)
+    board = _board_from_fen_unchecked(fen)
     cells = np.asarray(board.cells_arr)
     # Put a second black marshal on an empty top square, far from everything.
     cells[0, 0, 0] = make_code(0, 1)
@@ -674,9 +672,9 @@ LEGACY_ONLY_ARCHER_ATTACK_FEN: Final[str] = (
 
 def test_pre_check_uses_legacy_reach() -> None:
     """F1: a capture only LEGACY archer reach sees still reaches the caller."""
-    board = board_from_fen(LEGACY_ONLY_ARCHER_ATTACK_FEN)
+    board = _board_from_fen_unchecked(LEGACY_ONLY_ARCHER_ATTACK_FEN)
     assert in_check(board, 1) and not in_check(board, 1, 1), "fixture rot: reach split"
-    state = GameState(Game(board_from_fen(LEGACY_ONLY_ARCHER_ATTACK_FEN)), 0.0)
+    state = GameState(Game(_board_from_fen_unchecked(LEGACY_ONLY_ARCHER_ATTACK_FEN)), 0.0)
     # A fuzz board (the white marshal is still in hand), so Game's legal mask is
     # empty: the pre-check is exercised against an all-True mask, as in review.
     mask = np.ones(ACTION_SIZE, dtype=np.bool_)

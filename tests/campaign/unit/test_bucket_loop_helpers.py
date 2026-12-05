@@ -470,7 +470,8 @@ class _AssertingPublisher:
 def test_commit_publishes_the_new_ema_with_the_env_set_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     ckpt_path = tmp_path / "ema" / "checkpoint-5.pt"
     monkeypatch.setattr(bucket_loop, "load_checkpoint", lambda directory: _FakeCheckpoint(ckpt_path))
 

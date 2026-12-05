@@ -883,7 +883,7 @@ def test_three_buckets_in_one_thread_call_then_stops_cleanly(
         kwargs={"bucket_plan": plan, "stop": stop},
     )
     thread.start()
-    deadline = time.time() + 5.0
+    deadline = time.time() + 60.0  # generous: CI runners and loaded hosts are slow; the test passes in ~0.3 s alone
     while time.time() < deadline and not read_lane_dones(str(root), g + 2):
         time.sleep(0.02)
     assert read_lane_dones(str(root), g + 2), "the third bucket never closed"
@@ -892,7 +892,7 @@ def test_three_buckets_in_one_thread_call_then_stops_cleanly(
     # written -- the spawned version of exactly this claim is
     # `test_bucket_worker_process.py`.
     stop.set()
-    thread.join(timeout=5.0)
+    thread.join(timeout=60.0)
     assert not thread.is_alive()
 
     pids = {read_lane_dones(str(root), b)[0].pid for b in (g, g + 1, g + 2)}

@@ -39,7 +39,7 @@ from komugi.engine.action_encoding import (
 )
 from komugi.engine import ligungi_ref
 from komugi.engine.action_encoding import sq_index as _sq
-from komugi.engine.cyboard import Board, board_to_fen as _fen
+from komugi.engine.cyboard import Board, board_from_fen, board_to_fen as _fen
 from komugi.engine.cymovegen import (
     ACTION_SIZE,
     RULES_LEGACY,
@@ -58,7 +58,7 @@ import komugi.engine.fen as _fen_module
 from komugi.engine.cyboard import board_from_fen as _checked_board_from_fen
 
 
-def board_from_fen(fen: str) -> Board:
+def _board_from_fen_unchecked(fen: str) -> Board:
     """Parse `fen` with the consistency half of ``validate_fen`` switched off.
 
     The public ``parse_fen`` refuses inconsistent states (two Marshals, a
@@ -351,7 +351,7 @@ class TestDraftUnfiltered:
 
     @pytest.mark.parametrize("drafting", ["wb", "w"])
     def test_hand_built_both_draft_flag_variations(self, drafting: str) -> None:
-        b = board_from_fen(f"9/9/9/9/9/9/9/9/9 G1/- w 3 {drafting} 1")
+        b = _board_from_fen_unchecked(f"9/9/9/9/9/9/9/9/9 G1/- w 3 {drafting} 1")
         b.turn = 0
         _set_tower(b, 9, 5, [_code(MARSHAL_TI, 0)])
         _set_tower(b, 1, 5, [_code(GENERAL_TI, 1)])
@@ -425,29 +425,29 @@ class TestP0MarshalInHandDuringPlay:
     _FEN = "4g3m/9/9/9/9/9/9/9/D8 M1/- w 3 - 1"
 
     def test_fill_legal_mask_raises(self) -> None:
-        b = board_from_fen(self._FEN)
+        b = _board_from_fen_unchecked(self._FEN)
         with pytest.raises(ValueError, match="marshal in hand"):
             fill_legal_mask(b, np.zeros(ACTION_SIZE, dtype=np.uint8), RULES_LIGUNGI)
 
     def test_generate_all_moves_raises(self) -> None:
-        b = board_from_fen(self._FEN)
+        b = _board_from_fen_unchecked(self._FEN)
         with pytest.raises(ValueError, match="marshal in hand"):
             generate_all_moves(b, RULES_LIGUNGI)
 
     def test_has_legal_move_raises(self) -> None:
-        b = board_from_fen(self._FEN)
+        b = _board_from_fen_unchecked(self._FEN)
         with pytest.raises(ValueError, match="marshal in hand"):
             has_legal_move(b, RULES_LIGUNGI)
 
     def test_in_check_rules_raises_rules1_and_2(self) -> None:
-        b = board_from_fen(self._FEN)
+        b = _board_from_fen_unchecked(self._FEN)
         with pytest.raises(ValueError, match="marshal in hand"):
             in_check_rules(b, 0, RULES_LIGUNGI)
         with pytest.raises(ValueError, match="marshal in hand"):
             in_check_rules(b, 0, RULES_LIGUNGI_PSEUDO)
 
     def test_rules_0_does_not_raise(self) -> None:
-        b = board_from_fen(self._FEN)
+        b = _board_from_fen_unchecked(self._FEN)
         fill_legal_mask(b, np.zeros(ACTION_SIZE, dtype=np.uint8), RULES_LEGACY)
         generate_all_moves(b, RULES_LEGACY)
         has_legal_move(b, RULES_LEGACY)
@@ -464,29 +464,29 @@ class TestP0DuplicateMarshal:
     _FEN = "4g3m/9/9/9/4M4/9/4D4/9/M8 -/- w 3 - 1"
 
     def test_fill_legal_mask_raises(self) -> None:
-        b = board_from_fen(self._FEN)
+        b = _board_from_fen_unchecked(self._FEN)
         with pytest.raises(ValueError, match="multiple marshals"):
             fill_legal_mask(b, np.zeros(ACTION_SIZE, dtype=np.uint8), RULES_LIGUNGI)
 
     def test_generate_all_moves_raises(self) -> None:
-        b = board_from_fen(self._FEN)
+        b = _board_from_fen_unchecked(self._FEN)
         with pytest.raises(ValueError, match="multiple marshals"):
             generate_all_moves(b, RULES_LIGUNGI)
 
     def test_has_legal_move_raises(self) -> None:
-        b = board_from_fen(self._FEN)
+        b = _board_from_fen_unchecked(self._FEN)
         with pytest.raises(ValueError, match="multiple marshals"):
             has_legal_move(b, RULES_LIGUNGI)
 
     def test_in_check_rules_raises_rules1_and_2(self) -> None:
-        b = board_from_fen(self._FEN)
+        b = _board_from_fen_unchecked(self._FEN)
         with pytest.raises(ValueError, match="multiple marshals"):
             in_check_rules(b, 0, RULES_LIGUNGI)
         with pytest.raises(ValueError, match="multiple marshals"):
             in_check_rules(b, 0, RULES_LIGUNGI_PSEUDO)
 
     def test_rules_0_does_not_raise(self) -> None:
-        b = board_from_fen(self._FEN)
+        b = _board_from_fen_unchecked(self._FEN)
         fill_legal_mask(b, np.zeros(ACTION_SIZE, dtype=np.uint8), RULES_LEGACY)
         generate_all_moves(b, RULES_LEGACY)
         has_legal_move(b, RULES_LEGACY)
@@ -781,7 +781,7 @@ class TestFixtureH_DraftPlacementStaysLegal:
 
     @pytest.mark.parametrize("drafting", ["wb", "w"])
     def test_draft_placement_stays_legal(self, drafting: str) -> None:
-        b = board_from_fen(f"9/9/9/9/9/9/9/9/9 G1/- w 3 {drafting} 1")
+        b = _board_from_fen_unchecked(f"9/9/9/9/9/9/9/9/9 G1/- w 3 {drafting} 1")
         _set_tower(b, 9, 5, [_code(MARSHAL_TI, 0)])
         _set_tower(b, 1, 5, [_code(GENERAL_TI, 1)])
         b.turn = 0
@@ -1105,6 +1105,7 @@ def _play_one_fuzz_game(rng: random.Random) -> tuple[int, int]:
     return plies, in_check_plies
 
 
+@pytest.mark.timing_sensitive  # plays until a wall-clock cap, then asserts game and ply floors
 class TestSeededFuzz:
     def test_many_short_games_match_naive_filter(self) -> None:
         deadline = time.monotonic() + _FUZZ_WALL_CAP_S

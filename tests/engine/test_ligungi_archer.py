@@ -489,10 +489,10 @@ class TestInCheckGenerateAllMovesTwin:
 
     def test_twin_over_oracle_play_positions(self) -> None:
         """KOM-1140 review F1b: rules_c_sample has 0 rule-(2) in_check diffs,
-        so it cannot see an A2-only bug; the oracle's 1639 non-draft records
-        do (2 of them, per the review's probe)."""
+        so it cannot see an A2-only bug; the oracle's 1349 non-draft records
+        do."""
         positions = oracle_play_positions()
-        assert len(positions) == 1349  # public oracle (KOM-1325: bot-match records dropped)
+        assert len(positions) == 1349  # public oracle (1442 records)
         for row in positions:
             self._check_twin(row["fen"], row["id"])
 

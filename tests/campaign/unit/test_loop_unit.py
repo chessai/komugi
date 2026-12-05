@@ -659,7 +659,8 @@ def test_the_small_shape_keeps_the_seam_and_shrinks_the_trunk(
 ) -> None:
     """b2c16, and the observation/action shapes a real worker would send."""
     monkeypatch.setenv(NET_ENV, SMALL_NET)
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     assert net_config() is SMALL_CONFIG
 
     net = serving_net()
@@ -678,7 +679,8 @@ def test_the_small_factory_is_the_same_net_by_another_name(
 ) -> None:
     """``small_serving_net`` is module-level too, so it is usable as a factory."""
     monkeypatch.delenv(NET_ENV, raising=False)
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     net = small_serving_net()
     assert isinstance(net, KomugiNet)
     assert net.config is SMALL_CONFIG
@@ -776,7 +778,8 @@ def test_without_the_env_the_factory_initialises_freshly(
     save_checkpoint(tmp_path / "ckpt", 8, saved.state_dict(), {}, {})
 
     monkeypatch.setenv(NET_ENV, SMALL_NET)
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     fresh = serving_net()
 
     expected = dict(saved.named_parameters())
@@ -808,7 +811,8 @@ def test_an_unloadable_checkpoint_env_raises(
 def test_the_device_env_defaults_to_the_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
     """No device literal fires unless the environment asks for one."""
     monkeypatch.setenv(NET_ENV, SMALL_NET)
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     monkeypatch.delenv(DEVICE_ENV, raising=False)
     net = serving_net()
     assert all(parameter.device.type == "cpu" for parameter in net.parameters())
@@ -1910,7 +1914,8 @@ def _close_a_planted_boundary(
         """No shard tree, so no probe positions -- the KL block is skipped."""
         return (None, "")
 
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     monkeypatch.setattr(campaign_loop, "reconcile_ema", already_published)
     monkeypatch.setattr(campaign_loop, "_probe_set", no_probe)
 

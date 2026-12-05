@@ -353,7 +353,8 @@ def test_each_bucket_holds_its_quota_with_unique_game_ids(e2e_run: E2ERun) -> No
 def test_selfplay_children_ran_at_nice_10_and_the_trainer_did_not(e2e_run: E2ERun) -> None:
     samples = e2e_run.samples
     assert samples.child, "no komugi-* child nice value was ever sampled"
-    assert all(n == 10 for n in samples.child), samples.child
+    want = max(e2e_run.caller_nice, 10)  # children get max(caller, 10) (orchestrate.py)
+    assert all(n == want for n in samples.child), (samples.child, want)
     assert samples.trainer, "the trainer thread's nice was never sampled"
     assert all(n == e2e_run.caller_nice for n in samples.trainer), (
         samples.trainer,

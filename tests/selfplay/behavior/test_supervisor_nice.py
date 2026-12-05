@@ -175,8 +175,9 @@ def test_selfplay_children_inherit_the_supervisor_nice(
     )
     supervisor.start()
     try:
+        want = max(caller_nice_before, 10)  # children get max(caller, 10) (orchestrate.py)
         for nice in _sample_every_child_nice(timeout_s=30.0):
-            assert nice == 10
+            assert nice == want
         srig.wait_until(lambda: not supervisor.poll().running, timeout_s=30.0)
     finally:
         supervisor.stop(timeout_s=5.0)

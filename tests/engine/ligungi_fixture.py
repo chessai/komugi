@@ -97,7 +97,7 @@ def targeted_betrayal_records() -> list[dict[str, Any]]:
 
 
 def self_exposure_checkmate_claim_records() -> list[dict[str, Any]]:
-    """Return the 41 oracle records classified ``self_exposure_checkmate_claim``.
+    """Return the oracle records classified ``self_exposure_checkmate_claim`` (34).
 
     Each is a ``kind == "position"`` record whose ``komugi.komugiOnly`` list
     (LEGACY-legal moves absent from ``ligungi.legal``) names at least one move
@@ -162,7 +162,7 @@ def play_phase_positions() -> list[dict[str, Any]]:
 def all_position_records() -> list[dict[str, Any]]:
     """Return every oracle ``kind == "position"`` record, unfiltered.
 
-    KOM-1129 AC2 needs the whole 1725, not the rules=1 differential's eligible
+    KOM-1129 AC2 needs every position record (1408), not the rules=1 differential's eligible
     subset (:func:`rule1_oracle_position_records` excludes the
     ``standaloneDone`` records) -- a terminal verdict is a property of the
     position regardless of whether U3b's legal-set differential could use it.
@@ -198,8 +198,8 @@ def rule1_oracle_position_records() -> list[dict[str, Any]]:
 def oracle_play_positions() -> list[dict[str, Any]]:
     """Return every non-draft ``ligungi_oracle.json`` record as ``{id, fen}``.
 
-    1725 records are ``kind == "position"`` (120 of them in the draft
-    phase) and 34 are ``kind == "sequence"`` (none drafting) — 1639
+    1408 records are ``kind == "position"`` (93 of them in the draft
+    phase) and 34 are ``kind == "sequence"`` (none drafting) — 1349
     non-draft records in total (KOM-1140 review F1b/F5: the twin and the
     mask==record parity test must see every play-phase oracle position,
     not just rules_c_sample).

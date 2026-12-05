@@ -107,7 +107,7 @@ def eligible_records() -> list[dict[str, Any]]:
         for r in oracle["records"]
         if r["kind"] == "position" and not r["ligungi"]["standaloneDone"]
     ]
-    assert len(records) > 1300  # the public oracle has 1442 records (KOM-1325 dropped the 317 bot-match ones)
+    assert len(records) > 1300  # the public oracle has 1442 records
     records.sort(key=lambda r: r["id"])
     return records[::2]
 

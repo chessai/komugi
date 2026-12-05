@@ -7,8 +7,8 @@ about. This module is the other half: the iteration-238 anchor game, white to
 move, 378 legal engine actions, searched through the production seam with the
 audit's own evaluator stubs.
 
-The oracle is ``tests/search/unit/data/kom219_real_results.jsonl`` (the KOM-219 review's recorded table),
-the KOM-215/219 audit's recorded table -- one row per audited configuration
+The oracle is ``tests/search/unit/data/kom219_real_results.jsonl``, the
+KOM-215/219 audit's recorded table -- one row per audited configuration
 (root filter x policy x budget x seed x schedule). The claims, in order:
 
 * ``proof_mode="off"`` still **reproduces the audit row for row** on this

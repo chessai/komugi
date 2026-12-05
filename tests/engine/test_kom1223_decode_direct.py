@@ -36,7 +36,7 @@ from komugi.engine.action_encoding import (
     decode_cython_action_direct,
     encode_cython_move,
 )
-from komugi.engine.cyboard import Board
+from komugi.engine.cyboard import Board, board_from_fen
 from komugi.engine.cymovegen import generate_all_moves, validate_single_move
 from komugi.engine.fen import ADVANCED_POSITION, BEGINNER_POSITION, INTRO_POSITION
 
@@ -45,7 +45,7 @@ import komugi.engine.fen as _fen_module
 from komugi.engine.cyboard import board_from_fen as _checked_board_from_fen
 
 
-def board_from_fen(fen: str) -> Board:
+def _board_from_fen_unchecked(fen: str) -> Board:
     """Parse `fen` with the consistency half of ``validate_fen`` switched off.
 
     The public ``parse_fen`` refuses inconsistent states (two Marshals, a
@@ -276,7 +276,7 @@ def test_direct_equals_decode_cython_action(corpus: list[_Pos]) -> None:
     (ADVANCED_POSITION, 7),
 ])
 def test_generator_errors_raise_for_every_id_kind(fen: str, rules: int) -> None:
-    b = board_from_fen(fen)
+    b = _board_from_fen_unchecked(fen)
     with pytest.raises(ValueError):
         generate_all_moves(b, rules)
     with pytest.raises(ValueError):

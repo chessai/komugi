@@ -56,6 +56,12 @@ def _assert_byte_identical(recorded, value, label: str) -> None:
     assert recorded.shape == value.shape, (
         f"{label} shape changed: {recorded.shape!r} != {value.shape!r}"
     )
+    if label.split(" ")[0].endswith(".root_value"):
+        # The searched root value is a float reduction whose last bit can
+        # differ across CPUs (seen on the GitHub-hosted runner: 1 ulp on one
+        # case). Every discrete field and every policy array stays byte-exact.
+        np.testing.assert_array_max_ulp(recorded, value, maxulp=4)
+        return
     assert recorded.tobytes() == value.tobytes(), (
         f"{label} is not byte-identical: {recorded!r} != {value!r}"
     )

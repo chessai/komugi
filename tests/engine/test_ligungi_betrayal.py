@@ -416,7 +416,7 @@ class TestExactMatchAgainstOracle:
     @classmethod
     def records(cls) -> list[dict[str, Any]]:
         recs = exact_match_position_records()
-        assert len(recs) == 1317  # public oracle (KOM-1325: bot-match records dropped)
+        assert len(recs) == 1317  # public oracle (1442 records)
         return recs
 
     def test_cython_records_match_exactly(
@@ -466,5 +466,5 @@ class TestExactMatchAgainstOracle:
 
 def test_oracle_has_betrayal_partial_and_archer_blocking_classes() -> None:
     oracle = load_ligungi_oracle()
-    assert oracle["counts"]["betrayal_partial"] == 32  # public oracle (KOM-1325)
-    assert oracle["counts"]["archer_blocking"] == 32  # public oracle (KOM-1325)
+    assert oracle["counts"]["betrayal_partial"] == 32  # public oracle (1442 records)
+    assert oracle["counts"]["archer_blocking"] == 32  # public oracle (1442 records)

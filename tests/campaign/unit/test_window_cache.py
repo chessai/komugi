@@ -688,7 +688,8 @@ def test_run_campaign_passes_one_cache_across_iterations(
     monkeypatch.setattr(campaign_loop, "run_selfplay", _fake_run_selfplay)
     monkeypatch.setattr(campaign_loop, "training_iteration", _fake_training_iteration)
     monkeypatch.setattr(campaign_loop, "_probe_set", lambda root, campaign: (None, ""))
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
 
     campaign = _campaign(root)
     selfplay = SelfPlayConfig(workers=1, process_batch_size=1, games_in_flight=1)
@@ -909,7 +910,8 @@ def _u1b_boundary_rig(
     monkeypatch.setattr(
         campaign_loop, "reconcile_ema", lambda *args, **kwargs: None
     )
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     campaign = _campaign(root, steps_per_iteration=_U1B_STEPS_PER_ITERATION)
     selfplay = SelfPlayConfig(workers=1, process_batch_size=1, games_in_flight=1)
     _publish_at(campaign_loop.checkpoint_dir(root), _U1B_STEPS_PER_ITERATION)

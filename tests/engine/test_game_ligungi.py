@@ -180,7 +180,7 @@ class TestAC2_OracleTerminalVerdicts:
 
     def test_every_position_record(self) -> None:
         records = all_position_records()
-        assert len(records) > 1400  # the public oracle has 1442 records (KOM-1325)
+        assert len(records) > 1400  # the public oracle has 1442 records
         mate_checked = 0
         insufficient_checked = 0
         none_checked = 0
@@ -224,11 +224,11 @@ class TestAC2_OracleTerminalVerdicts:
                 )
 
         counts = (mate_checked, insufficient_checked, none_checked)
-        assert counts == (25, 4, 1379), counts  # public oracle (KOM-1325: bot-match records dropped)
-        # "All 27 stalemate_scoring records are red on main" (design 6.6
-        # AC2): pin that this general loop really does exercise all 27, not
+        assert counts == (25, 4, 1379), counts  # public oracle (1442 records)
+        # "All stalemate_scoring records are red on main" (design 6.6
+        # AC2): pin that this general loop really does exercise all 25, not
         # a subset that happened to pass for an unrelated reason.
-        assert stalemate_scoring_checked == 25  # public oracle: 25 stalemate_scoring records (KOM-1325)
+        assert stalemate_scoring_checked == 25  # public oracle: 25 stalemate_scoring records
 
     def test_rule2_blocked_archer_is_no_legal_move_not_checkmate(self) -> None:
         """KOM-1147 F3: White to move with no legal move, and the only
@@ -352,14 +352,14 @@ def _marshal_capturing_replies(board: Board) -> list[dict[str, Any]]:
 
 
 class TestAC5AC6_FalseMateClaims:
-    """The 41 ``self_exposure_checkmate_claim`` oracle records: the claim id
+    """The 34 ``self_exposure_checkmate_claim`` oracle records: the claim id
     is absent from the LIGUNGI mask, LIGUNGI raises on it (state unchanged --
     DEVIATION N1), LEGACY plays it, and the opponent can then capture the
     marshal, which a LIGUNGI game also scores correctly."""
 
     def test_false_mate_claims(self) -> None:
         records = self_exposure_checkmate_claim_records()
-        assert len(records) == 34  # public oracle (KOM-1325: bot-match records dropped)
+        assert len(records) == 34  # public oracle (1442 records)
         for rec in records:
             fen = rec["komugiFen"]
             # The claim: the first LEGACY-legal, LIGUNGI-illegal move at this

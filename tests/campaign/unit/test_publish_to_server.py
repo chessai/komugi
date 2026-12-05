@@ -41,7 +41,8 @@ class _FakePublisher:
 def test_the_environment_is_written_before_the_cell_is_bumped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     publisher = _FakePublisher(assert_env="/root/ema/checkpoint-100")
 
     record = publish_to_server(publisher, "/root/ema/checkpoint-100")
@@ -55,7 +56,8 @@ def test_the_environment_is_written_before_the_cell_is_bumped(
 def test_the_publish_is_logged_durably_and_read_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     publisher = _FakePublisher()
     log_dir = tmp_path / "swap_acks"
 
@@ -78,7 +80,8 @@ def test_publish_to_server_records_a_monotonic_time(
 ) -> None:
     """U4c: `published_mono` is `time.monotonic()`, taken at the same point as
     `published_at` -- the stall bound's clock-safe pair."""
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     publisher = _FakePublisher()
 
     before = time.monotonic()
@@ -107,7 +110,8 @@ def test_an_empty_path_is_refused_and_changes_nothing(
 def test_the_publish_log_is_invisible_to_read_swap_acks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     publisher = _FakePublisher()
     ack_dir = tmp_path / "swap_acks"
 

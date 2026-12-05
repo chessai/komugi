@@ -43,10 +43,9 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
-# Every root here is built from an explicit FEN, never a bare ``Game()``, so
-# nothing depends on GUNGI_MODE. Setting it at import would leak it to every
-# later test and every process they spawn (collection imports all modules
-# first); tests/test_import_time_environ.py holds that line.
+# GUNGI_MODE is never set here (tests/test_import_time_environ.py forbids an
+# import-time write); where a test needs the advanced start, the module's
+# autouse fixture sets the class-level start mode and restores it after.
 from komugi.engine.cyboard import board_from_fen
 from komugi.engine.fen import ADVANCED_POSITION
 from komugi.engine.game import Game
