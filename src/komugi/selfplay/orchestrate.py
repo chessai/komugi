@@ -44,35 +44,55 @@ for.
 
 Sticky worker -> shard
 ----------------------
-P0a runs ``InferenceConfig.shards == 1``. Assignment of workers to shards is
-sticky by construction here -- every worker's slot is scanned by exactly one
-server -- because two shards scanning one slot would break ``response_seq``'s
-single-writer discipline (design D2/D3). ``shards > 1`` raises
-:class:`NotImplementedError`: the multi-shard layout wants the dynamic
-worker registration that design D2/Q4 pre-registers as the P1 ticket.
+``InferenceConfig.shards`` may be any value in ``[1, workers]`` (KOM-1233 U3).
+Assignment of workers to shards is sticky by construction -- :func:`shard_of`
+is ``worker_id % shards``, so every worker's slot is scanned by exactly one
+server for the life of the incarnation, which is what keeps ``response_seq``
+single-writer (design D2/D3). Both of a worker's lanes share one
+``worker_id``, so :func:`shard_of` never has to look at the lane: they always
+land on the same shard together. Each shard is still one process with its own
+CUDA context (design review M1/m3); dynamic per-shard respawn stays the P1
+ticket -- any server's death still fails the whole run (design D2/Q4).
 """
 
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import os
+import shutil
 import threading
 import time
 import warnings
 import zipfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from multiprocessing import get_context, resource_tracker, synchronize
+from multiprocessing import get_context, resource_tracker
+from multiprocessing.context import BaseContext
 from multiprocessing.process import BaseProcess
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 from uuid import uuid4
 
 import numpy as np
 import torch
 
 from komugi.config import SelfPlayConfig
+from komugi.search.gumbel import max_wave_width
+from komugi.selfplay.asyncloop import (
+    HEARTBEAT_DIRNAME,
+    SWAP_ACKS_DIRNAME,
+    BucketPlan,
+    PublishCell,
+    SwapSpec,
+    bucket_complete,
+    bucket_shard_root,
+    is_closed,
+    lane_heartbeat_file,
+    reset_open_buckets,
+    write_closed,
+)
 from komugi.selfplay.inference import (
     InferenceConfig,
     InProcessEvaluator,
@@ -319,6 +339,12 @@ class OrchestratorConfig:
             before failing. Exceeding it raises with the diagnostics of every
             restart, because a run that restarts forever is a broken run
             pretending to make progress.
+        restart_window_s: How far back a restart still counts against
+            ``max_shard_restarts`` (KOM-1240 U2, read only by the async-loop
+            supervisor -- :func:`run_selfplay` keeps its per-call budget with
+            no window at all). An hour, not per-bucket: one restart kills
+            every lane in whichever two buckets are open at the time, so a
+            per-bucket budget would have no single owner to charge it to.
 
     Raises:
         ValueError: On a negative seed, a non-positive count or duration, a
@@ -333,6 +359,7 @@ class OrchestratorConfig:
     drain_timeout_s: float = 900.0
     first_shard_grace_s: float = 300.0
     max_shard_restarts: int = 2
+    restart_window_s: float = 3600.0
 
     def __post_init__(self) -> None:
         """Reject a configuration whose failure would appear in a child."""
@@ -348,6 +375,7 @@ class OrchestratorConfig:
             ("liveness_timeout_s", self.liveness_timeout_s),
             ("drain_timeout_s", self.drain_timeout_s),
             ("first_shard_grace_s", self.first_shard_grace_s),
+            ("restart_window_s", self.restart_window_s),
         ):
             # `not > 0` rather than `<= 0` so a NaN is rejected rather than
             # silently becoming an infinite patience.
@@ -577,9 +605,67 @@ def require_module_level_factory(factory: Callable[[], torch.nn.Module]) -> None
         )
 
 
+_STOP_FLAG_POLL_S: Final[float] = 0.05
+"""How often :meth:`StopFlag.wait` re-checks the cell.
+
+Short, because the only callers that ever block on it are stubs and tests
+(:data:`StopFlag`'s docstring) -- production servers poll their own doorbells
+and check :meth:`StopFlag.is_set` inline, never ``wait``.
+"""
+
+
+class StopFlag:
+    """One byte only the orchestrator writes; readers take no lock.
+
+    Replaces the shared ``ctx.Event()`` (KOM-1233 design review M5):
+    ``Event.is_set()`` takes the condition's internal lock, so a shard server
+    SIGKILLed while holding it wedges every sibling's read AND the
+    orchestrator's own ``set()`` -- a lock a dead process can never release.
+    A one-byte store/load is atomic on x86-64 (the doorbell protocol's own
+    doctrine, ``inference.py:50-61``), so there is nothing here for a dead
+    reader to hold.
+
+    ``RawValue``, never ``Value``: ``Value`` wraps a ``RawValue`` in exactly
+    the lock this class exists to delete.
+    """
+
+    __slots__ = ("_cell",)
+
+    def __init__(self, ctx: BaseContext) -> None:
+        """Allocate the shared cell from `ctx`, unset."""
+        self._cell = ctx.RawValue(ctypes.c_ubyte, 0)
+
+    def set(self) -> None:
+        """Signal stop. Idempotent, and cannot block."""
+        self._cell.value = 1
+
+    def is_set(self) -> bool:
+        """Return whether :meth:`set` has been called."""
+        return self._cell.value != 0
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Poll until :meth:`set`, or `timeout` seconds pass.
+
+        For the stubs and tests that still hand this to a bare ``.wait()``
+        caller (a server with nothing else to do) -- production's
+        :func:`~komugi.selfplay.inference.serve_pipelined` never calls this,
+        it checks :meth:`is_set` inline on every pass of its own loop.
+
+        Returns:
+            ``True`` if the flag was set before the wait returned, ``False``
+            on a timeout with no ``set()`` observed.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(_STOP_FLAG_POLL_S)
+        return True
+
+
 @dataclass(eq=False)
 class _Incarnation:
-    """One live shard: its processes, its segments, its directories.
+    """One live shard set: its processes, its segments, its directories.
 
     ``eq=False`` because this is an identity -- it owns operating-system
     resources, and two of them are never "equal".
@@ -588,21 +674,43 @@ class _Incarnation:
     per lane, so a single-game run's entry is a 1-tuple and nothing about the
     shape depends on the knob (KOM-040 b1). ``segments`` is flat and holds one
     entry per *slot* -- ``workers * games_in_flight`` of them -- because
-    unlinking does not care who owned what.
+    unlinking does not care who owned what. ``servers`` holds one process per
+    inference server shard (KOM-1233 U3), in shard-index order; ``len(servers)
+    == InferenceConfig.shards``.
+
+    ``worker_stop`` and ``live_dirs`` exist only for the async-loop bucket path
+    (KOM-1240 U2): ``None`` for a synchronous ``run_selfplay`` incarnation, in
+    which case both default and every byte of this class's behaviour is what
+    it was before either field existed.
+
+    Args:
+        worker_stop: The flag :func:`_launch` handed every worker as its
+            ``stop`` kwarg when launched with ``bucket_plan``, so the
+            supervisor (U2b) can set it without reaching back into
+            per-worker state. ``None`` outside bucket mode.
+        live_dirs: Indexed exactly like ``dirs`` (worker id, then lane), but
+            each entry is the lane's own heartbeat directory rather than its
+            shard directory, so :func:`_poll_shard` can judge one lane at a
+            time instead of taking the newest mtime across a worker's whole
+            ``dirs[worker_id]``. ``None`` outside bucket mode, in which case
+            :func:`_poll_shard` falls back to ``dirs`` exactly as it always
+            has.
     """
 
     index: int
     dirs: tuple[tuple[Path, ...], ...]
     segments: list[Slots]
-    server: BaseProcess
+    servers: tuple[BaseProcess, ...]
     workers: list[BaseProcess]
-    stop_event: synchronize.Event
+    stop_event: StopFlag
     started_at: float
+    worker_stop: StopFlag | None = None
+    live_dirs: tuple[tuple[Path, ...], ...] | None = None
 
     @property
     def children(self) -> tuple[BaseProcess, ...]:
         """Every process this incarnation started, workers first."""
-        return (*self.workers, self.server)
+        return (*self.workers, *self.servers)
 
     @property
     def all_dirs(self) -> tuple[Path, ...]:
@@ -704,32 +812,64 @@ def _silence_reason(
     return f"worker {worker_id} in {shown}: {verdict.reason}"
 
 
+def _restart_allowed(
+    history: Sequence[float], now: float, window_s: float, max_restarts: int
+) -> bool:
+    """Return whether one more restart is allowed, given prior restart times.
+
+    Only entries of `history` within `window_s` seconds of `now` count against
+    `max_restarts` (KOM-1240 U2, :attr:`OrchestratorConfig.restart_window_s`):
+    a shard that restarted twice an hour apart failed twice, independently,
+    and a lifetime budget would conflate that with a restart storm. An entry
+    exactly `window_s` old still counts -- the contract leaves the boundary
+    open, and inclusive is the simpler rule to state and to test.
+
+    Pure and stateless: the caller (the U2b supervisor) owns `history` and
+    decides what to do with the answer, including whether to append to it.
+    """
+    recent = sum(1 for t in history if now - t <= window_s)
+    return recent < max_restarts
+
+
 def _poll_shard(incarnation: _Incarnation, config: OrchestratorConfig) -> _Poll:
     """Run one monitor pass over a live shard.
 
     The three questions of design D2/D10, in the order their answers matter:
 
-    (a) Is the server gone? Then the run **fails loudly** -- with the exit code,
-        because "the server died" and "the server was OOM-killed" are different
-        operator actions. P0a does not respawn a shard server (design D2/Q4).
+    (a) Is any server shard gone? Then the run **fails loudly** -- with that
+        shard's index and exit code, because "the server died" and "the server
+        was OOM-killed" are different operator actions, and with several
+        shards an operator needs to know WHICH one. No shard is respawned
+        (design D2/Q4).
     (b) Did any worker exit nonzero, or go silent past the liveness bound? Then
-        the **whole shard** restarts. Not the one worker: the server's client
-        list is fixed at ``serve`` start, so a respawned worker's fresh segment
-        would be rung into a slot nobody scans (doorbell review F4/F5).
+        the **whole shard set** restarts. Not the one worker: every server's
+        client list is fixed at ``serve`` start, so a respawned worker's fresh
+        segment would be rung into a slot nobody scans (doorbell review F4/F5).
     (c) Have all workers exited 0? Then the shard is finished and the caller
-        drains the server.
+        drains every server.
+
+    When ``incarnation.live_dirs`` is set (KOM-1240 U2, the per-lane-bucket
+    path), liveness is judged one lane at a time -- ``_silence_reason((lane_dir,),
+    ...)`` per lane -- instead of the newest mtime across all of a worker's
+    lanes. This is strictly more sensitive: a lane parked at its bucket gate
+    writes nothing, and the old newest-of-all-lanes rule let a sibling lane's
+    fresh heartbeat mask a genuinely wedged one (contract §6 #9). With
+    ``live_dirs`` unset, this function is byte-for-byte what it was.
 
     Raises:
-        RuntimeError: If the server process is gone.
+        RuntimeError: If any server process is gone.
     """
-    server_exit = incarnation.server.exitcode
-    if server_exit is not None:
-        raise RuntimeError(
-            f"inference server for incarnation {incarnation.index} exited with "
-            f"code {server_exit} while workers were still running; a self-play "
-            f"run does not survive its server (design D2/Q4 -- per-shard "
-            f"respawn with generation counters is the pre-registered P1 ticket)"
-        )
+    n = len(incarnation.servers)
+    for shard_index, server in enumerate(incarnation.servers):
+        server_exit = server.exitcode
+        if server_exit is not None:
+            raise RuntimeError(
+                f"inference server shard {shard_index} of {n} for incarnation "
+                f"{incarnation.index} exited with code {server_exit} while "
+                f"workers were still running; a self-play run does not survive "
+                f"its server (design D2/Q4 -- per-shard respawn with "
+                f"generation counters is the pre-registered P1 ticket)"
+            )
 
     codes = [worker.exitcode for worker in incarnation.workers]
     failed = [
@@ -747,6 +887,17 @@ def _poll_shard(incarnation: _Incarnation, config: OrchestratorConfig) -> _Poll:
         if code is not None:
             # Exited cleanly; it is not writing any more and must not be
             # judged for it while its siblings finish.
+            continue
+        if incarnation.live_dirs is not None:
+            # Per-lane (KOM-1240 U2): each lane's own heartbeat directory is
+            # judged on its own, so a sibling lane parked at its bucket gate
+            # cannot mask this one being wedged.
+            for lane_dir in incarnation.live_dirs[worker_id]:
+                reason = _silence_reason(
+                    (lane_dir,), worker_id, since_start, config
+                )
+                if reason is not None:
+                    return _Poll(finished=False, restart_reason=reason)
             continue
         reason = _silence_reason(
             incarnation.dirs[worker_id], worker_id, since_start, config
@@ -774,6 +925,15 @@ def validate_wave_fit(selfplay: SelfPlayConfig, inference: InferenceConfig) -> N
     demanding ``max_wave >= 32`` of a run that does not use them would refuse
     every default config in the repository.
 
+    KOM-1224 unit 3 adds a second, independent bound: when
+    ``selfplay.virtual_loss_batch_full`` is nonzero, full searches submit
+    waves up to :func:`~komugi.search.gumbel.max_wave_width` wide (design §6),
+    and the server never splits a wave (``inference.py`` admission, design
+    §6). A run that turns the flag on with ``max_wave <= 1`` would silently
+    take the sequential, non-batched path, and one with ``max_wave`` too
+    narrow for the bound would crash a worker mid-run instead of refusing at
+    launch.
+
     Raises:
         ValueError: Naming both fields, so the reader knows which to move.
     """
@@ -787,6 +947,45 @@ def validate_wave_fit(selfplay: SelfPlayConfig, inference: InferenceConfig) -> N
             f"round trips waves exist to delete. Raise max_wave (and max_batch "
             f"with it) or leave max_wave at 1"
         )
+    if selfplay.virtual_loss_batch_full > 0:
+        if inference.max_wave <= 1:
+            raise ValueError(
+                f"SelfPlayConfig.virtual_loss_batch_full="
+                f"{selfplay.virtual_loss_batch_full} needs waves enabled, but "
+                f"InferenceConfig.max_wave={inference.max_wave}: a flag-on full "
+                f"search batches leaves into waves, and at max_wave<=1 it would "
+                f"silently fall back to the sequential, non-batched path. Raise "
+                f"max_wave (and max_batch with it) or leave "
+                f"virtual_loss_batch_full at 0"
+            )
+        required = max_wave_width(
+            selfplay.gumbel_m_full,
+            selfplay.gumbel_n_full,
+            selfplay.virtual_loss_batch_full,
+        )
+        if inference.max_wave < required:
+            raise ValueError(
+                f"InferenceConfig.max_wave={inference.max_wave} is below the "
+                f"virtual-loss wave-width bound of {required} for "
+                f"SelfPlayConfig.virtual_loss_batch_full="
+                f"{selfplay.virtual_loss_batch_full} (gumbel_m_full="
+                f"{selfplay.gumbel_m_full}, gumbel_n_full="
+                f"{selfplay.gumbel_n_full}): the server never splits a wave, "
+                f"so an undersized max_wave crashes a worker mid-run instead "
+                f"of refusing at launch. Raise max_wave (and max_batch with "
+                f"it) to at least {required}"
+            )
+
+
+def shard_of(worker_id: int, shards: int) -> int:
+    """Return which inference server shard owns `worker_id` (design section 5).
+
+    ``worker_id % shards``: sticky by construction, for the life of an
+    incarnation. Both of a worker's lanes share one ``worker_id`` (lanes are
+    never passed here separately), so they always land on the same shard and
+    ``response_seq`` stays single-writer (design D3, KOM-1233 review m3).
+    """
+    return worker_id % shards
 
 
 def _launch(
@@ -796,15 +995,30 @@ def _launch(
     selfplay: SelfPlayConfig,
     inference: InferenceConfig,
     run_token: str,
+    *,
+    bucket_plan: BucketPlan | None = None,
+    worker_stop: StopFlag | None = None,
+    swap_cell: PublishCell | None = None,
+    ack_dir: str | None = None,
 ) -> _Incarnation:
     """Create incarnation `index`: fresh directories, fresh segments, processes.
 
     Order matters and is the ownership rule (design D2/F9): segments are created
-    **here**, by the orchestrator, and only their names travel. The server is
-    started before the workers so that a worker's very first doorbell has
-    somebody scanning for it -- the client's patience is
+    **here**, by the orchestrator, and only their names travel. Every server
+    shard is started before any worker so that a worker's very first doorbell
+    has somebody scanning for it -- the client's patience is
     ``request_timeout_s`` and timeout is fatal, so this is not a race worth
     running.
+
+    ``inference.shards`` servers are started, one per shard (KOM-1233 U3,
+    design section 5): :func:`shard_of` partitions the ``workers`` by worker id
+    (``worker_id % shards``), and each shard's server is handed only the
+    :class:`~komugi.selfplay.inference.SlotHandle`\\ s of the workers it owns --
+    sticky for the incarnation's whole life, which is what keeps
+    ``response_seq`` single-writer per slot. Named
+    ``komugi-server-{shard}-r{index}``, appended to ``started`` right after its
+    own ``start()`` (not after the loop), so the ``except`` path below reaps a
+    shard that started before a later one failed to.
 
     Anything that fails midway tears down what it already built, because a
     half-launched incarnation still holds segments and this function's caller
@@ -825,7 +1039,44 @@ def _launch(
     outside the protocol -- a segment in machine-global ``/dev/shm`` says which
     run created it, so an auditor diffing that directory can tell this run's
     leak from a concurrent orchestrator's live segment.
+
+    `bucket_plan`/`worker_stop` and `swap_cell`/`ack_dir` are the async-loop
+    hooks (KOM-1240 U2); each pair must be given together or not at all
+    (``ValueError`` otherwise -- half a pair is a caller bug, not a
+    configuration to honour). With every one of the four ``None`` -- the
+    synchronous ``run_selfplay`` path, and every call this function has ever
+    received before U2 -- the ``args=`` tuples handed to ``ctx.Process`` are
+    exactly what they always were, with no ``kwargs`` at all; the 4- and
+    9-argument stubs at ``test_multi_shard.py:83/103`` and
+    ``test_failures_are_loud.py:233/249`` pin that.
+
+    With `bucket_plan` given: every worker is launched with
+    ``kwargs={"bucket_plan": bucket_plan, "stop": worker_stop}`` on top of
+    today's positional ``args`` (worker.py reads ``bucket_plan`` and ``stop``
+    as keyword-only, so the positional ``run_seed`` and ``games`` arguments are
+    still passed and simply unused in bucket mode). This function also
+    creates each worker/lane's heartbeat directory up front -- a lane may not
+    write its first heartbeat for a while if its gate is shut -- and records
+    them as ``live_dirs`` on the returned incarnation, shaped exactly like
+    ``dirs`` (worker id, then lane) so :func:`_poll_shard` can judge each lane
+    on its own.
+
+    With `swap_cell` given: every server shard ``s`` is launched with
+    ``kwargs={"swap": SwapSpec(cell=swap_cell, shard_index=s, ack_dir=ack_dir)}``
+    -- the same `swap_cell` object for every shard (it is the one channel the
+    whole incarnation publishes through), but a `SwapSpec` of its own per
+    shard, since each shard writes its acks under its own index.
     """
+    if (bucket_plan is None) != (worker_stop is None):
+        raise ValueError(
+            "bucket_plan and worker_stop must be given together or not at "
+            "all (KOM-1240 U2 contract 3.1)"
+        )
+    if (swap_cell is None) != (ack_dir is None):
+        raise ValueError(
+            "swap_cell and ack_dir must be given together or not at all "
+            "(KOM-1240 U2 contract 3.1)"
+        )
     validate_wave_fit(selfplay, inference)
     ctx = get_context("spawn")
     lanes = selfplay.games_in_flight
@@ -843,14 +1094,28 @@ def _launch(
         )
         for worker_id in range(config.workers)
     )
+    live_dirs: tuple[tuple[Path, ...], ...] | None = None
+    if bucket_plan is not None:
+        live_dirs = tuple(
+            tuple(
+                lane_heartbeat_file(bucket_plan.heartbeat_root, worker_id, lane).parent
+                for lane in range(lanes)
+            )
+            for worker_id in range(config.workers)
+        )
     segments: list[Slots] = []
     workers: list[BaseProcess] = []
     started: list[BaseProcess] = []
-    stop_event = ctx.Event()
+    servers: list[BaseProcess] = []
+    stop_event = StopFlag(ctx)
     try:
         for worker_dirs in dirs:
             for directory in worker_dirs:
                 directory.mkdir(parents=True, exist_ok=True)
+        if live_dirs is not None:
+            for worker_live_dirs in live_dirs:
+                for directory in worker_live_dirs:
+                    directory.mkdir(parents=True, exist_ok=True)
         # Appended one at a time rather than built as a comprehension: a
         # failure halfway through must leave the segments it already created
         # reachable by the cleanup below, not stranded in a discarded list.
@@ -865,13 +1130,34 @@ def _launch(
             SlotHandle(shm_name=slots.shm.name, worker_id=slot_id)
             for slot_id, slots in enumerate(segments)
         ]
-        server = ctx.Process(
-            target=serve_shard,
-            args=(model_factory, inference, handles, stop_event),
-            name=f"komugi-server-r{index}",
-        )
-        server.start()
-        started.append(server)
+        # Partition the handles by the WORKER each slot belongs to
+        # (`handle.worker_id // lanes`, since a handle's `worker_id` field is
+        # actually its slot id -- see `SlotHandle`), not by slot: that is what
+        # keeps a worker's lanes sticky to the same shard (design section 5).
+        by_shard: list[list[SlotHandle]] = [[] for _ in range(inference.shards)]
+        for handle in handles:
+            by_shard[shard_of(handle.worker_id // lanes, inference.shards)].append(
+                handle
+            )
+        for shard_index, shard_handles in enumerate(by_shard):
+            server_kwargs: dict[str, Any] = {}
+            if swap_cell is not None:
+                assert ack_dir is not None  # paired with swap_cell, checked above
+                server_kwargs["swap"] = SwapSpec(
+                    cell=swap_cell, shard_index=shard_index, ack_dir=ack_dir
+                )
+            server = ctx.Process(
+                target=serve_shard,
+                args=(model_factory, inference, shard_handles, stop_event),
+                kwargs=server_kwargs,
+                name=f"komugi-server-{shard_index}-r{index}",
+            )
+            server.start()
+            servers.append(server)
+            started.append(server)
+        worker_kwargs: dict[str, Any] = {}
+        if bucket_plan is not None:
+            worker_kwargs = {"bucket_plan": bucket_plan, "stop": worker_stop}
         for worker_id in range(config.workers):
             extra_lanes = tuple(
                 LaneSpec(
@@ -896,6 +1182,7 @@ def _launch(
                     inference,
                     extra_lanes,
                 ),
+                kwargs=worker_kwargs,
                 name=f"komugi-worker-{worker_id}-r{index}",
             )
             process.start()
@@ -905,10 +1192,12 @@ def _launch(
             index=index,
             dirs=dirs,
             segments=segments,
-            server=server,
+            servers=tuple(servers),
             workers=workers,
             stop_event=stop_event,
             started_at=time.monotonic(),
+            worker_stop=worker_stop,
+            live_dirs=live_dirs,
         )
     except BaseException:
         # This IS the teardown for an incarnation that never reached
@@ -975,15 +1264,30 @@ def _teardown(
 
     ``drain=True`` is the graceful path of design D10: the workers have already
     exited on their own (they flush after every game), so all that is left is to
-    let the server finish whatever it is forwarding and exit within
-    ``drain_timeout_s``.
+    let every server shard finish whatever it is forwarding and exit within
+    ``drain_timeout_s``. ``stop_event.set()`` cannot block (:class:`StopFlag`
+    is a lock-free byte, KOM-1233 review M5), so a SIGKILLed server can never
+    wedge this call the way a shared ``mp.Event`` could.
 
-    Then, either way, **SIGKILL and join**. The join is the load-bearing half
-    (design F6): a shard restart may not begin until every predecessor is
-    reaped, or the zombie's :class:`~komugi.train.shards.ShardWriter` and its
-    successor's would race for the same shard index. A child still alive after
-    the wall raises rather than being ignored -- respawning past it is the
-    collision this rule exists to prevent.
+    With several shards the drain wall is **one shared deadline**
+    (``monotonic() + drain_timeout_s``), not ``drain_timeout_s`` per server:
+    the servers already exited promptly, in the normal case, so joining each
+    against its own full timeout would only pay for a hang that did not
+    happen once per shard instead of once. A server still alive when its turn
+    at the deadline comes gets no more than what is left of the shared budget.
+    Every server still alive once the deadline passes is named in one warning;
+    a server that exited on its own during the drain with a nonzero code gets
+    its own warning naming its shard and its code (design review m10) --
+    a drained server is expected to exit 0, so anything else is worth knowing
+    about even though it is not fatal to the run.
+
+    Then, either way, **SIGKILL and join every child**. The join is the
+    load-bearing half (design F6): a shard restart may not begin until every
+    predecessor is reaped, or the zombie's
+    :class:`~komugi.train.shards.ShardWriter` and its successor's would race
+    for the same shard index. A child still alive after the wall raises rather
+    than being ignored -- respawning past it is the collision this rule exists
+    to prevent.
 
     Segments are released in a ``finally``, because a leaked ``/dev/shm``
     segment outlives the process that leaked it (design D2/F9).
@@ -994,12 +1298,26 @@ def _teardown(
     try:
         incarnation.stop_event.set()
         if drain:
-            incarnation.server.join(config.drain_timeout_s)
-            if incarnation.server.is_alive():
+            deadline = time.monotonic() + config.drain_timeout_s
+            survivors: list[str] = []
+            for shard_index, server in enumerate(incarnation.servers):
+                server.join(max(0.0, deadline - time.monotonic()))
+                if server.is_alive():
+                    survivors.append(server.name)
+                elif server.exitcode != 0:
+                    warnings.warn(
+                        f"inference server shard {shard_index} exited "
+                        f"{server.exitcode} during the drain (design review "
+                        f"m10: a drained server is expected to exit 0)",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
+            if survivors:
                 warnings.warn(
-                    f"inference server did not exit within "
-                    f"{config.drain_timeout_s}s of the stop signal; killing it "
-                    f"(design D10: hard-kill after the drain wall, and record it)",
+                    f"inference server(s) {survivors} did not exit within "
+                    f"{config.drain_timeout_s}s of the stop signal; killing "
+                    f"them (design D10: hard-kill after the drain wall, and "
+                    f"record it)",
                     RuntimeWarning,
                     stacklevel=2,
                 )
@@ -1021,20 +1339,516 @@ def _teardown(
         _release_all(incarnation.segments)
 
 
+def _lowest_open_bucket(root: str, first_bucket: int, end_bucket: int) -> int:
+    """Return the lowest bucket in ``[first_bucket, end_bucket)`` without CLOSED.
+
+    Returns `end_bucket` itself when every bucket in range is already closed --
+    the caller's "nothing left to play" signal.
+    """
+    for b in range(first_bucket, end_bucket):
+        if not is_closed(root, b):
+            return b
+    return end_bucket
+
+
+def _renice_current_thread(n: int) -> None:
+    """Raise the calling thread's nice value to at least `n` (KOM-1240 U5a).
+
+    A no-op at `n == 0`. Otherwise always `max`s against the thread's current
+    nice rather than setting it outright, because lowering nice needs a
+    privilege this process does not have, and a caller that already runs
+    nicer than `n` must stay there.
+    """
+    if n == 0:
+        return
+    tid = threading.get_native_id()
+    current = os.getpriority(os.PRIO_PROCESS, tid)
+    os.setpriority(os.PRIO_PROCESS, tid, max(current, n))
+
+
+def _advance_closures(
+    root: str, first_bucket: int, end_bucket: int, workers: int, lanes: int
+) -> tuple[int, ...]:
+    """Close every complete bucket from `first_bucket`, in increasing order.
+
+    Scans from `first_bucket` and stops at the first bucket that is neither
+    already closed nor complete (KOM-1240 U2b contract 3.1: "close buckets in
+    increasing order"). Stopping there -- rather than skipping ahead to a
+    later bucket that happens to be complete -- is what makes the supervisor's
+    CLOSED-writing ordered rather than opportunistic: a lane's bucket.json gate
+    is granted in order (U5), but nothing stops two adjacent buckets from
+    finishing within the same poll tick, and this must still close them in
+    the right order rather than racing to whichever finished first.
+    """
+    closed: list[int] = []
+    b = first_bucket
+    while b < end_bucket:
+        if is_closed(root, b):
+            closed.append(b)
+            b += 1
+            continue
+        if bucket_complete(root, b, workers, lanes):
+            write_closed(root, b, workers, lanes)
+            closed.append(b)
+            b += 1
+            continue
+        break
+    return tuple(closed)
+
+
+@dataclass(frozen=True)
+class SupervisorConfig:
+    """What :class:`SelfPlaySupervisor` plays, and where (KOM-1240 U2b).
+
+    Args:
+        root: The async-loop root directory -- holds every ``iter_<b>`` the
+            supervisor will ever touch, plus ``selfplay_heartbeat/`` and
+            ``swap_acks/`` (both minted fresh by :meth:`SelfPlaySupervisor.start`).
+        first_bucket: The lowest bucket this supervisor is responsible for.
+            A resumed supervisor passes the same value its predecessor did --
+            :meth:`SelfPlaySupervisor.start` recomputes which of
+            ``[first_bucket, end_bucket)`` are still open from CLOSED markers
+            on disk, so a restarted *process* (not merely a restarted
+            incarnation) converges to the right bucket on its own.
+        end_bucket: One past the highest bucket this supervisor plays.
+        orchestrator: Fan-out and patience, exactly as :func:`run_selfplay`
+            reads it, with two exceptions the bucket path does not use:
+            ``run_seed`` is forwarded positionally into every launch but
+            unused (each bucket's seed comes from its own
+            :class:`~komugi.selfplay.asyncloop.BucketSpec`), and
+            ``shard_root`` is replaced for every incarnation with the open
+            bucket's own ``iter_<b>/shards`` (:func:`bucket_shard_root`).
+
+    Raises:
+        ValueError: If `root` is empty, or `first_bucket`/`end_bucket` do not
+            satisfy ``0 <= first_bucket < end_bucket``.
+    """
+
+    root: str
+    first_bucket: int
+    end_bucket: int
+    orchestrator: OrchestratorConfig
+    child_nice: int = 0
+    """Nice value the monitor thread adopts before launching anything
+    (KOM-1240 U5a). Linux nice is per-thread and inherited across fork/clone,
+    so every self-play server and worker process -- and every thread they
+    later spawn -- starts at nice >= this value, while the trainer thread and
+    anything it spawns (decode threads, gauntlet shards) is untouched. 0 is
+    today's behaviour: no renice."""
+
+    def __post_init__(self) -> None:
+        """Reject an empty root, an empty/inverted bucket range, or a bad nice."""
+        if not self.root:
+            raise ValueError("root must be a non-empty path")
+        if not 0 <= self.first_bucket < self.end_bucket:
+            raise ValueError(
+                f"need 0 <= first_bucket < end_bucket, got "
+                f"{self.first_bucket}, {self.end_bucket}"
+            )
+        if isinstance(self.child_nice, bool) or not 0 <= self.child_nice <= 19:
+            raise ValueError(
+                f"child_nice must be an int in [0, 19], got {self.child_nice!r}"
+            )
+
+
+class SupervisorStatus(NamedTuple):
+    """A non-blocking snapshot of a :class:`SelfPlaySupervisor`'s state.
+
+    Attributes:
+        running: Whether the monitor thread is still alive and working. False
+            after a clean finish, a deliberate :meth:`SelfPlaySupervisor.stop`,
+            or a `fatal` failure -- the three ways the thread ever exits.
+        incarnation: The most recently launched incarnation's index, or ``-1``
+            before :meth:`SelfPlaySupervisor.start` has launched anything (the
+            contract leaves the pre-launch value open; ``-1`` reads as "none
+            yet" rather than colliding with incarnation ``0``).
+        closed: Every bucket this supervisor has closed, ascending.
+        restarts: How many whole-shard restarts have happened.
+        restart_history: One entry per restart, ``"incarnation {i}: {reason}"``.
+        fatal: ``None`` while healthy; the restart-budget message or
+            ``repr(exc)`` of an unexpected failure once the thread has given
+            up. Never set by a deliberate :meth:`SelfPlaySupervisor.stop` --
+            a clean stop is not a crash (contract 3.1: "never writing PAUSED").
+        publish_count: How many checkpoints have been published through this
+            supervisor's one :class:`~komugi.selfplay.asyncloop.PublishCell`
+            (read live off the cell itself, so it stays correct across a
+            server restart with no publish having happened since).
+        ack_dir: Where the hot-swap acks land (``<root>/swap_acks``), or
+            ``""`` before :meth:`SelfPlaySupervisor.start`.
+    """
+
+    running: bool
+    incarnation: int
+    closed: tuple[int, ...]
+    restarts: int
+    restart_history: tuple[str, ...]
+    fatal: str | None
+    publish_count: int
+    ack_dir: str
+
+
+class SelfPlaySupervisor:
+    """Runs the per-lane-bucket async loop's worker/server fleet (KOM-1240 U2b).
+
+    One instance per run: :meth:`start` may be called once, after which a
+    daemon thread owns every :func:`_launch`/:func:`_teardown` call for this
+    supervisor's whole life -- no other code path ever launches or tears down
+    an incarnation, which is what makes :meth:`stop` race-free (see below).
+    :meth:`poll`, :meth:`publish` and :meth:`stop` are the only calls a caller
+    ever makes; :meth:`poll` and :meth:`publish` never block on the monitor
+    thread.
+
+    **Single-owner teardown, not a claimed handoff.** An earlier draft of this
+    class had :meth:`stop` call :func:`_teardown` itself after a bounded wait,
+    which raced the monitor thread's own teardown on the same incarnation
+    (both reading/killing the same live processes). Instead, :meth:`stop` only
+    flips a flag and sets the current incarnation's :class:`StopFlag`; the
+    monitor thread's own poll loop is what notices (within one
+    :data:`_POLL_S` tick) and performs the one teardown call, honouring a
+    bounded "wait up to the drain timeout, then force" window of its own
+    before deciding `drain`. Any exception raised by the monitor loop while a
+    stop is in flight is treated as part of that stop, never as `fatal` --
+    the simplest way to make the design robust to the narrow window between
+    the flag being read and the next blocking call noticing it (the contract
+    does not pin this race, so this is the chosen simplest-safe behaviour).
+
+    Args:
+        model_factory: Module-level callable building the network, exactly as
+            :func:`run_selfplay` wants it (:func:`require_module_level_factory`
+            is enforced here too, at construction, so a bad factory fails
+            before any process is ever spawned).
+        config: Where and what to play.
+        selfplay: How a game is played; passed through to every worker.
+        inference: The seam's shapes and timings.
+
+    Raises:
+        TypeError: If `model_factory` is not module-level.
+        ValueError: If ``inference.shards`` is outside
+            ``[1, config.orchestrator.workers]``, or if the wave width does
+            not fit both configs (:func:`validate_wave_fit`).
+    """
+
+    def __init__(
+        self,
+        model_factory: Callable[[], torch.nn.Module],
+        config: SupervisorConfig,
+        selfplay: SelfPlayConfig,
+        inference: InferenceConfig,
+    ) -> None:
+        """Validate the configuration; spawns nothing until :meth:`start`."""
+        require_module_level_factory(model_factory)
+        if not 1 <= inference.shards <= config.orchestrator.workers:
+            raise ValueError(
+                f"shards={inference.shards} must be between 1 and "
+                f"workers={config.orchestrator.workers}: a shard with no "
+                f"worker sticky to it would start a server nothing ever "
+                f"rings a doorbell for"
+            )
+        validate_wave_fit(selfplay, inference)
+        self._model_factory = model_factory
+        self._config = config
+        self._selfplay = selfplay
+        self._inference = inference
+
+        self._lock = threading.Lock()
+        self._started: bool = False
+        self._stopping: bool = False
+        self._stop_timeout_s: float | None = None
+        self._thread: threading.Thread | None = None
+        self._ctx: BaseContext | None = None
+        self._cell: PublishCell | None = None
+        self._ack_dir: str | None = None
+        self._run_token: str = ""
+        self._incarnation: _Incarnation | None = None
+        self._worker_stop: StopFlag | None = None
+        self._status = SupervisorStatus(
+            running=False,
+            incarnation=-1,
+            closed=(),
+            restarts=0,
+            restart_history=(),
+            fatal=None,
+            publish_count=0,
+            ack_dir="",
+        )
+
+    def _set_status(self, **fields: Any) -> None:
+        """Replace fields of `self._status`. Caller holds `self._lock`."""
+        self._status = self._status._replace(**fields)
+
+    def start(self) -> None:
+        """Begin the run: resume from disk, then launch the monitor thread.
+
+        Allowed once. In order (contract 3.1): :func:`reset_open_buckets`
+        discards every open bucket's partial ``shards/``/``lanes/`` so a
+        restarted *process* replays exactly what a restarted incarnation
+        would have -- incarnation numbering restarts at 0 either way, which
+        is why this must run before the first launch rather than after. Then
+        the heartbeat root is wiped (a dead process's stale mtimes would read
+        as a wedge against a worker that has not even launched yet), one run
+        token is minted, and ONE :class:`PublishCell` is created for this
+        supervisor's entire life -- not inside the monitor loop's launch,
+        which would hand a restarted server a fresh cell at count 0 and
+        silently lose every publish that happened before the restart.
+
+        Raises:
+            RuntimeError: If called more than once.
+        """
+        with self._lock:
+            if self._started:
+                raise RuntimeError(
+                    "SelfPlaySupervisor.start() may be called only once"
+                )
+            self._started = True
+        root = self._config.root
+        reset_open_buckets(root, self._config.first_bucket)
+        heartbeat_root = Path(root) / HEARTBEAT_DIRNAME
+        if heartbeat_root.exists():
+            shutil.rmtree(heartbeat_root)
+        self._run_token = mint_run_token()
+        self._ctx = get_context("spawn")
+        self._cell = PublishCell(self._ctx)
+        self._ack_dir = str(Path(root) / SWAP_ACKS_DIRNAME)
+        with self._lock:
+            self._set_status(running=True, ack_dir=self._ack_dir)
+        thread = threading.Thread(
+            target=self._monitor_loop, name="komugi-selfplay-supervisor", daemon=True
+        )
+        self._thread = thread
+        thread.start()
+
+    def poll(self) -> SupervisorStatus:
+        """Return a non-blocking snapshot of the supervisor's state.
+
+        `publish_count` is read live off the cell (not cached in `_status`),
+        so it is correct even when nothing has changed `_status` itself since
+        the last publish -- e.g. right after a restart, before any new
+        publish has happened.
+        """
+        with self._lock:
+            status = self._status
+            cell = self._cell
+        return status._replace(publish_count=cell.count if cell is not None else 0)
+
+    def publish(self, path: str) -> int:
+        """Publish `path` through this supervisor's one cell; return the count.
+
+        The caller has already set ``os.environ[CHECKPOINT_ENV] = path``
+        (U4's obligation), so a server that restarts after this call still
+        converges to `path` even without a fresh publish. One calling thread
+        only (:class:`~komugi.selfplay.asyncloop.PublishCell`'s own contract).
+
+        Raises:
+            RuntimeError: If called before :meth:`start`.
+        """
+        with self._lock:
+            cell = self._cell
+        if cell is None:
+            raise RuntimeError("SelfPlaySupervisor.publish() called before start()")
+        return cell.publish(path)
+
+    def stop(self, timeout_s: float | None = None) -> None:
+        """Ask the run to stop, and wait for it to actually do so.
+
+        Sets the current incarnation's worker :class:`StopFlag` (if one is
+        live) and a `_stopping` flag the monitor thread checks; the monitor
+        thread -- the ONLY caller of :func:`_teardown` -- is what performs
+        the actual shutdown, bounded by `timeout_s` (or
+        ``config.orchestrator.drain_timeout_s`` if not given): workers that
+        exit on their own within that window get a graceful drain
+        (``drain=True``); workers still alive past it are SIGKILLed
+        (``drain=False``). This call then joins the monitor thread with a
+        generous grace on top of that same window.
+
+        Never writes a PAUSED file and never sets `fatal` (contract 3.1: "the
+        supervisor never writes PAUSED"; a deliberate stop is not a crash).
+
+        Raises:
+            RuntimeError: If called before :meth:`start`, or if the monitor
+                thread does not join in time.
+        """
+        with self._lock:
+            if not self._started:
+                raise RuntimeError("SelfPlaySupervisor.stop() called before start()")
+            self._stop_timeout_s = timeout_s
+            self._stopping = True
+            worker_stop = self._worker_stop
+        if worker_stop is not None:
+            worker_stop.set()
+        thread = self._thread
+        wait_s = (
+            self._config.orchestrator.drain_timeout_s if timeout_s is None else timeout_s
+        )
+        join_wait = wait_s + _KILL_JOIN_S + _POLL_S * 2
+        if thread is not None:
+            thread.join(join_wait)
+            if thread.is_alive():
+                raise RuntimeError(
+                    f"SelfPlaySupervisor.stop(): the monitor thread did not "
+                    f"join within {join_wait:.1f}s"
+                )
+
+    def _monitor_loop(self) -> None:
+        """The supervisor's whole life, run on its one daemon thread.
+
+        Per incarnation: launch at the lowest open bucket, poll every
+        :data:`_POLL_S`, close whatever buckets have become complete (in
+        order -- :func:`_advance_closures`), and tear down on either a finish
+        or a restart reason. A restart reason is checked against the restart
+        budget (:func:`_restart_allowed`) before relaunching; exhausting it is
+        `fatal`. Every worker exiting 0 (whether because `end_bucket` was
+        reached or because :meth:`stop` asked for it) reaches the SAME
+        ``poll.finished`` branch -- what tells them apart is the `_stopping`
+        flag, checked right after teardown, before deciding whether to
+        relaunch.
+        """
+        config = self._config
+        root = config.root
+        end_bucket = config.end_bucket
+        first_bucket = config.first_bucket
+        orchestrator = config.orchestrator
+        lanes = self._selfplay.games_in_flight
+        i = 0
+        restart_times: list[float] = []
+        restart_history: list[str] = []
+        fatal: str | None = None
+        try:
+            _renice_current_thread(config.child_nice)
+            start = _lowest_open_bucket(root, first_bucket, end_bucket)
+            while start < end_bucket:
+                with self._lock:
+                    if self._stopping:
+                        return
+                assert self._ctx is not None  # set by start() before this thread runs
+                worker_stop = StopFlag(self._ctx)
+                plan = BucketPlan(
+                    root=root,
+                    start_bucket=start,
+                    end_bucket=end_bucket,
+                    heartbeat_root=str(Path(root) / HEARTBEAT_DIRNAME / f"i{i}"),
+                )
+                orch = replace(
+                    orchestrator, shard_root=str(bucket_shard_root(root, start))
+                )
+                incarnation = _launch(
+                    self._model_factory,
+                    i,
+                    orch,
+                    self._selfplay,
+                    self._inference,
+                    self._run_token,
+                    bucket_plan=plan,
+                    worker_stop=worker_stop,
+                    swap_cell=self._cell,
+                    ack_dir=self._ack_dir,
+                )
+                with self._lock:
+                    self._incarnation = incarnation
+                    self._worker_stop = worker_stop
+                    self._set_status(incarnation=i)
+
+                reason: str | None = None
+                stop_deadline: float | None = None
+                while True:
+                    with self._lock:
+                        stopping_now = self._stopping
+                        stop_timeout = self._stop_timeout_s
+                    if stopping_now and stop_deadline is None:
+                        wait_s = (
+                            orchestrator.drain_timeout_s
+                            if stop_timeout is None
+                            else stop_timeout
+                        )
+                        stop_deadline = time.monotonic() + wait_s
+                    poll = _poll_shard(incarnation, orch)
+                    closed = _advance_closures(
+                        root, first_bucket, end_bucket, orchestrator.workers, lanes
+                    )
+                    with self._lock:
+                        self._set_status(closed=closed)
+                    if poll.finished:
+                        reason = None
+                        break
+                    if poll.restart_reason is not None:
+                        reason = poll.restart_reason
+                        break
+                    if stop_deadline is not None and time.monotonic() >= stop_deadline:
+                        reason = (
+                            "SelfPlaySupervisor.stop(): workers did not exit "
+                            "before the drain window; killed"
+                        )
+                        break
+                    time.sleep(_POLL_S)
+
+                _teardown(incarnation, orch, drain=reason is None)
+                with self._lock:
+                    self._incarnation = None
+                    self._worker_stop = None
+                    stopping_now = self._stopping
+                if stopping_now:
+                    return
+                if reason is None:
+                    start = _lowest_open_bucket(root, first_bucket, end_bucket)
+                    continue
+
+                now = time.time()
+                restart_history.append(f"incarnation {i}: {reason}")
+                with self._lock:
+                    self._set_status(restart_history=tuple(restart_history))
+                if not _restart_allowed(
+                    restart_times,
+                    now,
+                    orchestrator.restart_window_s,
+                    orchestrator.max_shard_restarts,
+                ):
+                    fatal = (
+                        f"restart budget exhausted (max_shard_restarts="
+                        f"{orchestrator.max_shard_restarts} within "
+                        f"{orchestrator.restart_window_s}s); last reason: {reason}"
+                    )
+                    break
+                restart_times.append(now)
+                i += 1
+                with self._lock:
+                    self._set_status(restarts=len(restart_times))
+                start = _lowest_open_bucket(root, first_bucket, end_bucket)
+        except BaseException as exc:  # noqa: BLE001 -- recorded, not swallowed
+            with self._lock:
+                was_stopping: bool = self._stopping
+                live_incarnation = self._incarnation
+                self._incarnation = None
+                self._worker_stop = None
+            if live_incarnation is not None:
+                with contextlib.suppress(Exception):
+                    _teardown(live_incarnation, orchestrator, drain=False)
+            if not was_stopping:
+                fatal = repr(exc)
+        finally:
+            with self._lock:
+                self._set_status(
+                    running=False,
+                    fatal=fatal,
+                    restart_history=tuple(restart_history),
+                    restarts=len(restart_times),
+                )
+
+
 def run_selfplay(
     model_factory: Callable[[], torch.nn.Module],
     orchestrator: OrchestratorConfig,
     selfplay: SelfPlayConfig,
     inference: InferenceConfig,
 ) -> RunSummary:
-    """Run one self-play shard to completion and report what it produced.
+    """Run one self-play shard set to completion and report what it produced.
 
     The loop of design D2/D10, in full: create fresh directories and fresh
-    segments, spawn one :func:`~komugi.selfplay.inference.serve_shard` process
-    and ``workers`` :func:`~komugi.selfplay.worker.worker_main` processes,
-    monitor them every :data:`_POLL_S` seconds, and restart the **whole shard**
-    on any worker death -- the module docstring lists the obligations and
-    :func:`_poll_shard` enforces them.
+    segments, spawn ``inference.shards``
+    :func:`~komugi.selfplay.inference.serve_shard` processes (one per server
+    shard, KOM-1233 U3, sticky by :func:`shard_of`) and ``workers``
+    :func:`~komugi.selfplay.worker.worker_main` processes, monitor them every
+    :data:`_POLL_S` seconds, and restart the **whole shard set** on any worker
+    death -- the module docstring lists the obligations and :func:`_poll_shard`
+    enforces them.
 
     ``selfplay.games_in_flight`` decides how many games each worker plays at
     once (KOM-040 b1), and the only thing that changes up here is arithmetic:
@@ -1075,19 +1889,20 @@ def run_selfplay(
 
     Raises:
         TypeError: If `model_factory` is not module-level (design F18).
-        NotImplementedError: If ``inference.shards > 1``.
-        RuntimeError: If the server dies, if a restart budget is exhausted, or
+        ValueError: If ``inference.shards`` is outside ``[1, orchestrator.workers]``
+            (design section 5): a shard with no worker would start a server
+            nothing ever rings a doorbell for.
+        RuntimeError: If any server dies, if a restart budget is exhausted, or
             if a child survives SIGKILL.
     """
     require_module_level_factory(model_factory)
-    if inference.shards > 1:
-        raise NotImplementedError(
-            f"shards={inference.shards}: P0a runs a single server shard. Serving "
-            f"more than one shard needs the dynamic worker registration with "
-            f"generation counters that design D2/Q4 pre-registers as the P1 "
-            f"ticket -- without it a restarted worker cannot reach any running "
-            f"server, and a sticky worker->shard map would still be required to "
-            f"keep response_seq single-writer (design D3)"
+    if not 1 <= inference.shards <= orchestrator.workers:
+        raise ValueError(
+            f"shards={inference.shards} must be between 1 and "
+            f"workers={orchestrator.workers}: a shard with no worker sticky to "
+            f"it (design section 5, shard_of(worker_id, shards) = worker_id % "
+            f"shards) would start a server that nothing ever rings a doorbell "
+            f"for"
         )
 
     shard_dirs: list[str] = []

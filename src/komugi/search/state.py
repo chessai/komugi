@@ -271,3 +271,47 @@ the one its own public seams are documented with. Import the one whose module
 you are working in, and read a bare ``WaveEvaluator`` in a diff as ambiguous
 until you have checked the import.
 """
+
+
+MaskedAnyEvaluator = Callable[
+    [SearchState, npt.NDArray[np.bool_] | None], EvalAnswer
+]
+"""An :data:`AnyEvaluator` that also takes the leaf's precomputed legal mask.
+
+KOM-1223 unit 3a (legal set once per leaf): by the time
+:meth:`~komugi.search.gumbel.GumbelSearch._make_node` evaluates a leaf, it has
+already computed that leaf's mask (to build the :class:`_Node`), and
+``komugi.selfplay.adapter``'s evaluators otherwise call
+:meth:`SearchState.legal_mask` a second time on the same leaf to build the
+observation's legal row. The second, optional parameter lets the search hand
+that mask over instead -- ``None`` means "not supplied", and an evaluator given
+``None`` computes it exactly as it always has.
+
+This is **not** a wider :data:`AnyEvaluator`: that alias, and
+:data:`Evaluator`/:data:`WdlEvaluator`, are unchanged, because every existing
+single-argument evaluator (every test stub, the arena, the gauntlet, the
+anchor server) must keep satisfying them without being forced to accept an
+argument it never asked for -- adding the parameter to those aliases directly
+would make every such callable a mypy error at its construction site. The
+search instead detects, once per instance, whether the evaluator it was given
+declares this second parameter (by name, via `inspect.signature`), and calls
+through this wider type only then; every other evaluator is called exactly as
+before. ``komugi.selfplay.adapter.make_evaluator``'s closures are the only
+production implementation.
+"""
+
+
+MaskedAnyWaveEvaluator = Callable[
+    [Sequence[SearchState], Sequence[npt.NDArray[np.bool_] | None] | None],
+    Sequence[EvalAnswer],
+]
+"""The wave counterpart of :data:`MaskedAnyEvaluator`.
+
+``masks``, when given, is positionally aligned with ``states`` exactly as the
+answers are -- entry ``i`` is the leaf mask :meth:`GumbelSearch._run_one_wave`
+already computed for ``states[i]``. ``None`` (the whole sequence, or any entry
+of it) means "not supplied"; an evaluator that receives it falls back to
+:meth:`SearchState.legal_mask` for that leaf, same as
+:data:`MaskedAnyEvaluator`. Detected and dispatched to the same way, never
+widening :data:`AnyWaveEvaluator` itself.
+"""

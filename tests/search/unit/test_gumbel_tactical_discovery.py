@@ -399,10 +399,11 @@ class _BackupLog:
         def spy(path: list[tuple[_GumbelNode, int]], leaf: _GumbelNode) -> None:
             """Record the root edge's change, then back up for real."""
             root, edge = path[0]
-            before = float(root.child_value_sums[edge])
+            local_edge = root._local[edge]
+            before = float(root.child_value_sums_c[local_edge])
             inner(path, leaf)
             self.entries.append(
-                (edge, float(root.child_value_sums[edge]) - before)
+                (edge, float(root.child_value_sums_c[local_edge]) - before)
             )
 
         monkeypatch.setattr(gumbel, "_backup", spy)
@@ -435,8 +436,8 @@ class _SurveySpy(GumbelSearch):
         """Snapshot the post-survey tree, then run the real halving."""
         self.root = root
         self.candidate_count = len(survivors)
-        self.post_survey_visits = root.child_visits.copy()
-        self.post_survey_sums = root.child_value_sums.copy()
+        self.post_survey_visits = root.dense_child_visits()
+        self.post_survey_sums = root.dense_child_value_sums()
         self.mark = 0 if self.log is None else len(self.log.entries)
         return super()._sequential_halving(root, root_state, survivors, gumbel)
 

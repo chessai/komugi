@@ -55,6 +55,7 @@ MYPYPATH=src python -m mypy.stubtest \
   komugi.engine.cyboard \
   komugi.engine.cymovegen \
   komugi.engine.cyengine \
+  komugi.engine.cyobservation \
   --allowlist ci/stubtest_allowlist.txt \
   --ignore-unused-allowlist
 

@@ -47,6 +47,18 @@ cdef int MT_BETRAY  = 3
 cdef int MT_ARATA   = 4
 
 # ---------------------------------------------------------------------------
+# Rules profile — duplicated from cymovegen (D2: no cross-module cimport).
+# ---------------------------------------------------------------------------
+
+cdef int _RULES_LEGACY = 0
+cdef int _RULES_LIGUNGI = 1
+cdef int _RULES_LIGUNGI_PSEUDO = 2
+
+RULES_LEGACY = _RULES_LEGACY
+RULES_LIGUNGI = _RULES_LIGUNGI
+RULES_LIGUNGI_PSEUDO = _RULES_LIGUNGI_PSEUDO
+
+# ---------------------------------------------------------------------------
 # Inline helpers
 # ---------------------------------------------------------------------------
 
@@ -292,6 +304,107 @@ def apply_move(Board b, dict move):
 
 
 # ---------------------------------------------------------------------------
+# undo_move — invert apply_move given a snapshot taken immediately before it
+# ran (KOM-1223 unit 2b, design section 5b). apply_move's body above touches
+# only the origin/destination cell columns, the hand slots named below, and
+# the four scalars; snapshot_before_move reads exactly those fields back off
+# *move* the same way apply_move does, so the two stay in lockstep by
+# construction.
+# ---------------------------------------------------------------------------
+
+cpdef tuple snapshot_before_move(Board b, dict move):
+    """Snapshot of every field ``apply_move(b, move)`` can touch, taken
+    BEFORE ``apply_move`` runs. ``undo_move`` inverts exactly this call.
+
+    Bounded by construction (never a board copy): the origin and
+    destination towers -- captures/conversions/placement in apply_move all
+    land on one of those two squares -- and the hand slots this move's own
+    type can write (none for route/tsuke/capture; the captured types' and,
+    for arata, the placed type's hand count), plus ``b.turn``,
+    ``b.move_number``, ``b.draft_w``, ``b.draft_b``.
+    """
+    cdef int move_type = move["move_type"]
+    cdef int piece_color = move["color"]
+    cdef int piece_ti = move["piece_type_index"]
+    cdef int from_r = move["from_r"]
+    cdef int from_f = move["from_f"]
+    cdef int to_r = move["to_r"]
+    cdef int to_f = move["to_f"]
+    cdef list captured = move["captured"]
+    cdef tuple origin_cells
+    cdef dict hand_snapshot = {}
+    cdef int cap_ti
+
+    if from_r >= 0:
+        origin_cells = (
+            b.cells[from_r, from_f, 0],
+            b.cells[from_r, from_f, 1],
+            b.cells[from_r, from_f, 2],
+        )
+    else:
+        origin_cells = None
+
+    cdef tuple dest_cells = (
+        b.cells[to_r, to_f, 0],
+        b.cells[to_r, to_f, 1],
+        b.cells[to_r, to_f, 2],
+    )
+
+    if move_type == MT_BETRAY:
+        for cap in captured:
+            cap_ti = cap[0]
+            hand_snapshot[cap_ti] = b.hand[cap_ti, piece_color]
+    elif move_type == MT_ARATA:
+        hand_snapshot[piece_ti] = b.hand[piece_ti, piece_color]
+        if captured:
+            for cap in captured:
+                cap_ti = cap[0]
+                hand_snapshot[cap_ti] = b.hand[cap_ti, piece_color]
+
+    return (
+        origin_cells, dest_cells, hand_snapshot,
+        piece_color, from_r, from_f, to_r, to_f,
+        (b.turn, b.move_number, b.draft_w, b.draft_b),
+    )
+
+
+cpdef void undo_move(Board b, dict move, tuple saved):
+    """Invert ``apply_move(b, move)``, given *saved* -- the tuple
+    :func:`snapshot_before_move` returned immediately before ``apply_move``
+    ran. Restores the touched cells, hand entries and the four scalars
+    byte-for-byte; *move* is read only to know which hand slots were
+    touched (``saved`` already carries their pre-move values).
+    """
+    cdef tuple origin_cells = saved[0]
+    cdef tuple dest_cells = saved[1]
+    cdef dict hand_snapshot = saved[2]
+    cdef int piece_color = saved[3]
+    cdef int from_r = saved[4]
+    cdef int from_f = saved[5]
+    cdef int to_r = saved[6]
+    cdef int to_f = saved[7]
+    cdef tuple scalars = saved[8]
+    cdef int cap_ti, val
+
+    if origin_cells is not None:
+        b.cells[from_r, from_f, 0] = origin_cells[0]
+        b.cells[from_r, from_f, 1] = origin_cells[1]
+        b.cells[from_r, from_f, 2] = origin_cells[2]
+
+    b.cells[to_r, to_f, 0] = dest_cells[0]
+    b.cells[to_r, to_f, 1] = dest_cells[1]
+    b.cells[to_r, to_f, 2] = dest_cells[2]
+
+    for cap_ti, val in hand_snapshot.items():
+        b.hand[cap_ti, piece_color] = val
+
+    b.turn = scalars[0]
+    b.move_number = scalars[1]
+    b.draft_w = scalars[2]
+    b.draft_b = scalars[3]
+
+
+# ---------------------------------------------------------------------------
 # Direction + probe tables (duplicated from cymovegen — cdef functions there
 # are not accessible via cimport since cymovegen.pxd doesn't export them)
 # ---------------------------------------------------------------------------
@@ -361,12 +474,15 @@ cdef list _get_available_squares(
     int origin_color,
     int origin_tier,
     int length,
+    int rules,
 ):
     cdef list available = []
     cdef int ry, rx, code, ti, col, tier
     cdef int fy, fx, step
     cdef int side, wing_rank, wing_file, wing_code, wing_tier
     cdef int moving_forward
+    cdef int m, chk_y, chk_x
+    cdef bint diag_blocked
 
     # Archer diagonal wing check.
     if origin_ti == ARCHER and abs(dy) == 1 and abs(dx) == 1:
@@ -404,6 +520,22 @@ cdef list _get_available_squares(
     while step < length:
         if fx < 1 or fx > 9 or fy < 1 or fy > 9:
             break
+
+        # LIGUNGI rule (2): see cymovegen._get_available_squares — duplicated
+        # here since cyengine keeps its own copy (D2: no cross-module cimport).
+        if (rules != _RULES_LEGACY and origin_ti == ARCHER
+                and abs(dy) == 1 and abs(dx) == 1 and step >= 1):
+            diag_blocked = False
+            for m in range(2, step + 2):
+                chk_y = py + m * dy
+                chk_x = px + m * dx
+                if 1 <= chk_y <= 9 and 1 <= chk_x <= 9:
+                    if _board_height(b, chk_y, chk_x) > origin_tier:
+                        diag_blocked = True
+                        break
+            if diag_blocked:
+                break
+
         code = _board_top_code(b, fy, fx)
         if code != 0:
             tier = _board_height(b, fy, fx)
@@ -430,7 +562,7 @@ cdef list _get_available_squares(
 # Attack / check detection — port of move_gen._get_attacked_squares etc.
 # ---------------------------------------------------------------------------
 
-cdef list _get_attacked_squares(Board b, int py, int px):
+cdef list _get_attacked_squares(Board b, int py, int px, int rules):
     """Return all squares attacked by the piece on top of (py, px) [1-based]."""
     cdef int top_code = _board_top_code(b, py, px)
     if top_code == 0:
@@ -467,12 +599,13 @@ cdef list _get_attacked_squares(Board b, int py, int px):
 
         attacked.extend(
             _get_available_squares(b, dy, dx, sy, sx, py, px,
-                                   pc_ti, pc_color, pc_tier, length)
+                                   pc_ti, pc_color, pc_tier, length, rules)
         )
     return attacked
 
 
-cdef bint _is_square_attacked(Board b, int target_rank, int target_file, int by_color):
+cdef bint _is_square_attacked(Board b, int target_rank, int target_file,
+                               int by_color, int rules):
     """Return True if (target_rank, target_file) is attacked by any piece of by_color."""
     cdef int i, rank, file_
     cdef int top_code
@@ -486,14 +619,14 @@ cdef bint _is_square_attacked(Board b, int target_rank, int target_file, int by_
             continue
         if _color(top_code) != by_color:
             continue
-        attacked = _get_attacked_squares(b, rank, file_)
+        attacked = _get_attacked_squares(b, rank, file_, rules)
         for sq in attacked:
             if sq[0] == target_rank and sq[1] == target_file:
                 return True
     return False
 
 
-cdef bint _in_check(Board b, int color):
+cdef bint _in_check(Board b, int color, int rules):
     """Return True if *color*'s marshal is in check."""
     cdef int opposite = 1 - color
     cdef int i, rank, file_, top_code
@@ -503,14 +636,22 @@ cdef bint _in_check(Board b, int color):
         file_ = _SQUARES[i][1]
         top_code = _board_top_code(b, rank, file_)
         if top_code != 0 and _type_index(top_code) == MARSHAL and _color(top_code) == color:
-            return _is_square_attacked(b, rank, file_, opposite)
+            return _is_square_attacked(b, rank, file_, opposite, rules)
 
     return False
 
 
-def in_check(Board b, int color):
-    """Public: Return True if *color*'s (0=w, 1=b) marshal is in check."""
-    return _in_check(b, color)
+def in_check(Board b, int color, int rules=0):
+    """Public: Return True if *color*'s (0=w, 1=b) marshal is in check.
+
+    *rules* is RULES_LEGACY (0, default), RULES_LIGUNGI (1) or
+    RULES_LIGUNGI_PSEUDO (2).  This stays the list-based slow oracle for
+    EVERY rules value (docs/design/training-rules-ligungi.md D2) — it is
+    never routed to a fast in-check path.
+    """
+    if rules < _RULES_LEGACY or rules > _RULES_LIGUNGI_PSEUDO:
+        raise ValueError(f"unknown rules value: {rules!r} (expected 0, 1 or 2)")
+    return _in_check(b, color, rules)
 
 
 # ---------------------------------------------------------------------------
@@ -551,7 +692,7 @@ cdef bint _has_escaping_move(Board b):
     for mv in all_moves:
         copy = b.copy()
         apply_move(copy, mv)
-        if _marshal_captured(copy) or not _in_check(copy, mover):
+        if _marshal_captured(copy) or not _in_check(copy, mover, _RULES_LEGACY):
             return True
     return False
 
@@ -562,7 +703,7 @@ def is_checkmate(Board b):
         return False
     if _marshal_captured(b):
         return False
-    return _in_check(b, b.turn) and not _has_escaping_move(b)
+    return _in_check(b, b.turn, _RULES_LEGACY) and not _has_escaping_move(b)
 
 
 def is_stalemate(Board b):
@@ -571,7 +712,7 @@ def is_stalemate(Board b):
         return False
     if _marshal_captured(b):
         return False
-    return not _in_check(b, b.turn) and not _has_escaping_move(b)
+    return not _in_check(b, b.turn, _RULES_LEGACY) and not _has_escaping_move(b)
 
 
 # ---------------------------------------------------------------------------

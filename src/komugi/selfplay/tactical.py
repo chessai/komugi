@@ -26,14 +26,28 @@ A **buried** marshal counts: ``cymovegen`` records ``captured`` as *all* enemy
 pieces in the destination tower (``cymovegen.pyx:663-668``), so a capture of a
 tower whose top is some other enemy piece but which hides a 帥 underneath is a
 candidate, and is found by scanning that list rather than only its top entry.
+
+**The short-circuit (KOM-1137).** Before generating any move, the provider
+returns ``()`` when the enemy has exactly one 帥 on the board, that 帥 is a
+tower top, and ``cyengine.in_check(board, 1 - board.turn)`` (LEGACY reach) says
+it is not attacked. A capture of a top marshal is an attack on it, and LEGACY
+reach contains LIGUNGI reach, so nothing is lost under either profile. Every
+other position -- a buried marshal (the clause above), several or no enemy
+marshals (FEN-only states ``in_check`` would read only the first of) -- takes
+the full movegen path, so the output is byte-identical to the unshortened
+provider.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 from komugi.engine.action_encoding import ACTION_SIZE, encode_cython_move
+from komugi.engine.cyboard import make_code
+from komugi.engine.cyengine import in_check
 from komugi.engine.cymovegen import generate_all_moves
 from komugi.search.state import SearchState
 from komugi.selfplay.adapter import GameState
@@ -51,6 +65,24 @@ _A0_WIDTH: int = 6561
 
 #: The three slots of ``GameState.absolute_outcome`` -- ``[white, black, draw]``.
 _OUTCOME_WIDTH: int = 3
+
+
+def _enemy_marshal_unattacked_top(board: Any) -> bool:
+    """True iff no move of the side to move can capture an enemy 帥 (KOM-1137).
+
+    Holds only when the enemy has exactly one 帥, it tops its tower, and
+    ``in_check`` (LEGACY reach) finds it unattacked; any other shape answers
+    ``False`` so the caller runs the full movegen pass.
+    """
+    enemy = 1 - int(board.turn)
+    cells: npt.NDArray[np.int8] = np.asarray(board.cells_arr)
+    found = np.argwhere(cells == make_code(_MARSHAL_TYPE_INDEX, enemy))
+    if found.shape[0] != 1:
+        return False
+    rank, file_, tier = (int(index) for index in found[0])
+    if int(board.height(rank, file_)) != tier + 1:
+        return False
+    return not bool(in_check(board, enemy))
 
 
 class GameMarshalCaptureProvider:
@@ -97,6 +129,8 @@ class GameMarshalCaptureProvider:
         # `_board` because `Game` publishes no board accessor; the same private
         # read the engine's own tests make (``tests/rules/fixtures.board_of``).
         board = game_state.game._board  # noqa: SLF001
+        if _enemy_marshal_unattacked_top(board):
+            return ()
         candidates: set[int] = set()
         for record in generate_all_moves(board):
             if int(record["move_type"]) != _MT_CAPTURE:

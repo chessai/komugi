@@ -326,6 +326,7 @@ def _terminal_child(value: float) -> gumbel._Node:
         value=value,
         legal=np.zeros(_PURE_WIDTH, dtype=np.bool_),
         logits=np.zeros(_PURE_WIDTH, dtype=np.float32),
+        sum_buf=np.zeros(_PURE_WIDTH, dtype=np.float64),
     )
 
 
@@ -345,14 +346,18 @@ def _pure_root(refuted_edges: tuple[int, ...]) -> gumbel._Node:
         value=0.0,
         legal=legal,
         logits=np.zeros(_PURE_WIDTH, dtype=np.float32),
+        sum_buf=np.zeros(_PURE_WIDTH, dtype=np.float64),
     )
-    root.child_visits[:3] = 4
-    root.child_value_sums[:3] = 0.0
+    # The three offered edges are actions 0, 1, 2 -- the lowest ids, so their
+    # compact index equals their global action id (`legal_actions == [0, 1, 2]`)
+    # and `child_visits_c[:3]`/`child_value_sums_c[:3]` address them directly.
+    root.child_visits_c[:3] = 4
+    root.child_value_sums_c[:3] = 0.0
     for action in refuted_edges:
         # A terminal win for the mover *there* -- the opponent -- so the edge is
         # exactly -1 once mapped back into the root's frame.
         root.children[action] = _terminal_child(1.0)
-        root.child_value_sums[action] = -4.0
+        root.child_value_sums_c[root._local[action]] = -4.0
     return root
 
 

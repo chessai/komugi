@@ -285,74 +285,22 @@ def observation_from_cyboard(
     * *progress_plies* — plies since the last capture, betrayal or arata.
       Defaults to 0, which is also what a FEN implies: the six FEN fields
       carry no no-progress counter.
+
+    Thin dispatcher (KOM-1223 unit 4, design section 7): the body is
+    ``cyobservation.observation_from_cyboard_cy``, a cell-for-cell
+    transliteration of this function onto ``cyboard.Board``'s typed
+    memoryviews. ``-1`` sentinels stand in for this function's ``None``
+    defaults, since a ``cpdef``'s argument types are fixed at compile time.
     """
-    obs = np.zeros((_TOTAL_PLANES, _BOARD_H, _BOARD_W), dtype=np.float32)
+    from komugi.engine.cyobservation import observation_from_cyboard_cy
 
-    cells = board.cells_arr  # int8 (9, 9, 3)
-    hand = board.hand_arr    # int32 (14, 2)
-
-    # --- Occupancy planes (0..83) -------------------------------------------
-    for r in range(_BOARD_H):
-        for f in range(_BOARD_W):
-            j = 8 - f  # file_idx in observation space (matches pure-Python board layout)
-            for t in range(3):
-                code = int(cells[r, f, t])
-                if code == 0:
-                    continue
-                ti = (code - 1) >> 1
-                ci = (code - 1) & 1
-                tier = t + 1  # 1-based
-                plane = ti * 6 + (tier - 1) * 2 + ci
-                obs[plane, r, j] = 1.0
-
-    # --- Hand planes (84..111) ----------------------------------------------
-    for ti in range(14):
-        for ci in range(2):
-            cnt = int(hand[ti, ci])
-            if cnt <= 0:
-                continue
-            mc = _MAX_COUNT_BY_IDX[ti]
-            val = cnt / mc
-            plane = _OCCUPANCY_PLANES + ti * 2 + ci
-            obs[plane, :, :] = val
-
-    # --- Drafting-rights planes (112, 113) ----------------------------------
-    if board.draft_w:
-        obs[112, :, :] = 1.0
-    if board.draft_b:
-        obs[113, :, :] = 1.0
-
-    # --- Side-to-move plane (114) -------------------------------------------
-    if board.turn == 1:  # black
-        obs[114, :, :] = 1.0
-
-    # --- Turn-clock plane (115) ---------------------------------------------
-    if plies is None:
-        plies = _plies_from_move_number(board.move_number, board.turn)
-    obs[115, :, :] = min(plies, MAX_TURNS) / MAX_TURNS
-
-    # --- Repetition threshold planes (116, 117) -----------------------------
-    count = 1 if repetition_count is None else repetition_count
-    obs[116, :, :] = 1.0 if count >= 2 else 0.0
-    obs[117, :, :] = 1.0 if count >= 3 else 0.0
-
-    # --- Last-move planes (118, 119) ----------------------------------------
-    # ``s = r * 9 + (8 - f)`` is BOTH the action encoding's square index and
-    # the row-major flat index of an observation plane under the ``j = 8 - f``
-    # convention above, so the squares need no translation here.
-    if last_move is not None:
-        from_sq, from_tier, to_sq, to_tier = last_move
-        if from_sq >= 0:
-            obs[_PLANE_LAST_MOVE_FROM].reshape(81)[from_sq] = from_tier / _MAX_TIER
-        obs[_PLANE_LAST_MOVE_TO].reshape(81)[to_sq] = to_tier / _MAX_TIER
-
-    # --- Progress-clock plane (120) -----------------------------------------
-    obs[_PLANE_PROGRESS, :, :] = min(progress_plies, MAX_TURNS) / MAX_TURNS
-
-    # --- Reserved planes (121..127) -----------------------------------------
-    # Left at their allocation value, 0.0.
-
-    return obs
+    return observation_from_cyboard_cy(
+        board,
+        repetition_count=-1 if repetition_count is None else repetition_count,
+        plies=-1 if plies is None else plies,
+        last_move=last_move,
+        progress_plies=progress_plies,
+    )
 
 
 # ---------------------------------------------------------------------------

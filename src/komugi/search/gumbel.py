@@ -214,20 +214,49 @@ row** -- a verified candidate is either non-terminal (nothing attached) or
 terminal (read off the game) -- so the row bounds below are untouched and only
 the transition bound grows, to ``num_legal + 2K``.
 
+``discovery_mode = "root_win_v2"`` (KOM-1321) runs the ``root_win_v1`` survey
+and then, once per search, after sequential halving and the proof decision, an
+exhaustive **reply refutation** of the move the search is about to play
+(:meth:`GumbelSearch._refute_decision`). That edge is replayed on a clone, and
+EVERY legal reply is probed. A reply that ends the game won by the opponent
+(stack, drop or quiet mate alike) refutes it. A refuted edge enters the proof
+layer as the exact interval ``(-1, -1)`` overlaid on the tree's bounds, and the
+unchanged KOM-221 rule picks again. Refuting ``e`` only lowers ``U(e)``, and
+``L(e)`` was already ``-1``, so no other edge's admissibility or score moves.
+Repeating until the decision survives therefore picks the same move an eager
+filter would. If every offered edge ends up refuted or tree-lost, the v1
+decision and target stand verbatim (``"all_lost"``). In the draft, only a
+decision after which both drafts are closed is scanned, and any other drafting
+decision is ``"draft_skipped"``. The pass reads the finished tree: it spends no
+network row, attaches no node and backs nothing up, so both schedules return
+the same result under it. It is capped at :data:`REFUTATION_TRANSITION_CAP`
+(20,000) counted transitions per search: one per root clone/play and one per
+reply probe. A decision that is not refuted typically costs ``1 + R_d``, where
+``R_d`` is the played child's legal reply count: 3 on the engine-free toy
+fixture, about 63-64 on the REFUTE_STACK regression children, 343 after an
+early Black finish, up to 836. At ~0.21 ms per transition that is well under
+200 ms; the full cap is about 4.2 s. The tree is resolved once per search: the
+proof decision and every refutation re-choice share one :func:`_proof_tables`.
+An already all-lost tree is ``"all_lost"`` before any scan, at no cost.
+
 The survey is rules work plus at most ``K = min(m, num_legal)`` evaluations: it
 costs at most ``2K`` extra simulations, at most ``1 + K`` provider calls and at
 most ``K`` network rows, and sequential halving afterwards still spends exactly
 ``n`` ordinary simulations. The survey **proves** nothing by itself -- a
 provider is allowed false positives -- it only attaches terminal evidence; the
 proof layer (``proof_mode``, KOM-221) is what turns that evidence into an
-excluded action or a played win, which is why discovery requires it. Everything
-goes through the scalar :meth:`GumbelSearch._make_node` seam, so a wave-scheduled
-search and a sequential one produce the same tree and the same result.
+excluded action or a played win, which is why discovery requires it. With no
+wave evaluator everything goes through the scalar :meth:`GumbelSearch._make_node`
+seam; with one, the initial candidates that need the network are sent as one
+wave (KOM-1237) instead of one round trip each. Either way the search produces
+the same tree and the same result.
 """
 
 from __future__ import annotations
 
+import inspect
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal, cast
 
@@ -238,12 +267,15 @@ from komugi.search.modes import (
     SearchAlgorithmIdentity,
     search_algorithm_identity,
     validate_search_modes,
+    validate_virtual_loss_batch,
 )
 from komugi.search.proofs import root_edge_bounds
 from komugi.search.state import (
     AnyEvaluator,
     AnyWaveEvaluator,
     EvalAnswer,
+    MaskedAnyEvaluator,
+    MaskedAnyWaveEvaluator,
     SearchState,
     WdlAnswer,
 )
@@ -321,11 +353,20 @@ class GumbelConfig:
             bit: no provider is consulted and one is refused at construction.
             ``"root_marshal_v1"`` runs the bounded tactical survey of KOM-220
             and ``"root_win_v1"`` the same survey with an exhaustive root scan
-            (KOM-234; both are described in the module docstring). Either one
-            **requires** a
+            (KOM-234). ``"root_win_v2"`` adds, after the search, the exhaustive
+            reply refutation of the decision (KOM-1321). All three are
+            described in the module docstring. Each one **requires** a
             :class:`~komugi.search.tactical.TacticalProvider`, which
             :class:`GumbelSearch` refuses to run without rather than record a
             mode that silently did nothing. Requires ``proof_mode != "off"``.
+        virtual_loss_batch: Per-search leaf-batching width ``B`` (KOM-1224).
+            ``0``, the default, is the search exactly as it was, bit for bit:
+            no overlay exists and :meth:`GumbelSearch.search` runs today's
+            wave schedule. A nonzero value must be ``>= 2`` (one-at-a-time
+            batching is not a second algorithm) and names the per-search
+            identity token (``search_algorithm_identity``). Unit 1 of KOM-1224
+            refuses any nonzero value at :class:`GumbelSearch` construction --
+            the overlay itself lands in unit 2.
     """
 
     num_actions: int
@@ -337,6 +378,7 @@ class GumbelConfig:
     gumbel_scale: float = 1.0
     proof_mode: str = "off"
     discovery_mode: str = "off"
+    virtual_loss_batch: int = 0
 
     def __post_init__(self) -> None:
         """Reject configurations that cannot describe a search."""
@@ -373,6 +415,9 @@ class GumbelConfig:
         # string, or a discovery layer with no proof layer to consume it, is a
         # config that names no algorithm (KOM-221).
         validate_search_modes(self.proof_mode, self.discovery_mode)
+        # Same rule, same validator, in all three places it is checked
+        # (KOM-1224 design §5, F15).
+        validate_virtual_loss_batch(self.virtual_loss_batch)
 
 
 RescueScope = Literal["none", "original_candidates", "full_root"]
@@ -383,6 +428,21 @@ the legacy one. ``"original_candidates"`` -- the survivor was refuted and an
 *eliminated* initial candidate was played in its place. ``"full_root"`` -- no
 initial candidate was admissible either, so the choice ranged over every
 admissible root edge.
+"""
+
+RefutationStatus = Literal[
+    "off",
+    "bypassed_forced_root",
+    "bypassed_n0",
+    "cleared",
+    "no_reply",
+    "draft_skipped",
+    "all_lost",
+    "truncated",
+]
+"""The ``root_win_v2`` refutation pass's verdict vocabulary (KOM-1321).
+
+See :attr:`SearchDiagnostics.refutation_status` for what each value means.
 """
 
 
@@ -424,11 +484,13 @@ class SearchDiagnostics:
         provider_calls: Calls to ``candidate_actions``. At most ``1 + K``: one
             at the root, one per initial candidate with a non-terminal child.
             ``validate_state`` is not a call in this sense -- it is wiring.
-            Under ``root_win_v1`` the root call is not made, so the bound is
-            ``K``.
+            Under ``root_win_v1`` and ``root_win_v2`` the root call is not
+            made, so the bound is ``K``.
         candidate_verification_transitions: ``clone``/``play`` pairs spent
             verifying a root candidate or a reply. Rules work only: none of them
-            asks the network anything. Under ``root_win_v1`` the root scan
+            asks the network anything. The ``root_win_v2`` refutation pass is
+            NOT counted here; it has its own :attr:`refutation_transitions`.
+            Under ``root_win_v1`` and ``root_win_v2`` the root scan
             contributes at most ``num_legal`` of them -- every offered legal
             action, verified once -- so with a provider that names at most one
             reply per candidate the whole survey spends at most
@@ -445,7 +507,8 @@ class SearchDiagnostics:
             ``"off"`` otherwise. It is a **scope**, not a guarantee: an action
             outside it keeps whatever the ordinary search learned about it.
         root_scan: The rule the ROOT half of the survey chose candidates by --
-            ``"exhaustive"`` under ``root_win_v1`` (every offered legal action,
+            ``"exhaustive"`` under ``root_win_v1`` and ``root_win_v2`` (every
+            offered legal action,
             and no provider call at the root at all) and ``"provider"``
             otherwise, which includes ``discovery_mode = "off"``: a search that
             ran no survey scanned no root exhaustively, and the default says so
@@ -465,6 +528,33 @@ class SearchDiagnostics:
         rescue_scope: See :data:`RescueScope`.
         proof_excluded_actions: How many offered legal root edges the proof
             layer dropped from the target's support.
+        refutation_status: The ``root_win_v2`` refutation pass's verdict on
+            the PLAYED edge (KOM-1321). ``"off"`` (any other mode),
+            ``"bypassed_forced_root"`` (one legal action),
+            ``"bypassed_n0"`` (no simulation budget, so ``n = 0`` stays a
+            raw-policy baseline), ``"cleared"`` (every legal reply was probed
+            and none wins for the opponent), ``"no_reply"`` (the played edge is
+            terminal, a proven win, or leaves the same side to move),
+            ``"draft_skipped"`` (the draft is still open after the edge),
+            ``"all_lost"`` (every offered edge is refuted or tree-lost, so the
+            v1 decision and target stand verbatim) or ``"truncated"`` (the
+            transition cap stopped the pass, and the current decision is
+            played). It describes the played edge only: it can be
+            ``"no_reply"`` or ``"draft_skipped"`` while
+            :attr:`refuted_actions` is non-empty.
+        refuted_actions: The root edges the pass refuted, ascending. Each one
+            entered the proof layer as an exact loss.
+        refutation_scans: Reply scans begun, i.e. edges whose replies were
+            probed.
+        refutation_transitions: Counted transitions the pass spent: one per
+            root clone/play and one per reply probe. A terminal reply
+            re-played for adjudication is not counted. Never above
+            :data:`REFUTATION_TRANSITION_CAP`.
+        refutation_truncated: Whether the cap stopped the pass; exactly
+            ``refutation_status == "truncated"``.
+        refutation_overridden: The action the proof decision would have played
+            without the pass, when the pass changed it, and ``None``
+            otherwise.
     """
 
     identity: SearchAlgorithmIdentity
@@ -484,6 +574,12 @@ class SearchDiagnostics:
     legacy_action: int | None = None
     rescue_scope: RescueScope = "none"
     proof_excluded_actions: int = 0
+    refutation_status: RefutationStatus = "off"
+    refuted_actions: tuple[int, ...] = ()
+    refutation_scans: int = 0
+    refutation_transitions: int = 0
+    refutation_truncated: bool = False
+    refutation_overridden: int | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -630,6 +726,11 @@ def _masked_softmax(
     Illegal entries are removed before the max is taken rather than being set
     to ``-inf`` and exponentiated, so a caller's logits on illegal actions can
     be any finite garbage without shifting the result.
+
+    Kept for the proof layer's one-time, dense use (:func:`_support_target`,
+    called once per search at the root): every **per-node** softmax -- the
+    one run at every node's construction and at every interior selection --
+    goes through :func:`_softmax_compact` instead (KOM-1223 unit 1).
     """
     out = np.zeros(scores.shape[0], dtype=np.float64)
     if not bool(legal.any()):
@@ -637,6 +738,34 @@ def _masked_softmax(
     shifted = np.where(legal, scores - float(scores[legal].max()), -np.inf)
     exp = np.where(legal, np.exp(shifted), 0.0)
     return np.asarray(exp / float(exp.sum()), dtype=np.float64)
+
+
+def _softmax_compact(
+    scores_c: npt.NDArray[np.float64],
+    legal_actions: npt.NDArray[np.int64],
+    buf: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """Softmax of `scores_c` (the (L,) scores of the already-legal actions).
+
+    Normalised via `buf` -- a reused ``(A,)`` zeroed ``float64`` scratch array
+    owned by the search -- so the sum is byte-identical to summing the
+    zero-padded ``(A,)`` array the dense code used to build: scattering the
+    `L` live entries into a buffer whose every other slot is already zero and
+    calling the same ``.sum()`` reproduces the dense call's pairwise-summation
+    grouping exactly, which a naive ``exp_c.sum()`` over the compact array
+    alone would not (KOM-1223 design review F1). `buf` is returned to
+    all-zero before this function returns, so the next caller sees a clean
+    buffer regardless of which node last used it.
+
+    Every entry of `scores_c` is already legal by construction -- there is no
+    mask, no ``-inf`` fill, and no illegal entry to skip.
+    """
+    shifted = scores_c - float(scores_c.max())
+    exp_c = np.exp(shifted)
+    buf[legal_actions] = exp_c
+    total = float(buf.sum())
+    buf[legal_actions] = 0.0
+    return exp_c / total
 
 
 def _as_policy_target(
@@ -666,6 +795,31 @@ def _as_policy_target(
     return np.asarray(floored, dtype=np.float32)
 
 
+def _as_policy_target_compact(
+    improved_c: npt.NDArray[np.float64],
+    legal_actions: npt.NDArray[np.int64],
+    buf: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """Compact counterpart of :func:`_as_policy_target`'s underflow floor.
+
+    `improved_c`/`legal_actions` are the ``(L,)`` improved-policy values and
+    the legal action ids they correspond to. The floor-sum goes through `buf`
+    -- the search's shared ``(A,)`` reduction scratch -- exactly as
+    :func:`_softmax_compact` does: scatter the `L` floored entries in, sum
+    the whole buffer, re-zero it, so the sum is byte-identical to summing the
+    zero-padded dense array (KOM-1223 design review F1). The caller scatters
+    the ``(L,)`` result into its own output buffer and casts to ``float32``.
+    """
+    tiny = float(np.finfo(np.float32).tiny)
+    floored_c = np.maximum(improved_c, tiny)
+    buf[legal_actions] = floored_c
+    total = float(buf.sum())
+    buf[legal_actions] = 0.0
+    if total > 0.0:
+        floored_c = floored_c / total
+    return floored_c
+
+
 class _Node:
     """One state in the tree, holding per-action statistics for its children.
 
@@ -687,6 +841,21 @@ class _Node:
       node's stays ``None`` for the whole search, which is the memory invariant
       T11 pins: every readout is a root quantity, so a per-node table would add
       0.9 MB per node for nothing.
+
+    **KOM-1223 unit 1: compact child arrays.** ``legal``/``logits`` stay
+    dense ``(A,)`` (the proof layer's :class:`~komugi.search.proofs.ProofNode`
+    protocol is structurally typed against the dense ``legal`` mask, and the
+    root's one-time Gumbel draw/``root_prior_logits`` contract needs the full
+    ``logits``). Every per-action statistic instead lives on ``legal_actions``
+    -- ``np.flatnonzero(legal)``, strictly ascending -- as a compact ``(L,)``
+    array: ``prior_c``, ``child_visits_c``, ``child_value_sums_c``. ``_local``
+    maps a global action id to its position in ``legal_actions`` for the
+    handful of call sites (``_backup``, readouts by a specific action) that
+    are handed a global id rather than already working in compact space.
+    ``sum_buf`` is :attr:`GumbelSearch._sum_buf`, the one reused, zeroed
+    ``(A,)`` ``float64`` scratch array a whole search's node constructions
+    share, so ``prior_c``'s softmax sums exactly as the old dense softmax did
+    (:func:`_softmax_compact`).
     """
 
     def __init__(
@@ -697,6 +866,7 @@ class _Node:
         value: float,
         legal: npt.NDArray[np.bool_],
         logits: npt.NDArray[np.float32],
+        sum_buf: npt.NDArray[np.float64],
         wdl: npt.NDArray[np.float64] | None = None,
     ) -> None:
         self.to_play = to_play
@@ -704,50 +874,125 @@ class _Node:
         self.value = value
         self.legal = legal
         self.logits = logits
-        self.prior = _masked_softmax(logits.astype(np.float64), legal)
-        num_actions = int(legal.shape[0])
-        self.child_visits: npt.NDArray[np.int64] = np.zeros(
-            num_actions, dtype=np.int64
+        self.legal_actions: npt.NDArray[np.int64] = np.flatnonzero(legal)
+        self._local: dict[int, int] = {
+            int(action): index for index, action in enumerate(self.legal_actions)
+        }
+        num_legal = int(self.legal_actions.shape[0])
+        if num_legal == 0:
+            # A terminal node's mask is empty: every (L,) array below is
+            # legitimately shape-(0,), and _softmax_compact must not be asked
+            # to take a max() of nothing.
+            self.prior_c: npt.NDArray[np.float64] = np.zeros(0, dtype=np.float64)
+        else:
+            logits_c = logits[self.legal_actions].astype(np.float64)
+            self.prior_c = _softmax_compact(logits_c, self.legal_actions, sum_buf)
+        self.child_visits_c: npt.NDArray[np.int64] = np.zeros(
+            num_legal, dtype=np.int64
         )
-        self.child_value_sums: npt.NDArray[np.float64] = np.zeros(
-            num_actions, dtype=np.float64
+        self.child_value_sums_c: npt.NDArray[np.float64] = np.zeros(
+            num_legal, dtype=np.float64
         )
         self.children: dict[int, _Node] = {}
         self.wdl_net: npt.NDArray[np.float64] | None = wdl
         self.child_wdl_sums: npt.NDArray[np.float64] | None = None
 
+    def dense_child_visits(self) -> npt.NDArray[np.int64]:
+        """Return ``child_visits_c`` scattered to a dense ``(A,)`` view.
 
-def _completed_q(node: _Node) -> tuple[npt.NDArray[np.float64], float]:
-    """Return `(completed_q, v_mix)` for `node`'s children.
+        A test/diagnostic convenience, never called on the search's hot
+        path: the whole point of unit 1 is that nothing here allocates an
+        ``(A,)`` array per node any more.
+        """
+        out = np.zeros(self.legal.shape[0], dtype=np.int64)
+        out[self.legal_actions] = self.child_visits_c
+        return out
 
-    ``completed_q[a]`` is the empirical ``W(a) / N(a)`` where the child has
-    been visited, and ``v_mix`` -- the node's own mixed value estimate --
+    def dense_child_value_sums(self) -> npt.NDArray[np.float64]:
+        """Return ``child_value_sums_c`` scattered to a dense ``(A,)`` view."""
+        out = np.zeros(self.legal.shape[0], dtype=np.float64)
+        out[self.legal_actions] = self.child_value_sums_c
+        return out
+
+    def dense_prior(self) -> npt.NDArray[np.float64]:
+        """Return ``prior_c`` scattered to a dense ``(A,)`` view."""
+        out = np.zeros(self.legal.shape[0], dtype=np.float64)
+        out[self.legal_actions] = self.prior_c
+        return out
+
+
+_VIRTUAL_LOSS: Final[int] = 1
+"""The hard-coded loss `v` a pending visit charges (KOM-1224 design §3, F11).
+
+Not a config field: another value is a different rule version (`vl1` would
+become `vl2`), never a tuning knob on this one.
+"""
+
+
+def _completed_q(
+    node: _Node, pending_c: npt.NDArray[np.int64] | None = None
+) -> tuple[npt.NDArray[np.float64], float]:
+    """Return `(completed_q_c, v_mix)` for `node`'s legal children, compact.
+
+    Compact counterpart of the dense rule: ``completed_q_c[i]`` is the
+    empirical ``W(a) / N(a)`` for the ``i``-th legal action where its child
+    has been visited, and ``v_mix`` -- the node's own mixed value estimate --
     everywhere else. That completion is the reason a never-visited action
     still gets a defensible score: it is scored as "about as good as this node
     looks overall", not as zero, which under a ``[-1, 1]`` value convention
     would mean "a draw" and would be a real claim about the move.
+
+    The GATHERED sums below, over the visited subset only, are **not**
+    routed through the shared reduction buffer (KOM-1223 design addendum N4):
+    ``visited`` is ascending by construction (``node.legal_actions`` is
+    ascending and boolean indexing preserves order), so this gathers the same
+    elements in the same order and reduces with the same ``.sum()`` call the
+    dense code always used -- a reduction over a subset, not over the full
+    action space, so there is no regrouping to protect against.
+
+    **KOM-1224 unit 2: the optional virtual-loss overlay (design §3, F11).**
+    `pending_c` is the compact, per-edge *pending visit count* a caller is
+    overlaying for this one selection call -- ``None`` (the default) runs
+    every statement above unchanged, which is the flag-off path, bit for bit.
+    Given an array, ``v_mix`` is still computed from the REAL arrays only (the
+    statements above, read verbatim -- an effective `v_mix` would let one
+    pending leaf drag down every unvisited sibling's completion, the design's
+    first-play-urgency argument), and only the completion actually returned is
+    effective: ``N_e = child_visits_c + pending_c``, ``W_e = child_value_sums_c
+    - pending_c * _VIRTUAL_LOSS``, and ``completed_c[i] = W_e[i] / N_e[i]``
+    where ``N_e[i] > 0``, else `v_mix`. One copy of the gathered-sum
+    arithmetic above serves both call shapes (F10).
     """
-    visits = node.child_visits
-    visited = visits > 0
-    q = np.zeros(visits.shape[0], dtype=np.float64)
+    visits_c = node.child_visits_c
+    visited = visits_c > 0
+    q_c = np.zeros(visits_c.shape[0], dtype=np.float64)
     np.divide(
-        node.child_value_sums,
-        visits.astype(np.float64),
-        out=q,
+        node.child_value_sums_c,
+        visits_c.astype(np.float64),
+        out=q_c,
         where=visited,
     )
 
-    total_visits = int(visits.sum())
-    prior_mass = float(node.prior[visited].sum()) if total_visits > 0 else 0.0
+    total_visits = int(visits_c.sum())
+    prior_mass = float(node.prior_c[visited].sum()) if total_visits > 0 else 0.0
     if total_visits == 0 or prior_mass <= 0.0:
         v_mix = node.value
     else:
-        weighted = float((node.prior[visited] * q[visited]).sum())
+        weighted = float((node.prior_c[visited] * q_c[visited]).sum())
         v_mix = (node.value + total_visits * weighted / prior_mass) / (
             1.0 + total_visits
         )
-    completed = np.asarray(np.where(visited, q, v_mix), dtype=np.float64)
-    return completed, v_mix
+    if pending_c is None:
+        completed_c = np.asarray(np.where(visited, q_c, v_mix), dtype=np.float64)
+        return completed_c, v_mix
+
+    n_e = visits_c + pending_c
+    w_e = node.child_value_sums_c - pending_c.astype(np.float64) * _VIRTUAL_LOSS
+    visited_e = n_e > 0
+    q_e = np.zeros(n_e.shape[0], dtype=np.float64)
+    np.divide(w_e, n_e.astype(np.float64), out=q_e, where=visited_e)
+    effective_c = np.asarray(np.where(visited_e, q_e, v_mix), dtype=np.float64)
+    return effective_c, v_mix
 
 
 def _unpack_evaluation(
@@ -771,6 +1016,25 @@ def _unpack_evaluation(
     # established above.
     fields: tuple[object, ...] = answer
     return logits, value, cast("WdlAnswer", fields[2])
+
+
+def _check_wave_answer_count(
+    actions: Sequence[int], answers: Sequence[EvalAnswer]
+) -> None:
+    """Refuse a wave evaluator's answers unless there is one per submitted state.
+
+    The one checkpoint both :meth:`GumbelSearch._run_one_wave`'s halving waves
+    and :meth:`GumbelSearch._survey`'s KOM-1237 initial-candidate wave call,
+    so a misaligned answer is refused with the same message regardless of
+    which wave shape caught it.
+    """
+    if len(answers) != len(actions):
+        raise ValueError(
+            f"wave evaluator returned {len(answers)} answers for a wave of "
+            f"{len(actions)} positions (root actions "
+            f"{list(actions)}); answers must be "
+            f"positionally aligned with the states submitted"
+        )
 
 
 def _as_wdl(vector: WdlAnswer) -> npt.NDArray[np.float64]:
@@ -824,11 +1088,18 @@ def _terminal_wdl(state: SearchState) -> npt.NDArray[np.float64]:
 
 
 def _wdl_readouts(
-    root: _Node, improved: npt.NDArray[np.float64], played: int
+    root: _Node, improved_c: npt.NDArray[np.float64], played: int
 ) -> tuple[
     npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]
 ]:
     """Return ``(root_wdl, root_wdl_pi, played_wdl)`` for a searched root.
+
+    `improved_c` is the compact ``(L,)`` improved policy, aligned with
+    ``root.legal_actions`` -- the ordinary search path already has it in
+    that shape (:func:`_improved_policy`); the proof path gathers its dense
+    ``proof_target`` at ``root.legal_actions`` before calling this (every
+    proof-excluded legal action is an exact zero there, which the gather
+    preserves).
 
     The vector readouts of KOM-173 D4, computed once at the end of a search and
     from root quantities only:
@@ -863,27 +1134,32 @@ def _wdl_readouts(
     if sums is None or x_root is None:
         return _nan_wdl(), _nan_wdl(), _nan_wdl()
 
-    visits = root.child_visits
-    visited = np.flatnonzero(visits > 0)
-    total_visits = int(visits.sum())
-    counts = visits[visited].astype(np.float64).reshape(-1, 1)
-    means = sums[visited] / counts if visited.size else np.zeros((0, WDL_SIZE))
+    visits_c = root.child_visits_c
+    visited_local = np.flatnonzero(visits_c > 0)
+    visited_global = root.legal_actions[visited_local]
+    total_visits = int(visits_c.sum())
+    counts = visits_c[visited_local].astype(np.float64).reshape(-1, 1)
+    means = (
+        sums[visited_global] / counts
+        if visited_local.size
+        else np.zeros((0, WDL_SIZE))
+    )
 
-    prior = root.prior[visited]
-    prior_mass = float(prior.sum()) if total_visits > 0 else 0.0
+    prior_c = root.prior_c[visited_local]
+    prior_mass = float(prior_c.sum()) if total_visits > 0 else 0.0
     if total_visits == 0 or prior_mass <= 0.0:
         root_wdl = np.array(x_root, dtype=np.float64, copy=True)
     else:
-        weighted = (prior.reshape(-1, 1) * means).sum(axis=0)
+        weighted = (prior_c.reshape(-1, 1) * means).sum(axis=0)
         root_wdl = (x_root + total_visits * weighted / prior_mass) / (
             1.0 + total_visits
         )
 
-    visited_mass = float(improved[visited].sum())
-    root_wdl_pi = (improved[visited].reshape(-1, 1) * means).sum(axis=0) + (
+    visited_mass = float(improved_c[visited_local].sum())
+    root_wdl_pi = (improved_c[visited_local].reshape(-1, 1) * means).sum(axis=0) + (
         1.0 - visited_mass
     ) * root_wdl
-    played_count = int(visits[played])
+    played_count = int(visits_c[root._local[played]])
     played_wdl = sums[played] / played_count if played_count > 0 else root_wdl
     return (
         np.asarray(root_wdl, dtype=np.float32),
@@ -901,18 +1177,37 @@ def _sigma(
 
 
 def _improved_policy(
-    node: _Node, config: GumbelConfig
+    node: _Node,
+    config: GumbelConfig,
+    sum_buf: npt.NDArray[np.float64],
+    pending_c: npt.NDArray[np.int64] | None = None,
 ) -> tuple[npt.NDArray[np.float64], float]:
-    """Return `(pi', v_mix)`: the completed-Q improved policy at `node`.
+    """Return `(pi'_c, v_mix)`: the compact completed-Q improved policy.
 
-    ``pi' = softmax(logits + sigma(completedQ))`` restricted to legal actions.
-    This is both the interior selection rule's target distribution and, at the
-    root, the training target itself.
+    ``pi'_c = softmax(logits_c + sigma(completedQ_c))`` over `node`'s compact
+    ``(L,)`` legal-action arrays -- every entry is already legal by
+    construction. This is both the interior selection rule's target
+    distribution and, at the root, the training target itself. `sum_buf` is
+    the search's shared reduction scratch, threaded through to
+    :func:`_softmax_compact`.
+
+    **KOM-1224 unit 2: `pending_c`** (design §3, F11) is forwarded to
+    :func:`_completed_q` unchanged, and also used for `sigma`'s ``max_visits``
+    -- with an overlay, that is ``max(N_e)`` rather than ``max(N)``, because
+    "a pending visit counts as a visit for this selection." ``None`` runs
+    both exactly as before.
     """
-    completed_q, v_mix = _completed_q(node)
-    max_visits = int(node.child_visits.max()) if node.child_visits.size else 0
-    scores = node.logits.astype(np.float64) + _sigma(completed_q, max_visits, config)
-    return _masked_softmax(scores, node.legal), v_mix
+    completed_q_c, v_mix = _completed_q(node, pending_c)
+    if node.legal_actions.shape[0] == 0:
+        return np.zeros(0, dtype=np.float64), v_mix
+    if pending_c is None:
+        max_visits = int(node.child_visits_c.max()) if node.child_visits_c.size else 0
+    else:
+        n_e = node.child_visits_c + pending_c
+        max_visits = int(n_e.max()) if n_e.size else 0
+    logits_c = node.logits[node.legal_actions].astype(np.float64)
+    scores_c = logits_c + _sigma(completed_q_c, max_visits, config)
+    return _softmax_compact(scores_c, node.legal_actions, sum_buf), v_mix
 
 
 def _admissible_actions(
@@ -966,12 +1261,136 @@ def _support_target(
     return np.asarray(floored, dtype=np.float64)
 
 
+@dataclass(slots=True)
+class _ProofTables:
+    """The per-search part of :func:`_proof_decision`, computed once (KOM-1321 R2).
+
+    `bounds` are the tree's own intervals, `offered` the offered legal root
+    edges ascending, `logits` the root's float64 logits, `sigma` the dense
+    ``sigma(Q_exact)`` from the tree bounds and `scale` the factor that ``sigma``
+    multiplies a Q by. Only the refutation overlay
+    (:func:`_proof_overlay`) differs between a search's proof decisions, so
+    only it and the choose step are re-run per refutation.
+    """
+
+    bounds: dict[int, tuple[float, float]]
+    offered: list[int]
+    logits: npt.NDArray[np.float64]
+    sigma: npt.NDArray[np.float64]
+    scale: float
+
+
+def _proof_tables(root: _Node, config: GumbelConfig) -> _ProofTables:
+    """Return the precompute step of :func:`_proof_decision` for `root`."""
+    bounds = root_edge_bounds(root)
+    offered = [int(action) for action in np.flatnonzero(root.legal)]
+    # Dense (A,) by construction (KOM-1223 design addendum N4: this is not a
+    # reduction, so it never touches the shared sum buffer -- a plain scatter
+    # of the compact completed_q into a fresh zeroed array is exact on its
+    # own, with no pairwise-grouping argument needed).
+    completed_q_c, _ = _completed_q(root)
+    q_exact = np.zeros(root.legal.shape[0], dtype=np.float64)
+    q_exact[root.legal_actions] = completed_q_c
+    for action, (lower, upper) in bounds.items():
+        if lower == upper:
+            q_exact[action] = lower
+    max_visits = int(root.child_visits_c.max()) if root.child_visits_c.size else 0
+    logits = root.logits.astype(np.float64)
+    sigma = _sigma(q_exact, max_visits, config)
+    return _ProofTables(
+        bounds=bounds,
+        offered=offered,
+        logits=logits,
+        sigma=sigma,
+        scale=(config.c_visit + max_visits) * config.c_scale,
+    )
+
+
+def _proof_overlay(
+    tables: _ProofTables, refuted: frozenset[int]
+) -> tuple[dict[int, tuple[float, float]], npt.NDArray[np.float64]]:
+    """Return `(bounds, sigma)` with every `refuted` edge an exact loss.
+
+    The tree's own tables are returned as they are when `refuted` is empty, so
+    the output is byte-identical to a proof decision without the overlay. A
+    refuted edge whose tree interval has ``L != -1.0`` contradicts the reply
+    that refuted it, and raises :class:`ValueError` rather than being
+    overwritten. ``sigma`` is elementwise, so the exact ``-1`` enters it at the
+    refuted edges only.
+    """
+    if not refuted:
+        return tables.bounds, tables.sigma
+    bounds = dict(tables.bounds)
+    sigma = tables.sigma.copy()
+    for action in sorted(refuted):
+        lower, upper = bounds[action]
+        if lower != -1.0:
+            raise ValueError(
+                f"root edge {action} was refuted by a winning reply, but the "
+                f"tree proves its interval ({lower!r}, {upper!r}) with lower "
+                f"bound != -1.0"
+            )
+        bounds[action] = (-1.0, -1.0)
+        # Kept to document the eager-filter equivalence: an exact loss gets
+        # its exact Q in sigma, as for a tree-proven edge. It is unreachable
+        # in output -- a refuted edge leaves the admissible set, so neither the
+        # choice nor the target support ever reads its score.
+        sigma[action] = np.float64(-1.0) * tables.scale
+    return bounds, sigma
+
+
+def _proof_choose(
+    tables: _ProofTables,
+    bounds: dict[int, tuple[float, float]],
+    scores: npt.NDArray[np.float64],
+    initial_candidates: list[int],
+    survivor: int,
+) -> tuple[int, RescueScope, list[int]]:
+    """Return `(action, rescue_scope, admissible)`: the KOM-221 choose step."""
+    admissible = _admissible_actions(tables.offered, bounds)
+    admissible_set = set(admissible)
+    rescue_scope: RescueScope
+    if survivor in admissible_set:
+        final = survivor
+        rescue_scope = "none"
+    else:
+        pool = [action for action in initial_candidates if action in admissible_set]
+        if pool:
+            final = _highest_score(pool, scores)
+            rescue_scope = "original_candidates"
+        else:
+            final = _highest_score(admissible, scores)
+            rescue_scope = "full_root"
+    return final, rescue_scope, admissible
+
+
+def _proof_finish(
+    tables: _ProofTables,
+    initial_candidates: list[int],
+    survivor: int,
+    gumbel: npt.NDArray[np.float64],
+    refuted: frozenset[int],
+) -> tuple[int, npt.NDArray[np.float64], RescueScope, int]:
+    """Return the full proof decision for `tables` under the `refuted` overlay."""
+    bounds, sigma = _proof_overlay(tables, refuted)
+    scores = gumbel + tables.logits + sigma
+    final, rescue_scope, admissible = _proof_choose(
+        tables, bounds, scores, initial_candidates, survivor
+    )
+    support = np.zeros(tables.logits.shape[0], dtype=np.bool_)
+    support[np.asarray(admissible, dtype=np.int64)] = True
+    target = _support_target(tables.logits + sigma, support)
+    return final, target, rescue_scope, len(tables.offered) - len(admissible)
+
+
 def _proof_decision(
     root: _Node,
     initial_candidates: list[int],
     survivor: int,
     gumbel: npt.NDArray[np.float64],
     config: GumbelConfig,
+    *,
+    refuted: frozenset[int] = frozenset(),
 ) -> tuple[int, npt.NDArray[np.float64], RescueScope, int]:
     """Return `(action, target, rescue_scope, excluded)` for a searched `root`.
 
@@ -995,45 +1414,26 @@ def _proof_decision(
       admissible set, ties to the lowest action id. It is never a policy
       argmax and the noise is never redrawn;
     * the target is ``softmax(logits + sigma(Q_exact))`` over ``E`` only, with
-      **no** Gumbel term, so that for a fixed tree it does not depend on the
-      draw -- and exactly ``0.0`` on every action outside ``E``, including the
-      legal ones the intervals excluded.
+      **no** Gumbel term, so that for a fixed tree and refuted set it does not
+      depend on the draw -- and exactly ``0.0`` on every action outside ``E``,
+      including the legal ones the intervals excluded.
+
+    `refuted` (KOM-1321, ``root_win_v2``) names root edges a verified reply
+    refutes. Each is overlaid on the tree's bounds as the exact loss
+    ``(-1.0, -1.0)``, in ascending order, right after the bounds are computed.
+    An edge whose tree interval has ``L != -1.0`` raises :class:`ValueError`.
+    The empty default gives byte-identical output to the call without it.
+
+    The work is split into a once-per-search precompute
+    (:func:`_proof_tables`) and a choose step (:func:`_proof_choose`), so the
+    refutation pass can re-run only admissibility and the rule per refutation.
 
     Nothing on `root` is mutated: not the mask, not the logits, not the visit
     counts, not the value sums.
     """
-    bounds = root_edge_bounds(root)
-    offered = [int(action) for action in np.flatnonzero(root.legal)]
-    admissible = _admissible_actions(offered, bounds)
-
-    completed_q, _ = _completed_q(root)
-    q_exact = completed_q.copy()
-    for action, (lower, upper) in bounds.items():
-        if lower == upper:
-            q_exact[action] = lower
-    max_visits = int(root.child_visits.max()) if root.child_visits.size else 0
-    logits = root.logits.astype(np.float64)
-    sigma = _sigma(q_exact, max_visits, config)
-    scores = gumbel + logits + sigma
-
-    admissible_set = set(admissible)
-    rescue_scope: RescueScope
-    if survivor in admissible_set:
-        final = survivor
-        rescue_scope = "none"
-    else:
-        pool = [action for action in initial_candidates if action in admissible_set]
-        if pool:
-            final = _highest_score(pool, scores)
-            rescue_scope = "original_candidates"
-        else:
-            final = _highest_score(admissible, scores)
-            rescue_scope = "full_root"
-
-    support = np.zeros(root.legal.shape[0], dtype=np.bool_)
-    support[np.asarray(admissible, dtype=np.int64)] = True
-    target = _support_target(logits + sigma, support)
-    return final, target, rescue_scope, len(offered) - len(admissible)
+    return _proof_finish(
+        _proof_tables(root, config), initial_candidates, survivor, gumbel, refuted
+    )
 
 
 def _highest_score(
@@ -1053,19 +1453,43 @@ def _highest_score(
     return best
 
 
-def _select_interior(node: _Node, config: GumbelConfig) -> int:
-    """Return the deterministically selected action at a non-root `node`.
+def _select_interior(
+    node: _Node,
+    config: GumbelConfig,
+    sum_buf: npt.NDArray[np.float64],
+    pending_c: npt.NDArray[np.int64] | None = None,
+) -> int:
+    """Return the deterministically selected GLOBAL action at a non-root `node`.
 
     ``argmax_a pi'(a) - N(a) / (1 + sum_b N(b))``: the action whose share of
     the improved policy most exceeds its share of the visits so far. No
     Gumbel noise, no exploration constant, no tie-breaking randomness -- the
-    Gumbel draw belongs to the root and nowhere else, and ties fall to the
-    lowest action index via :func:`numpy.argmax`.
+    Gumbel draw belongs to the root and nowhere else.
+
+    Computed over `node`'s compact ``(L,)`` arrays and translated back to a
+    global action id via ``node.legal_actions[local_argmax]`` -- an
+    order-preserving bijection, since ``legal_actions`` is strictly
+    ascending. The old dense scan (``np.argmax`` over ``0..A-1``, illegal
+    entries ``-inf``) resolved ties to the lowest legal action id; the
+    compact ``np.argmax`` over local indices ``0..L-1`` resolves ties to the
+    first occurrence there too, which the bijection maps to that same lowest
+    global id.
+
+    **KOM-1224 unit 2: `pending_c`** (design §3, F11) makes this the
+    *effective* interior rule: with an overlay, ``N`` above is ``N_e =
+    child_visits_c + pending_c`` throughout, both in the share-of-visits term
+    here and (via :func:`_improved_policy`) in ``sigma``'s ``max_visits``.
+    ``None``, the default, is today's statement verbatim.
     """
-    improved, _ = _improved_policy(node, config)
-    total_visits = float(node.child_visits.sum())
-    score = improved - node.child_visits.astype(np.float64) / (1.0 + total_visits)
-    return int(np.argmax(np.where(node.legal, score, -np.inf)))
+    improved_c, _ = _improved_policy(node, config, sum_buf, pending_c)
+    if pending_c is None:
+        n_e = node.child_visits_c
+    else:
+        n_e = node.child_visits_c + pending_c
+    total_visits = float(n_e.sum())
+    score_c = improved_c - n_e.astype(np.float64) / (1.0 + total_visits)
+    local_argmax = int(np.argmax(score_c))
+    return int(node.legal_actions[local_argmax])
 
 
 def _backup(path: list[tuple[_Node, int]], leaf: _Node) -> None:
@@ -1109,8 +1533,9 @@ def _backup(path: list[tuple[_Node, int]], leaf: _Node) -> None:
                 # below reads it into the root's own array (match/tree.py's
                 # `swap` carries the same warning).
                 vector = vector[::-1]
-        parent.child_visits[parent_edge] += 1
-        parent.child_value_sums[parent_edge] += value
+        local_edge = parent._local[parent_edge]
+        parent.child_visits_c[local_edge] += 1
+        parent.child_value_sums_c[local_edge] += value
         below = parent
 
     root, root_edge = path[0]
@@ -1137,6 +1562,58 @@ def _backup(path: list[tuple[_Node, int]], leaf: _Node) -> None:
     # `vector` is now in the ROOT's frame: the loop above applied one swap per
     # mover change on the way up, ending at the root.
     sums[root_edge] += vector
+
+
+def _add_pending(
+    pending: dict[int, tuple[_Node, npt.NDArray[np.int64]]],
+    path: list[tuple[_Node, int]],
+    delta: int,
+) -> None:
+    """Add `delta` pending visits to every edge of `path`, in `pending`.
+
+    `pending` (KOM-1224 design §3) is keyed by ``id(node)`` so that two
+    descents through the same node share one counts array; a node entered for
+    the first time gets a fresh all-zero ``(L,)`` array, aligned with its own
+    ``legal_actions``. `path` is walked the same way :func:`_backup` walks
+    it -- one entry per edge from the root down to the leaf -- so a leaf's
+    whole path is perturbed, not just its final edge: every ancestor's
+    effective interior selection has to see it too.
+    """
+    for node, edge in path:
+        entry = pending.get(id(node))
+        if entry is None:
+            counts: npt.NDArray[np.int64] = np.zeros(
+                node.legal_actions.shape[0], dtype=np.int64
+            )
+            pending[id(node)] = (node, counts)
+        else:
+            counts = entry[1]
+        counts[node._local[edge]] += delta
+
+
+def _require_overlay_clear(
+    pending: dict[int, tuple[_Node, npt.NDArray[np.int64]]],
+) -> None:
+    """Raise unless every pending count in `pending` is back to zero.
+
+    The runtime form of the TS engine's ``assertOverlayClear`` (design §3,
+    F13): `pending` is a local of one collection pass, decremented as each
+    member is backed up, so a nonzero count here means some decrement was
+    skipped -- the overlay would otherwise leak into the next pass, where a
+    stale pending count could manufacture a collision that was never real. A
+    plain ``assert`` would vanish under ``-O``; this is a ``RuntimeError`` so
+    the check is live no matter how the interpreter is invoked (mirroring
+    the module docstring's "Exact budget accounting" check in
+    :meth:`GumbelSearch._run_waves_vl`).
+    """
+    for node, counts in pending.values():
+        if bool((counts != 0).any()):
+            raise RuntimeError(
+                f"virtual-loss overlay leaked a pending count: a node with "
+                f"{int(node.legal_actions.shape[0])} legal actions has "
+                f"nonzero pending counts {counts.tolist()} after the "
+                f"collection pass finished"
+            )
 
 
 @dataclass(frozen=True)
@@ -1171,6 +1648,23 @@ which under ``root_win_v1`` can only be a REPLY, the root having no outside -- i
 exactly as visible to this
 search as it was before KOM-220, which is the boundary
 ``test_gumbel_tactical_discovery.py`` pins rather than papers over.
+
+The ``root_win_v2`` reply refutation (KOM-1321) is OUTSIDE this scope. It runs
+after the search, not before it, and it reports through its own
+``refutation_*`` fields of :class:`SearchDiagnostics`, so this string keeps its
+published meaning under every mode.
+"""
+
+_EXHAUSTIVE_ROOT_MODES: Final = frozenset({"root_win_v1", "root_win_v2"})
+"""The discovery modes whose root survey is exhaustive (KOM-234, KOM-1321)."""
+
+REFUTATION_TRANSITION_CAP: Final[int] = 20_000
+"""The most counted transitions one ``root_win_v2`` refutation pass may spend.
+
+Equal to ``MatchSearch.DEFAULT_TRANSITION_CAP``. It belongs to the
+``root_win_v2`` identity: it is not a :class:`GumbelConfig` field, because a
+tunable cap would be a decision knob outside the identity, and changing it needs
+a new mode string. Read at call time, so a test can monkeypatch it.
 """
 
 
@@ -1190,6 +1684,22 @@ class _DiscoveryStats:
     candidate_verification_transitions: int = 0
     survey_root_transitions: int = 0
     terminal_witnesses: int = 0
+
+
+@dataclass(slots=True)
+class _RefutationStats:
+    """What one ``root_win_v2`` refutation pass spent and found (KOM-1321).
+
+    Mutable and private, like :class:`_DiscoveryStats`: it is the pass's
+    running tally, copied into the ``refutation_*`` diagnostics. `refuted`
+    lists edges in the order they were refuted.
+    """
+
+    status: RefutationStatus
+    refuted: list[int]
+    scans: int = 0
+    transitions: int = 0
+    truncated: bool = False
 
 
 def _draft_is_open(state: SearchState) -> bool:
@@ -1240,6 +1750,50 @@ def _halving_sizes(m: int) -> list[int]:
     return sizes
 
 
+def max_wave_width(m: int, n: int, b: int) -> int:
+    """Return the exact widest wave a virtual-loss search of budget `(m, n, b)` can submit.
+
+    KOM-1224 design §6: a flag-on wave holds at most ``min(max(b, 1),
+    owed_i)`` leaves per active survivor (terminals take no slot), so one
+    round's width is at most ``sum_i min(max(b, 1), owed_i)``. ``b = 0`` means
+    one leaf per survivor -- today's :meth:`GumbelSearch._run_waves` -- so it
+    is read as ``max(b, 1) == 1`` here, the same arithmetic as any other
+    width.
+
+    The bound is taken over **every** round of **every** possible root size
+    ``m'`` in ``[2, m + 1]`` -- not just the literal ``min(config.m,
+    num_legal)`` of one search -- because discovery (KOM-220/234) may add one
+    witness the draw missed, and a position with fewer legal actions than
+    ``config.m`` runs a smaller root without the caller renegotiating the
+    inference slot it was sized for. Below ``m' = 2`` sequential halving never
+    runs (one legal action is the forced-move path, which never waves), so
+    the sweep starts there.
+
+    Worked by hand in the design table (§6): ``max_wave_width(32, 256, 8) ==
+    64``, peaking at ``m' = 8``; the review's loose ``m * b`` bound (256) would
+    have forced ``max_batch >= 256`` for no reason this function cannot
+    already give exactly.
+    """
+    effective_b = max(b, 1)
+    widest = 0
+    for m_prime in range(2, m + 2):
+        sizes = _halving_sizes(m_prime)
+        budget_left = n
+        for round_index, survivors in enumerate(sizes):
+            rounds_left = len(sizes) - round_index
+            allocation = (
+                budget_left if rounds_left == 1 else budget_left // rounds_left
+            )
+            per_action, remainder = divmod(allocation, survivors)
+            width = sum(
+                min(effective_b, per_action + (1 if position < remainder else 0))
+                for position in range(survivors)
+            )
+            widest = max(widest, width)
+            budget_left -= allocation
+    return widest
+
+
 class GumbelSearch:
     """A reusable search: one evaluator, one config, many positions.
 
@@ -1263,9 +1817,11 @@ class GumbelSearch:
             default, is the search exactly as it was: leaves are evaluated one
             at a time through `evaluator` and nothing about the schedule
             changes. Given one, sequential halving batches each round's leaves
-            into waves (see the module docstring) -- the same search, with
-            fewer round trips. The root evaluation and the forced-move path
-            stay on `evaluator` either way: there is nothing to batch at a
+            into waves (see the module docstring), and the KOM-220 survey's
+            initial candidates that need the network are sent as one wave
+            too (KOM-1237) -- the same search, with fewer round trips. The
+            root evaluation and the forced-move path stay on `evaluator`
+            either way: there is nothing to batch at a
             root, and the forced-terminal-root carve-out is defined against
             the single-position contract. Its answer shape must MATCH
             `evaluator`'s, and a mismatch either way is refused at the first
@@ -1304,8 +1860,9 @@ class GumbelSearch:
                 raise ValueError(
                     "a tactical provider was given but discovery_mode is 'off', "
                     "so it would never be consulted; pass "
-                    "discovery_mode='root_marshal_v1' or "
-                    "discovery_mode='root_win_v1' to use it, or drop it"
+                    "discovery_mode='root_marshal_v1', "
+                    "discovery_mode='root_win_v1' or "
+                    "discovery_mode='root_win_v2' to use it, or drop it"
                 )
         elif tactical_provider is None:
             # The mirror image, and the one KOM-221 raised unconditionally while
@@ -1316,6 +1873,19 @@ class GumbelSearch:
                 f"discovery_mode {config.discovery_mode!r} needs a tactical "
                 f"provider; pass tactical_provider=..., or "
                 f"discovery_mode='off'"
+            )
+        if config.virtual_loss_batch > 0 and wave_evaluator is None:
+            # KOM-1224 unit 2: the overlay and the while-owed collection loop
+            # (`_run_waves_vl`) are the only consumer of a nonzero batch, and
+            # they need a wave evaluator to submit to -- in the same block and
+            # style as the discovery-without-provider refusal just above.
+            # Without this, a flag-on search with no wave evaluator would
+            # silently take the sequential `_simulate` path and claim an
+            # identity (`_vl1b{B}`) for batching it never did.
+            raise ValueError(
+                f"virtual_loss_batch={config.virtual_loss_batch!r} needs a "
+                f"wave evaluator; pass wave_evaluator=..., or "
+                f"virtual_loss_batch=0"
             )
         if tactical_provider is not None:
             # Read once, here, because it is the *identity* the diagnostics of
@@ -1330,10 +1900,38 @@ class GumbelSearch:
         self._config = config
         self._evaluator = evaluator
         self._wave_evaluator = wave_evaluator
+        # KOM-1223 unit 3a: detected once, not per leaf -- whether this
+        # instance's evaluator(s) declare the optional precomputed-mask
+        # parameter (`MaskedAnyEvaluator`/`MaskedAnyWaveEvaluator`). Every
+        # evaluator that does not (every test stub, the arena, the gauntlet)
+        # is called exactly as it always was; see `_evaluate_leaf`/
+        # `_evaluate_wave`.
+        self._evaluator_accepts_mask = "mask" in inspect.signature(
+            evaluator
+        ).parameters
+        self._wave_evaluator_accepts_masks = (
+            wave_evaluator is not None
+            and "masks" in inspect.signature(wave_evaluator).parameters
+        )
         self._provider = tactical_provider
         """The KOM-220 tactical seam, or ``None`` when discovery is off."""
         self._nn_rows = 0
         """Evaluator answers turned into nodes during the current search."""
+        # KOM-1223 unit 1: one reduction scratch buffer, reused across every
+        # node this search constructs (never shared across searches -- a
+        # fresh instance per move, module docstring's threading note), plus
+        # two output-scatter buffers for the dense SearchResult fields built
+        # from compact node arrays at the end of `search`. All three stay
+        # all-zero except transiently inside one call.
+        self._sum_buf: npt.NDArray[np.float64] = np.zeros(
+            config.num_actions, dtype=np.float64
+        )
+        self._scratch_visits: npt.NDArray[np.int64] = np.zeros(
+            config.num_actions, dtype=np.int64
+        )
+        self._scratch_policy: npt.NDArray[np.float32] = np.zeros(
+            config.num_actions, dtype=np.float32
+        )
 
     def search(self, state: SearchState) -> SearchResult:
         """Run one search from `state` and return the move plus the target.
@@ -1447,22 +2045,39 @@ class GumbelSearch:
         initial_candidates = list(survivors)
         sims_used = self._sequential_halving(root, root_state, survivors, gumbel)
 
-        improved, v_mix = _improved_policy(root, config)
+        improved_c, v_mix = _improved_policy(root, config, self._sum_buf)
         survivor = survivors[int(np.argmax(self._root_scores(root, survivors, gumbel)))]
         if config.proof_mode == "off":
-            # After the action is chosen and from the same `improved` the target
-            # is built from, so the readouts describe exactly the tree that was
-            # played from -- and reading them cannot move it (KOM-173 D3).
-            root_wdl, root_wdl_pi, played_wdl = _wdl_readouts(root, improved, survivor)
+            # After the action is chosen and from the same `improved_c` the
+            # target is built from, so the readouts describe exactly the tree
+            # that was played from -- and reading them cannot move it
+            # (KOM-173 D3).
+            root_wdl, root_wdl_pi, played_wdl = _wdl_readouts(
+                root, improved_c, survivor
+            )
+            # The reused-buffer normaliser (KOM-1223 design section 4):
+            # SearchResult's visit_counts/policy_target stay (A,)-shaped,
+            # built from the root's compact arrays by a scatter into the
+            # search's own output buffers. `.fill(0)` runs every time --
+            # without it a legal slot from a previous scatter that is
+            # illegal at this root would leak forward.
+            self._scratch_visits.fill(0)
+            self._scratch_visits[root.legal_actions] = root.child_visits_c
+            visit_counts = self._scratch_visits.copy()
+            self._scratch_policy.fill(0)
+            self._scratch_policy[root.legal_actions] = _as_policy_target_compact(
+                improved_c, root.legal_actions, self._sum_buf
+            )
+            policy_target = self._scratch_policy.copy()
             return SearchResult(
                 action=survivor,
-                policy_target=_as_policy_target(improved, root.legal),
+                policy_target=policy_target,
                 # The root node's own logits, i.e. the evaluator's answer for this
                 # position -- handed back rather than recomputed, which is the
                 # whole point of the field.
                 root_prior_logits=root.logits,
                 root_value=v_mix,
-                visit_counts=root.child_visits.copy(),
+                visit_counts=visit_counts,
                 sims_used=sims_used,
                 root_wdl=root_wdl,
                 root_wdl_pi=root_wdl_pi,
@@ -1475,9 +2090,34 @@ class GumbelSearch:
         # `root_prior_logits` and `root_value` are therefore bit-identical to
         # what the branch above would have returned for the same search. What
         # can differ is only the decision and the target's support.
-        final, proof_target, rescue_scope, excluded = _proof_decision(
-            root, initial_candidates, survivor, gumbel, config
+        # The tree is resolved once (KOM-1321 B5): the refutation pass below
+        # reuses these tables rather than resolving it again.
+        tables = _proof_tables(root, config)
+        legacy = _proof_finish(
+            tables, initial_candidates, survivor, gumbel, frozenset()
         )
+        # The KOM-1321 refutation pass, `root_win_v2` only. It reads the
+        # finished tree like the proof layer does: no network row, no node, no
+        # backup, so everything above stays as it was.
+        decision = legacy
+        refutation = _RefutationStats(status="off", refuted=[])
+        if provider is not None and config.discovery_mode == "root_win_v2":
+            if config.n == 0:
+                refutation.status = "bypassed_n0"
+            else:
+                decision, refutation = self._refute_decision(
+                    provider,
+                    root,
+                    root_state,
+                    tables,
+                    initial_candidates,
+                    survivor,
+                    gumbel,
+                    legacy,
+                )
+            assert refutation.transitions <= REFUTATION_TRANSITION_CAP
+            assert refutation.truncated == (refutation.status == "truncated")
+        final, proof_target, rescue_scope, excluded = decision
         # `_support_target` already floored and renormalised over the admissible
         # support, so this is a cast and not a second normalisation: the exact
         # zeros on the excluded legal actions stay exactly zero.
@@ -1486,7 +2126,13 @@ class GumbelSearch:
         # recorded, and the played readout the edge that is actually played, for
         # the same KOM-173 D3 reason as above -- a readout that described a
         # distribution nobody trains on would be a number about nothing.
-        root_wdl, root_wdl_pi, played_wdl = _wdl_readouts(root, proof_target, final)
+        # `proof_target` is dense (`_support_target`'s own contract); gathered
+        # at `root.legal_actions` to the compact shape `_wdl_readouts` now
+        # takes -- every proof-excluded legal action is an exact zero there,
+        # which the gather preserves verbatim.
+        root_wdl, root_wdl_pi, played_wdl = _wdl_readouts(
+            root, proof_target[root.legal_actions], final
+        )
         # The KOM-220 bounds, asserted rather than trusted: each one is a claim
         # the survey's own structure makes (at most one child and at most one
         # witness per initial candidate; one provider call at the root and one
@@ -1498,10 +2144,10 @@ class GumbelSearch:
         ordinary_nn_rows = self._nn_rows - 1 - discovery.survey_nn_rows
         assert 0 <= ordinary_nn_rows <= config.n
         total_sims = sims_used + discovery.tactical_sims_used
-        assert total_sims == int(root.child_visits.sum())
+        assert total_sims == int(root.child_visits_c.sum())
         diagnostics = SearchDiagnostics(
             identity=search_algorithm_identity(
-                config.proof_mode, config.discovery_mode
+                config.proof_mode, config.discovery_mode, config.virtual_loss_batch
             ),
             ordinary_sims_used=sims_used,
             tactical_sims_used=discovery.tactical_sims_used,
@@ -1522,7 +2168,7 @@ class GumbelSearch:
             discovery_status=discovery.status,
             root_scan=(
                 "exhaustive"
-                if config.discovery_mode == "root_win_v1"
+                if config.discovery_mode in _EXHAUSTIVE_ROOT_MODES
                 else "provider"
             ),
             # A value rather than a comparison a caller has to re-derive: `None`
@@ -1531,13 +2177,22 @@ class GumbelSearch:
             legacy_action=survivor if final != survivor else None,
             rescue_scope=rescue_scope,
             proof_excluded_actions=excluded,
+            refutation_status=refutation.status,
+            refuted_actions=tuple(sorted(refutation.refuted)),
+            refutation_scans=refutation.scans,
+            refutation_transitions=refutation.transitions,
+            refutation_truncated=refutation.truncated,
+            refutation_overridden=legacy[0] if final != legacy[0] else None,
         )
+        self._scratch_visits.fill(0)
+        self._scratch_visits[root.legal_actions] = root.child_visits_c
+        visit_counts = self._scratch_visits.copy()
         return SearchResult(
             action=final,
             policy_target=policy_target,
             root_prior_logits=root.logits,
             root_value=v_mix,
-            visit_counts=root.child_visits.copy(),
+            visit_counts=visit_counts,
             # Every backup is a root visit, the survey's included, so the total
             # is the one number that still equals `visit_counts.sum()`.
             sims_used=total_sims,
@@ -1562,7 +2217,7 @@ class GumbelSearch:
 
         **The root survey.** The root candidate list -- the provider's
         candidates under ``root_marshal_v1``, and EVERY offered legal action
-        under ``root_win_v1`` (KOM-234), where no provider call is made at all
+        under ``root_win_v1`` and ``root_win_v2`` (KOM-234), where no provider call is made at all
         and nothing at all is scanned while either side still holds drafting
         rights (KOM-235: no terminal exists there to be found) --
         is ordered by the search's own root score ``g(a) + logits(a)`` --
@@ -1606,7 +2261,7 @@ class GumbelSearch:
         # already narrowed by whatever the state declined to offer (a DRAFTMIN
         # filter, say). The provider never widens it, so a candidate it returns
         # is an action this search could have played anyway.
-        if self._config.discovery_mode == "root_win_v1":
+        if self._config.discovery_mode in _EXHAUSTIVE_ROOT_MODES:
             # KOM-234: the root half is exhaustive. Every offered legal action
             # is a candidate, so a win of any move type -- checkmate by a drop,
             # by a stack, by an ordinary move -- is verified, not just the
@@ -1635,15 +2290,29 @@ class GumbelSearch:
             )
             stats.provider_calls += 1
         logits = root.logits.astype(np.float64)
+        # KOM-1223 unit 2b (design section 5b): when `root_state` offers the
+        # play/undo fast path, use it to test terminality without a full
+        # clone -- `getattr`, not a protocol member, so the engine-free toy
+        # states `test_gumbel_root_win.py` drives (no board at all) fall back
+        # to the clone-and-`is_terminal()` loop unchanged. Either way, a
+        # candidate found terminal is re-played onto a real `probe` so the
+        # winner check and the witness below are built exactly as before.
+        fast_terminal_check = getattr(root_state, "is_terminal_after", None)
         # Best-first, so that when several candidates win the one the search
         # itself rates highest is the one attached. `sorted` is stable and the
         # ids arrive ascending, so ties fall to the lower id.
         for action in sorted(root_candidates, key=lambda a: -(gumbel[a] + logits[a])):
-            probe = root_state.clone()
-            probe.play(action)
             stats.candidate_verification_transitions += 1
-            if not probe.is_terminal():
-                continue
+            if fast_terminal_check is not None:
+                if not fast_terminal_check(action):
+                    continue
+                probe = root_state.clone()
+                probe.play(action)
+            else:
+                probe = root_state.clone()
+                probe.play(action)
+                if not probe.is_terminal():
+                    continue
             if self._verified_winner(provider, probe) != root.to_play:
                 continue
             # Terminal ingress: `_make_node` reads the value off the GAME and
@@ -1660,15 +2329,67 @@ class GumbelSearch:
             stats.status = "root_witness"
             return stats
 
+        # KOM-1237: when a wave evaluator is available, send every initial
+        # candidate that needs the network through ONE wave instead of one
+        # scalar round trip each. Every candidate's child_state is built once
+        # here, in `initial_candidates` order, and reused by the loop below.
+        # No wave call is made when no candidate needs the network (every
+        # candidate terminal, or the `root.children` filter below -- dead in
+        # practice since the witness path above already returned and
+        # candidates are distinct, kept only to mirror the loop's own
+        # `child is None` check): the production wave seam refuses an empty
+        # wave. `wave_evaluator is None` takes none of this and clones/plays
+        # inline exactly as before, so that path is byte-for-byte unchanged.
+        child_states: dict[int, SearchState] = {}
+        wave_nodes: dict[int, _Node] = {}
+        wave_evaluator = self._wave_evaluator
+        if wave_evaluator is not None:
+            wave_actions: list[int] = []
+            wave_states: list[SearchState] = []
+            wave_masks: list[npt.NDArray[np.bool_]] = []
+            for action in initial_candidates:
+                child_state = root_state.clone()
+                child_state.play(action)
+                child_states[action] = child_state
+                if action in root.children or child_state.is_terminal():
+                    continue
+                child_mask = self._expansion_mask(child_state)
+                wave_actions.append(action)
+                wave_states.append(child_state)
+                wave_masks.append(child_mask)
+            if wave_states:
+                answers = self._evaluate_wave(wave_evaluator, wave_states, wave_masks)
+                _check_wave_answer_count(wave_actions, answers)
+                for action, state, child_mask, answer in zip(
+                    wave_actions, wave_states, wave_masks, answers, strict=True
+                ):
+                    raw_logits, value, wdl = _unpack_evaluation(answer)
+                    wave_nodes[action] = self._evaluated_node(
+                        to_play=int(state.to_play()),
+                        legal=child_mask,
+                        raw_logits=raw_logits,
+                        value=value,
+                        wdl=wdl,
+                    )
+
         for action in initial_candidates:
-            child_state = root_state.clone()
-            child_state.play(action)
+            cached_state = child_states.get(action)
+            if cached_state is None:
+                child_state = root_state.clone()
+                child_state.play(action)
+            else:
+                child_state = cached_state
             stats.survey_root_transitions += 1
             child = root.children.get(action)
             if child is None:
-                rows_before = self._nn_rows
-                child = self._make_node(child_state, want_wdl=want_wdl)
-                stats.survey_nn_rows += self._nn_rows - rows_before
+                wave_node = wave_nodes.get(action)
+                if wave_node is not None:
+                    child = wave_node
+                    stats.survey_nn_rows += 1
+                else:
+                    rows_before = self._nn_rows
+                    child = self._make_node(child_state, want_wdl=want_wdl)
+                    stats.survey_nn_rows += self._nn_rows - rows_before
                 root.children[action] = child
             _backup([(root, action)], child)
             stats.tactical_sims_used += 1
@@ -1779,6 +2500,167 @@ class GumbelSearch:
             )
         return player
 
+    def _refute_decision(
+        self,
+        provider: TacticalProvider,
+        root: _Node,
+        root_state: SearchState,
+        tables: _ProofTables,
+        initial_candidates: list[int],
+        survivor: int,
+        gumbel: npt.NDArray[np.float64],
+        legacy: tuple[int, npt.NDArray[np.float64], RescueScope, int],
+    ) -> tuple[
+        tuple[int, npt.NDArray[np.float64], RescueScope, int], _RefutationStats
+    ]:
+        """Run the ``root_win_v2`` reply refutation of `legacy` (KOM-1321).
+
+        The edge the decision would play gets a reply scan
+        (:meth:`_reply_verdict`). If a reply refutes it, it is added to the
+        refuted set, and the KOM-221 choose step runs again on the tree's
+        bounds with that set overlaid as exact losses. This repeats until a
+        decision is not refuted. That is the same move an eager filter over
+        every edge would pick, because a refutation only lowers the refuted
+        edge's own upper bound. `tables` is the search's one tree resolution
+        (:func:`_proof_tables`, the same tables `legacy` was built from), and
+        the target is built once, for the final refuted set.
+
+        * If every offered edge is already tree-lost before the first scan, or
+          is refuted or tree-lost after a refutation, the pass stops with
+          status ``"all_lost"`` and returns `legacy` verbatim (at no cost in
+          the first case).
+        * An edge the tree proves a win (``L == 1.0``) cannot be refuted, so it
+          short-circuits to ``"no_reply"`` at no cost.
+        * Any verdict other than ``"refuted"`` is the final status, and the
+          current decision is returned. A ``"truncated"`` decision may be one
+          the pass never finished scanning.
+
+        Returns `(decision, stats)`, where `decision` has :func:`_proof_decision`'s
+        shape. Nothing on `root` is mutated, and no evaluator is called.
+        """
+        stats = _RefutationStats(status="cleared", refuted=[])
+        draft_root = _draft_is_open(root_state)
+        if all(tables.bounds[edge][1] == -1.0 for edge in tables.offered):
+            stats.status = "all_lost"
+            return legacy, stats
+        action = legacy[0]
+        choice: tuple[int, RescueScope, list[int]] | None = None
+        sigma = tables.sigma
+        while True:
+            assert action not in stats.refuted
+            if tables.bounds[action][0] == 1.0:
+                stats.status = "no_reply"
+                break
+            verdict = self._reply_verdict(
+                provider, root, root_state, action, draft_root, stats
+            )
+            if verdict != "refuted":
+                stats.status = verdict
+                break
+            stats.refuted.append(action)
+            bounds, sigma = _proof_overlay(tables, frozenset(stats.refuted))
+            if all(bounds[edge][1] == -1.0 for edge in tables.offered):
+                stats.status = "all_lost"
+                stats.truncated = False
+                return legacy, stats
+            scores = gumbel + tables.logits + sigma
+            choice = _proof_choose(
+                tables, bounds, scores, initial_candidates, survivor
+            )
+            action = choice[0]
+        stats.truncated = stats.status == "truncated"
+        if choice is None:
+            return legacy, stats
+        final, rescue_scope, admissible = choice
+        support = np.zeros(tables.logits.shape[0], dtype=np.bool_)
+        support[np.asarray(admissible, dtype=np.int64)] = True
+        target = _support_target(tables.logits + sigma, support)
+        excluded = len(tables.offered) - len(admissible)
+        return (final, target, rescue_scope, excluded), stats
+
+    def _reply_verdict(
+        self,
+        provider: TacticalProvider,
+        root: _Node,
+        root_state: SearchState,
+        action: int,
+        draft_root: bool,
+        stats: _RefutationStats,
+    ) -> Literal["refuted", "cleared", "no_reply", "draft_skipped", "truncated"]:
+        """Return the verdict of one root edge's reply scan (KOM-1321).
+
+        One of ``"refuted"``, ``"cleared"``, ``"no_reply"``, ``"draft_skipped"``
+        or ``"truncated"``, decided in this order:
+
+        1. the edge's attached child is terminal: ``"no_reply"``, at no cost;
+        2. the edge is replayed on a clone (one counted transition). A terminal
+           result is ``"no_reply"``;
+        3. at a drafting root, an edge after which the draft is still open is
+           ``"draft_skipped"``, because no terminal exists until both drafts
+           close;
+        4. an edge that leaves the root mover to move is ``"no_reply"``;
+        5. otherwise every legal reply is probed in ascending order (one
+           counted transition each). A reply refutes the edge only when the
+           provider's winner is the replying side AND the probe's
+           ``terminal_value()`` in that side's frame is exactly ``1.0``. If the
+           two disagree, :class:`ValueError` names both;
+        6. no reply wins: ``"cleared"``.
+
+        :data:`REFUTATION_TRANSITION_CAP` is read as a module global and
+        checked before every counted transition. Reaching it returns
+        ``"truncated"`` at once. Terminality is tested with
+        ``is_terminal_after`` when the state offers it, and a terminal reply is
+        then re-played on a real probe for the winner check. That re-play is
+        not counted.
+        """
+        child = root.children.get(action)
+        if child is not None and child.is_terminal:
+            return "no_reply"
+        if stats.transitions >= REFUTATION_TRANSITION_CAP:
+            return "truncated"
+        child_state = root_state.clone()
+        child_state.play(action)
+        stats.transitions += 1
+        if child_state.is_terminal():
+            return "no_reply"
+        if draft_root and _draft_is_open(child_state):
+            return "draft_skipped"
+        mover = int(child_state.to_play())
+        if mover == root.to_play:
+            return "no_reply"
+        stats.scans += 1
+        fast_terminal_check = getattr(child_state, "is_terminal_after", None)
+        for reply_id in np.flatnonzero(self._legal_mask(child_state)):
+            reply = int(reply_id)
+            if stats.transitions >= REFUTATION_TRANSITION_CAP:
+                return "truncated"
+            stats.transitions += 1
+            if fast_terminal_check is not None:
+                if not fast_terminal_check(reply):
+                    continue
+                probe = child_state.clone()
+                probe.play(reply)
+            else:
+                probe = child_state.clone()
+                probe.play(reply)
+                if not probe.is_terminal():
+                    continue
+            winner = self._verified_winner(provider, probe)
+            value = float(probe.terminal_value())
+            if int(probe.to_play()) != mover:
+                value = -value
+            by_winner = winner == mover
+            by_value = value == 1.0
+            if by_winner != by_value:
+                raise ValueError(
+                    f"reply {reply} to root edge {action}: the provider's "
+                    f"terminal_winner says {winner!r}, but terminal_value() in "
+                    f"the replying side's ({mover}) frame is {value!r}"
+                )
+            if by_winner:
+                return "refuted"
+        return "cleared"
+
     def _sequential_halving(
         self,
         root: _Node,
@@ -1816,6 +2698,19 @@ class GumbelSearch:
                     for _ in range(visits):
                         self._simulate(root, root_state, action)
                         sims_used += 1
+            elif self._config.virtual_loss_batch > 0:
+                # KOM-1224 unit 2: the overlay path. `GumbelSearch.__init__`
+                # refuses a nonzero batch without a wave evaluator, so this
+                # branch is reached only when both are true.
+                sims_used += self._run_waves_vl(
+                    wave_evaluator,
+                    root,
+                    root_state,
+                    survivors,
+                    per_action=per_action,
+                    remainder=remainder,
+                    b=self._config.virtual_loss_batch,
+                )
             else:
                 sims_used += self._run_waves(
                     wave_evaluator,
@@ -1848,12 +2743,20 @@ class GumbelSearch:
         candidate that ran out of budget before being visited is compared on
         the root's own value estimate instead of on a zero.
         """
-        completed_q, _ = _completed_q(root)
-        max_visits = int(root.child_visits.max()) if root.child_visits.size else 0
-        sigma = _sigma(completed_q, max_visits, self._config)
-        index = np.asarray(actions, dtype=np.int64)
+        completed_q_c, _ = _completed_q(root)
+        max_visits = int(root.child_visits_c.max()) if root.child_visits_c.size else 0
+        sigma_c = _sigma(completed_q_c, max_visits, self._config)
+        # `gumbel`/`root.logits` stay dense (A,), indexed by the global action
+        # id; `sigma_c` is compact, so `actions` is translated through
+        # `root._local` to reach the matching (L,) entries.
+        global_index = np.asarray(actions, dtype=np.int64)
+        local_index = np.asarray(
+            [root._local[action] for action in actions], dtype=np.int64
+        )
         return np.asarray(
-            gumbel[index] + root.logits.astype(np.float64)[index] + sigma[index],
+            gumbel[global_index]
+            + root.logits.astype(np.float64)[global_index]
+            + sigma_c[local_index],
             dtype=np.float64,
         )
 
@@ -1885,7 +2788,7 @@ class GumbelSearch:
                 leaf = child
                 break
             node = child
-            edge = _select_interior(child, self._config)
+            edge = _select_interior(child, self._config, self._sum_buf)
 
         _backup(path, leaf)
 
@@ -1968,14 +2871,12 @@ class GumbelSearch:
         # `_make_node(root_state)` has already gone through `self._evaluator`.
         # A stateful evaluator's "the first call is the root" reading therefore
         # holds on the wave schedule too (KOM-159 R9, `search`'s docstring).
-        answers = wave_evaluator([row.state for row in pending])
-        if len(answers) != len(pending):
-            raise ValueError(
-                f"wave evaluator returned {len(answers)} answers for a wave of "
-                f"{len(pending)} positions (root actions "
-                f"{[row.action for row in pending]}); answers must be "
-                f"positionally aligned with the states submitted"
-            )
+        answers = self._evaluate_wave(
+            wave_evaluator,
+            [row.state for row in pending],
+            [row.legal for row in pending],
+        )
+        _check_wave_answer_count([row.action for row in pending], answers)
 
         for row, answer in zip(pending, answers, strict=True):
             raw_logits, value, wdl = _unpack_evaluation(answer)
@@ -2023,7 +2924,174 @@ class GumbelSearch:
             if child.is_terminal:
                 return path, state, child
             node = child
-            edge = _select_interior(child, self._config)
+            edge = _select_interior(child, self._config, self._sum_buf)
+
+    def _descend_vl(
+        self,
+        root: _Node,
+        root_state: SearchState,
+        action: int,
+        pending: dict[int, tuple[_Node, npt.NDArray[np.int64]]],
+    ) -> tuple[str, list[tuple[_Node, int]], SearchState, _Node | None]:
+        """Walk one simulation down `action`'s subtree under the overlay.
+
+        :meth:`_descend` with the virtual-loss overlay read at every interior
+        selection and one new outcome (design §3, §4): returns ``(kind, path,
+        state, leaf)`` where `kind` is one of
+
+        * ``"collision"`` -- the edge this descent would create a new leaf at
+          already carries a nonzero pending count in `pending`: some other
+          descent in this same pass is already in flight for exactly this
+          leaf. Nothing is applied and `leaf` is ``None``; the caller spends no
+          visit and stops this survivor's batch for the pass (KOM-1224 design
+          §4).
+        * ``"terminal"`` -- the descent reached a terminal position, whether
+          through a brand-new edge (built and attached here, costing no
+          evaluator call, exactly as :meth:`_descend`) or by passing through a
+          pending edge to an already-attached terminal child -- the design's
+          "a descent that reaches a terminal child through a pending edge is a
+          terminal, not a collision." `leaf` is the terminal node.
+        * ``"leaf"`` -- an unexpanded, non-terminal position: the one case
+          that needs a network evaluation. `leaf` is ``None`` and `state` is
+          the position to evaluate, exactly as :meth:`_descend`'s ``None``
+          case.
+
+        Every interior node's selection reads `pending`'s entry for that node
+        (``None`` if it has none yet), so a node with other descents' pending
+        visits already on it is scored by the effective rule (design §3); a
+        fresh node sees exactly what :meth:`_descend` would have.
+        """
+        state = root_state.clone()
+        node = root
+        edge = action
+        path: list[tuple[_Node, int]] = []
+
+        while True:
+            path.append((node, edge))
+            state.play(edge)
+            child = node.children.get(edge)
+            if child is None:
+                entry = pending.get(id(node))
+                if entry is not None and int(entry[1][node._local[edge]]) > 0:
+                    return "collision", path, state, None
+                if state.is_terminal():
+                    leaf = self._make_node(
+                        state, want_wdl=root.child_wdl_sums is not None
+                    )
+                    node.children[edge] = leaf
+                    return "terminal", path, state, leaf
+                return "leaf", path, state, None
+            if child.is_terminal:
+                return "terminal", path, state, child
+            node = child
+            entry = pending.get(id(node))
+            pending_c = entry[1] if entry is not None else None
+            edge = _select_interior(node, self._config, self._sum_buf, pending_c)
+
+    def _run_waves_vl(
+        self,
+        wave_evaluator: AnyWaveEvaluator,
+        root: _Node,
+        root_state: SearchState,
+        survivors: list[int],
+        *,
+        per_action: int,
+        remainder: int,
+        b: int,
+    ) -> int:
+        """Run one halving round's visits under the virtual-loss overlay.
+
+        KOM-1224 design §3's while-owed collection loop: each active survivor
+        contributes up to `b` pending leaves per pass (collisions end its
+        batch early, design §4), every pass's leaves are submitted as one
+        wave, and the pass's overlay is required empty before the next one
+        starts (:func:`_require_overlay_clear`, F13). The progress argument
+        (design §3) is why this always terminates: every pass's first descent
+        of every still-owed survivor sees no pending count on its own disjoint
+        subtree, so it cannot collide, and the round's whole allocation is
+        spent in at most ``max(owed)`` passes.
+
+        Returns the number of simulations run, checked against the round's
+        allocation with a :class:`RuntimeError` rather than a bare ``assert``
+        (design §3, the module docstring's "Exact budget accounting," so the
+        check survives ``-O``).
+        """
+        config = self._config
+        bound = max_wave_width(config.m, config.n, b)
+        owed = {
+            action: per_action + (1 if position < remainder else 0)
+            for position, action in enumerate(survivors)
+        }
+        allocation = per_action * len(survivors) + remainder
+        ran = 0
+
+        while any(owed[action] > 0 for action in survivors):
+            pending: dict[int, tuple[_Node, npt.NDArray[np.int64]]] = {}
+            members: list[tuple[list[tuple[_Node, int]], SearchState]] = []
+            for action in sorted(a for a in survivors if owed[a] > 0):
+                slots = 0
+                while slots < b and owed[action] > 0:
+                    kind, path, state, leaf = self._descend_vl(
+                        root, root_state, action, pending
+                    )
+                    if kind == "collision":
+                        break
+                    owed[action] -= 1
+                    ran += 1
+                    if kind == "terminal":
+                        if leaf is None:
+                            raise RuntimeError(
+                                "a terminal descent returned no leaf node"
+                            )
+                        _backup(path, leaf)
+                        continue
+                    _add_pending(pending, path, 1)
+                    members.append((path, state))
+                    slots += 1
+
+            if members:
+                if len(members) > bound:
+                    raise RuntimeError(
+                        f"a virtual-loss wave of {len(members)} rows exceeds "
+                        f"max_wave_width({config.m}, {config.n}, {b}) = "
+                        f"{bound}"
+                    )
+                masks = [self._expansion_mask(state) for _, state in members]
+                answers = self._evaluate_wave(
+                    wave_evaluator, [state for _, state in members], masks
+                )
+                if len(answers) != len(members):
+                    raise ValueError(
+                        f"wave evaluator returned {len(answers)} answers for "
+                        f"a virtual-loss wave of {len(members)} positions; "
+                        f"answers must be positionally aligned with the "
+                        f"states submitted"
+                    )
+                for (path, state), mask, answer in zip(
+                    members, masks, answers, strict=True
+                ):
+                    raw_logits, value, wdl = _unpack_evaluation(answer)
+                    node = self._evaluated_node(
+                        to_play=int(state.to_play()),
+                        legal=mask,
+                        raw_logits=raw_logits,
+                        value=value,
+                        wdl=wdl,
+                    )
+                    parent, parent_edge = path[-1]
+                    parent.children[parent_edge] = node
+                    _add_pending(pending, path, -1)
+                    _backup(path, node)
+
+            _require_overlay_clear(pending)
+
+        if ran != allocation:
+            raise RuntimeError(
+                f"virtual-loss collection spent {ran} visits, expected "
+                f"{allocation} (per_action={per_action}, remainder="
+                f"{remainder}, survivors={len(survivors)})"
+            )
+        return ran
 
     def _make_node(self, state: SearchState, *, want_wdl: bool = False) -> _Node:
         """Return a node for `state`, evaluating it unless it is terminal.
@@ -2045,11 +3113,14 @@ class GumbelSearch:
                 value=float(state.terminal_value()),
                 legal=np.zeros(0, dtype=np.bool_),
                 logits=np.zeros(0, dtype=np.float32),
+                sum_buf=self._sum_buf,
                 wdl=_terminal_wdl(state) if want_wdl else None,
             )
 
         mask = self._expansion_mask(state)
-        raw_logits, value, wdl = _unpack_evaluation(self._evaluator(state))
+        raw_logits, value, wdl = _unpack_evaluation(
+            self._evaluate_leaf(state, mask)
+        )
         return self._evaluated_node(
             to_play=to_play,
             legal=mask,
@@ -2067,6 +3138,43 @@ class GumbelSearch:
                 "has no move to make and no result to back up"
             )
         return mask
+
+    def _evaluate_leaf(
+        self, state: SearchState, mask: npt.NDArray[np.bool_]
+    ) -> EvalAnswer:
+        """Evaluate `state`, handing over its already-computed `mask`.
+
+        KOM-1223 unit 3a (legal set once per leaf): `mask` is the caller's own
+        legal mask for `state` -- `_make_node`'s `_expansion_mask`, or
+        `_forced_move`'s -- passed straight to the evaluator so it does not
+        call `SearchState.legal_mask()` a second time on the same leaf. Handed
+        over only when the evaluator declared the optional parameter
+        (`self._evaluator_accepts_mask`, detected once at construction, never
+        re-probed per leaf); every evaluator that did not -- every test stub,
+        the arena, the gauntlet -- is called exactly as it always was.
+        """
+        if self._evaluator_accepts_mask:
+            return cast(MaskedAnyEvaluator, self._evaluator)(state, mask)
+        return self._evaluator(state)
+
+    def _evaluate_wave(
+        self,
+        wave_evaluator: AnyWaveEvaluator,
+        states: list[SearchState],
+        masks: list[npt.NDArray[np.bool_]],
+    ) -> Sequence[EvalAnswer]:
+        """Evaluate `states` as one wave, handing over their precomputed `masks`.
+
+        The wave counterpart of `_evaluate_leaf`: `masks[i]` is
+        `_run_one_wave`'s own `_expansion_mask(states[i])`, positionally
+        aligned with `states` exactly as the answers must be. Handed over only
+        when `wave_evaluator` declared the parameter
+        (`self._wave_evaluator_accepts_masks`); otherwise called exactly as
+        today.
+        """
+        if self._wave_evaluator_accepts_masks:
+            return cast(MaskedAnyWaveEvaluator, wave_evaluator)(states, masks)
+        return wave_evaluator(states)
 
     def _evaluated_node(
         self,
@@ -2121,6 +3229,7 @@ class GumbelSearch:
             value=scalar,
             legal=legal,
             logits=logits,
+            sum_buf=self._sum_buf,
             wdl=None if wdl is None else _as_wdl(wdl),
         )
 
@@ -2163,7 +3272,9 @@ class GumbelSearch:
         # first: the forced-move path runs no simulation, so a stateful
         # evaluator sees exactly one state per search here and it is the root
         # (KOM-159 R9, `search`'s docstring).
-        raw_logits, value, wdl = _unpack_evaluation(self._evaluator(state.clone()))
+        raw_logits, value, wdl = _unpack_evaluation(
+            self._evaluate_leaf(state.clone(), legal)
+        )
         # Through the SAME checkpoint every other path uses (KOM-179). This
         # branch used to `np.asarray` the logits and hand them straight back:
         # a width-1 vector was returned as `root_prior_logits` -- a field every
@@ -2204,7 +3315,7 @@ class GumbelSearch:
             discovery_active = config.discovery_mode != "off"
             diagnostics = SearchDiagnostics(
                 identity=search_algorithm_identity(
-                    config.proof_mode, config.discovery_mode
+                    config.proof_mode, config.discovery_mode, config.virtual_loss_batch
                 ),
                 ordinary_sims_used=0,
                 root_nn_rows=1,
@@ -2223,8 +3334,15 @@ class GumbelSearch:
                 # it; `discovery_status` is what says whether it ran.
                 root_scan=(
                     "exhaustive"
-                    if config.discovery_mode == "root_win_v1"
+                    if config.discovery_mode in _EXHAUSTIVE_ROOT_MODES
                     else "provider"
+                ),
+                # KOM-1321: one legal move has no alternative to refute it in
+                # favour of.
+                refutation_status=(
+                    "bypassed_forced_root"
+                    if config.discovery_mode == "root_win_v2"
+                    else "off"
                 ),
             )
         return SearchResult(

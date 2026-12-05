@@ -1902,6 +1902,58 @@ def test_the_gumbel_config_carries_the_scheduled_scale(tmp_path: Path) -> None:
             )
 
 
+def _vl_worker(directory: Path, virtual_loss_batch_full: int) -> SelfPlayWorker:
+    """A worker whose only interesting property is its full-search batch width."""
+    return SelfPlayWorker(
+        _StubEvaluator(num_actions()),
+        SelfPlayConfig(
+            workers=1,
+            process_batch_size=1,
+            prob_fast=0.75,
+            draw_score=0.2,
+            virtual_loss_batch_full=virtual_loss_batch_full,
+        ),
+        WorkerConfig(
+            worker_id=1,
+            incarnation=0,
+            run_seed=20261125,
+            games=1,
+            shard_dir=str(directory),
+        ),
+        ShardWriter(directory, SCHEMA),
+    )
+
+
+def test_virtual_loss_batch_is_zero_on_fast_moves_and_the_flag_on_full(
+    tmp_path: Path,
+) -> None:
+    """KOM-1224 design §5, F3: ``_gumbel_config`` forwards ``B`` on full moves
+    only -- draft and not -- and ``0`` on every fast move whatever the flag says.
+
+    Fast searches must stay byte-identical whether the flag is on or off, so a
+    nonzero ``virtual_loss_batch_full`` reaching a fast ``GumbelConfig`` would be
+    the one regression this design cannot tolerate.
+    """
+    worker = _vl_worker(tmp_path / "vl-on", virtual_loss_batch_full=8)
+    for in_draft in (False, True):
+        fast_config = worker._gumbel_config(True, in_draft, 1)  # noqa: SLF001
+        assert fast_config.virtual_loss_batch == 0, (
+            f"fast config carried a nonzero batch at in_draft={in_draft}"
+        )
+        full_config = worker._gumbel_config(False, in_draft, 1)  # noqa: SLF001
+        assert full_config.virtual_loss_batch == 8, (
+            f"full config lost the batch at in_draft={in_draft}"
+        )
+
+    # At the default (flag off) every cell is 0, as it was before the field
+    # existed.
+    off = _vl_worker(tmp_path / "vl-off", virtual_loss_batch_full=0)
+    for fast in (False, True):
+        for in_draft in (False, True):
+            built = off._gumbel_config(fast, in_draft, 1)  # noqa: SLF001
+            assert built.virtual_loss_batch == 0
+
+
 def test_a_fast_draft_ply_lands_at_the_default_scale(tmp_path: Path) -> None:
     """#16: at ``(draft 2.0, fast 0.5)`` a fast draft ply is exactly ``1.0``.
 

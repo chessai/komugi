@@ -94,7 +94,7 @@ import os
 import warnings
 import zipfile
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -103,6 +103,7 @@ import numpy as np
 import numpy.typing as npt
 
 from komugi.engine.action_encoding import SHU_BLOCK
+from komugi.selfplay.book import GAME_CLASSES, GameClass
 from komugi.selfplay.records import MLH_SCALE
 from komugi.terminations import TERMINATION_DRAW
 from komugi.train.shards import SHARD_GLOB, Schema, ShardWarning, read_columns
@@ -209,6 +210,15 @@ bug in this module still escapes as a traceback instead of being reported as
 bit rot.
 """
 
+CensusClassifier = Callable[[int, int], GameClass]
+"""``classify(game_id, min_ply)`` -> one game's opening class (KOM-1311).
+
+Built per iteration by
+:func:`komugi.campaign.opening_record.census_classifier`; ``min_ply`` is the
+game's smallest ``ply`` on disk. :func:`game_stats` drops ``"random"``,
+``"seeded"`` and ``"early_finish"`` (KOM-1322) games from the draft census
+only."""
+
 
 @dataclass(frozen=True, slots=True)
 class GameStats:
@@ -243,7 +253,11 @@ class GameStats:
             swallowed the whole draft) contributes a ``0`` to the median rather
             than being excluded: the median is over *games*, and a campaign
             whose games have stopped drafting is exactly what this number has
-            to be able to say.
+            to be able to say. Games a classifier labels ``"random"``,
+            ``"seeded"`` or ``"early_finish"`` are dropped from the median, not
+            counted as ``0`` (:attr:`census_excluded_random`,
+            :attr:`census_excluded_seeded`,
+            :attr:`census_excluded_early_finish`).
         median_placements_b: The same for black.
         early_shu_games: Games in which **at least one side** ended its draft
             (its last draft row's action is in
@@ -267,6 +281,15 @@ class GameStats:
         cap_p_ge_03_share: The share of turn-capped games whose ``p`` reaches
             :data:`CAP_P_THRESHOLD`; ``0.0`` for no cap games. **K1's gate**:
             the counterfactual census puts it at 41% on campaign 6.
+        census_excluded_random: Games a :data:`CensusClassifier` labelled
+            ``"random"`` and dropped from the draft census (the two placement
+            medians and :attr:`early_shu_games`) -- their draft did not start
+            from an empty board (KOM-1311). ``0`` without a classifier.
+        census_excluded_seeded: The same for ``"seeded"`` games.
+        census_excluded_early_finish: The same for ``"early_finish"`` games
+            (KOM-1322): one seat played a scripted early 終, so counting them
+            would move :attr:`early_shu_games` and the ramp gate. ``0``
+            without a classifier.
     """
 
     games: int
@@ -286,6 +309,9 @@ class GameStats:
     cap_adjudicated_games: int = 0
     cap_p_mean: float = 0.0
     cap_p_ge_03_share: float = 0.0
+    census_excluded_random: int = 0
+    census_excluded_seeded: int = 0
+    census_excluded_early_finish: int = 0
 
     @property
     def draw_rate(self) -> float:
@@ -312,8 +338,19 @@ class GameStats:
         per iteration beside the count it is a rate of, for the reason
         :attr:`draw_rate` states: a rate over four games is not a measurement,
         and only the denominator says so.
+
+        The denominator is the games the draft census counted: ``games`` less
+        :attr:`census_excluded_random`, :attr:`census_excluded_seeded` and
+        :attr:`census_excluded_early_finish` (identical to ``games`` without a
+        classifier).
         """
-        return 0.0 if self.games == 0 else self.early_shu_games / self.games
+        counted = (
+            self.games
+            - self.census_excluded_random
+            - self.census_excluded_seeded
+            - self.census_excluded_early_finish
+        )
+        return 0.0 if counted == 0 else self.early_shu_games / counted
 
 
 EMPTY: Final[GameStats] = GameStats(
@@ -540,8 +577,76 @@ def _draft_census(
     )
 
 
+def _classified_census(
+    shards: Sequence[_DraftRows],
+    games: npt.NDArray[Any],
+    min_ply: npt.NDArray[Any],
+    classify: CensusClassifier,
+) -> tuple[_DraftCensus, int, int, int]:
+    """Run :func:`_draft_census` over the games `classify` does not exclude.
+
+    `classify` is called once per game, ``classify(game_id, min_ply)``, in
+    ascending game-id order (`games` and `min_ply` are aligned). ``"random"``,
+    ``"seeded"`` and ``"early_finish"`` (KOM-1322) games are dropped from
+    `games` **and** from every column
+    of every shard: :func:`_draft_census` buckets rows by ``searchsorted``
+    into `games`, so a row whose game was removed only from `games` would be
+    counted against its neighbour.
+
+    Returns:
+        The census over the kept games, then the random, seeded and
+        early_finish counts.
+
+    Raises:
+        ValueError: If `classify` answers a label outside
+            :data:`~komugi.selfplay.book.GAME_CLASSES`.
+    """
+    excluded: list[int] = []
+    random = 0
+    seeded = 0
+    early_finish = 0
+    for g, p in zip(games.tolist(), min_ply.tolist(), strict=True):
+        label = classify(int(g), int(p))
+        if label not in GAME_CLASSES:
+            raise ValueError(
+                f"game {g} has min(ply) {p} but was classified {label!r}, "
+                f"not one of {GAME_CLASSES}"
+            )
+        if label == "random":
+            random += 1
+            excluded.append(int(g))
+        elif label == "seeded":
+            seeded += 1
+            excluded.append(int(g))
+        elif label == "early_finish":
+            early_finish += 1
+            excluded.append(int(g))
+    if not excluded:
+        return _draft_census(shards, games), 0, 0, 0
+    drop = np.asarray(excluded, dtype=games.dtype)
+    kept = games[~np.isin(games, drop)]
+    if kept.size == 0:
+        return _NO_DRAFT, random, seeded, early_finish
+    filtered: list[_DraftRows] = []
+    for shard in shards:
+        keep = ~np.isin(shard.game_id, drop)
+        filtered.append(
+            _DraftRows(
+                game_id=shard.game_id[keep],
+                ply=shard.ply[keep],
+                drafting=shard.drafting[keep],
+                to_play=shard.to_play[keep],
+                action=shard.action[keep],
+            )
+        )
+    return _draft_census(filtered, kept), random, seeded, early_finish
+
+
 def game_stats(
-    shard_dir: str | os.PathLike[str], *, cap_plies: int = TURN_CAP_PLIES
+    shard_dir: str | os.PathLike[str],
+    *,
+    cap_plies: int = TURN_CAP_PLIES,
+    classify: CensusClassifier | None = None,
 ) -> GameStats:
     """Census the games under `shard_dir`, whatever level of the tree it names.
 
@@ -561,6 +666,11 @@ def game_stats(
             (a future ticket's, a synthetic tree's) can say so, and so the
             comparison is ``>=`` against a stated number rather than an
             equality against an assumed one.
+        classify: Optional :data:`CensusClassifier` (KOM-1311), called once
+            per game with its id and ``min(ply)``. ``"random"``, ``"seeded"``
+            and ``"early_finish"`` games leave the draft census and are counted in
+            ``census_excluded_*``; every other field is unchanged. ``None``
+            (the default) is today's census exactly.
 
     Returns:
         The :class:`GameStats` for those shards.
@@ -638,7 +748,17 @@ def game_stats(
     # The games, in ascending id order, are `game_id[first]` -- the key every
     # draft row is bucketed into below, so the two halves of this census count
     # over exactly the same set of games.
-    census = _draft_census(draft, game_id[first])
+    excluded_random = 0
+    excluded_seeded = 0
+    excluded_early_finish = 0
+    if classify is None:
+        census = _draft_census(draft, game_id[first])
+    else:
+        # `ply[first]` is each game's min(ply): the lexsort above orders a
+        # game's rows by ply.
+        census, excluded_random, excluded_seeded, excluded_early_finish = (
+            _classified_census(draft, game_id[first], ply[first], classify)
+        )
 
     # KOM-245's cap labels. `p` is a GAME-level number -- every row of an
     # adjudicated game carries the same `max(w, l)`, the leader's as a win and
@@ -671,6 +791,9 @@ def game_stats(
             if cap_p.size
             else 0.0
         ),
+        census_excluded_random=excluded_random,
+        census_excluded_seeded=excluded_seeded,
+        census_excluded_early_finish=excluded_early_finish,
     )
 
 
@@ -690,8 +813,16 @@ def stats_for_iteration(
     The import is deferred to call time because :mod:`komugi.campaign.loop`
     imports this module -- the boundary stamps these numbers on every
     iteration's record -- and a module-level import here would close that
-    cycle.
+    cycle. The same holds for :mod:`komugi.campaign.opening_record`
+    (opening_record -> game_class -> loop -> this module), whose
+    :func:`~komugi.campaign.opening_record.census_classifier` supplies the
+    iteration's classifier (``None`` without seeds or random openings).
     """
     from komugi.campaign.loop import shard_root
+    from komugi.campaign.opening_record import census_classifier
 
-    return game_stats(shard_root(root, iteration), cap_plies=cap_plies)
+    return game_stats(
+        shard_root(root, iteration),
+        cap_plies=cap_plies,
+        classify=census_classifier(root, iteration),
+    )

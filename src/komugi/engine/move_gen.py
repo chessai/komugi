@@ -76,6 +76,22 @@ piece_probes: dict[str, list] = {
 
 _LEAP_PIECES = {CANNON, MUSKETEER, ARCHER}
 
+_VALID_RULES = ("gungijs", "ligungi")
+
+
+def _check_rules(rules: str) -> None:
+    """Raise ValueError unless *rules* is a recognised profile (F6).
+
+    D1's ``RulesProfile`` spells LEGACY as "legacy"; this module's LEGACY
+    spelling is "gungijs" (D6). Validating here, at the public entry points,
+    stops a mismatched spelling (or any other typo) from silently enabling
+    LIGUNGI reach instead of raising.
+    """
+    if rules not in _VALID_RULES:
+        raise ValueError(
+            f"unknown rules value: {rules!r} (expected one of {_VALID_RULES})"
+        )
+
 
 def _get_available_squares(
     direction: list[int],
@@ -83,6 +99,8 @@ def _get_available_squares(
     origin: list[int],
     length: float,
     board: list,
+    *,
+    rules: str = "gungijs",
 ) -> list[str]:
     """Return reachable squares along *direction* from *start*, given *origin* piece."""
     y, x = start
@@ -131,6 +149,30 @@ def _get_available_squares(
         if fx < 1 or fx > 9 or fy < 1 or fy > 9:
             break
 
+        # LIGUNGI rule (2): for a diagonal archer leap beyond the first
+        # target, the pure-diagonal squares (m,m) for m = 2..step+1 must
+        # also be no taller than the archer — same test as every other
+        # archer square (docs/design/training-rules-ligungi.md 1.1). The
+        # requirement set for step k contains the one for k-1, so blocking
+        # here is exact: no later step can succeed either.
+        if (
+            rules != "gungijs"
+            and origin_piece["type"] == ARCHER
+            and abs(dy) == 1
+            and abs(dx) == 1
+            and step >= 1
+        ):
+            blocked = False
+            for m in range(2, step + 2):
+                chk_y, chk_x = py + m * dy, px + m * dx
+                if 1 <= chk_y <= 9 and 1 <= chk_x <= 9:
+                    q = get_top(f"{chk_y}-{chk_x}", board)
+                    if q is not None and q["tier"] > origin_piece["tier"]:
+                        blocked = True
+                        break
+            if blocked:
+                break
+
         p = get_top(f"{fy}-{fx}", board)
         if p is not None and p["tier"] > origin_piece["tier"]:
             break
@@ -175,8 +217,24 @@ def _get_betrayal_combos(
     tower: list[dict],
     hand: list[dict],
     color: str,
+    *,
+    rules: str = "gungijs",
+    drop_type: str | None = None,
 ) -> list[list[dict]]:
-    """Return all betrayal combo subsets for a tactician move."""
+    """Return all betrayal combo subsets for a tactician move.
+
+    LEGACY ("gungijs"): every non-empty subset of enemies whose type
+    qualifies, gungi.js ``getBetrayalCombos`` semantics — the KOM-170 drop
+    copy is NOT counted here (tests/rules/test_betrayal_hand_invariant.py
+    documents the divergence this preserves).
+
+    LIGUNGI ("ligungi"): rule (3) is all-or-nothing
+    (docs/design/training-rules-ligungi.md section 3.2, B3) — the only
+    conversion offered converts every enemy in *tower*, and only if every
+    enemy type qualifies, counting *drop_type*'s own copy against the hand
+    (KOM-170) the same way cymovegen does — so this oracle has no known
+    Cython divergence under "ligungi".
+    """
     enemies = [p for p in tower if p["color"] != color]
     if not enemies:
         return []
@@ -187,6 +245,15 @@ def _get_betrayal_combos(
     enemy_count: dict[str, int] = {}
     for e in enemies:
         enemy_count[e["type"]] = enemy_count.get(e["type"], 0) + 1
+
+    if rules == "ligungi":
+        for etype, ecount in enemy_count.items():
+            needed = ecount + (1 if etype == drop_type else 0)
+            if not any(
+                p["type"] == etype and p["count"] >= needed for p in player_hand
+            ):
+                return []
+        return [list(enemies)]
 
     # A type qualifies iff hand has count >= number of that type in tower
     betrayal_options: list[dict] = []
@@ -201,8 +268,11 @@ def _get_betrayal_combos(
 # generateMovesForSquare
 # ---------------------------------------------------------------------------
 
-def generate_moves_for_square(square: str, fen: str) -> list[dict]:
+def generate_moves_for_square(
+    square: str, fen: str, *, rules: str = "gungijs"
+) -> list[dict]:
     """Generate all pseudo-legal moves for the piece on top of *square*."""
+    _check_rules(rules)
     parsed = parse_fen(fen)
     board = parsed["board"]
     turn = parsed["turn"]
@@ -242,7 +312,9 @@ def generate_moves_for_square(square: str, fen: str) -> list[dict]:
             length = pc["tier"] + pcarry - 1
 
         reachable.extend(
-            _get_available_squares([dy, dx], [sy, sx], [py, px], length, board)
+            _get_available_squares(
+                [dy, dx], [sy, sx], [py, px], length, board, rules=rules
+            )
         )
 
     max_tier = 3 if mode == "advanced" else 2
@@ -269,7 +341,9 @@ def generate_moves_for_square(square: str, fen: str) -> list[dict]:
                         pc["type"] == TACTICIAN
                         and any(tp["color"] != pc["color"] for tp in t)
                     ):
-                        combos = _get_betrayal_combos(t, hand, pc["color"])
+                        combos = _get_betrayal_combos(
+                            t, hand, pc["color"], rules=rules
+                        )
                         for combo in combos:
                             moves.append(
                                 _create_move(
@@ -296,8 +370,11 @@ def generate_moves_for_square(square: str, fen: str) -> list[dict]:
 # generateArata
 # ---------------------------------------------------------------------------
 
-def generate_arata(piece_hp: dict, fen: str) -> list[dict]:
+def generate_arata(
+    piece_hp: dict, fen: str, *, rules: str = "gungijs"
+) -> list[dict]:
     """Generate arata (hand placement) moves for *piece_hp* (a HandPiece)."""
+    _check_rules(rules)
     parsed = parse_fen(fen)
     board = parsed["board"]
     turn = parsed["turn"]
@@ -367,7 +444,13 @@ def generate_arata(piece_hp: dict, fen: str) -> list[dict]:
             t = (p["tier"] if p is not None else 0) + 1
             tower = get(s, board)
             betrayal_combos = (
-                _get_betrayal_combos(tower, hand, piece_hp["color"])
+                _get_betrayal_combos(
+                    tower,
+                    hand,
+                    piece_hp["color"],
+                    rules=rules,
+                    drop_type=piece_hp["type"],
+                )
                 if piece_hp["type"] == TACTICIAN and tower is not None
                 else []
             )
@@ -555,7 +638,9 @@ def _make_move(move: dict, fen: str) -> tuple[str, str]:
 # Attack / check queries
 # ---------------------------------------------------------------------------
 
-def _get_attacked_squares(square: str, board: list) -> list[str]:
+def _get_attacked_squares(
+    square: str, board: list, *, rules: str = "gungijs"
+) -> list[str]:
     """Return all squares attacked by the piece on top of *square*."""
     pc = get_top(square, board)
     if pc is None:
@@ -590,13 +675,18 @@ def _get_attacked_squares(square: str, board: list) -> list[str]:
             length = pc["tier"] + pcarry - 1
 
         attacked.extend(
-            _get_available_squares([dy, dx], [sy, sx], [py, px], length, board)
+            _get_available_squares(
+                [dy, dx], [sy, sx], [py, px], length, board, rules=rules
+            )
         )
     return attacked
 
 
-def is_square_attacked(square: str, by_color: str, board: list) -> bool:
+def is_square_attacked(
+    square: str, by_color: str, board: list, *, rules: str = "gungijs"
+) -> bool:
     """Return True if *square* is attacked by any piece of *by_color*."""
+    _check_rules(rules)
     parts = square.split("-")
     target_rank, target_file = int(parts[0]), int(parts[1])
     target_square = f"{target_rank}-{target_file}"
@@ -605,14 +695,15 @@ def is_square_attacked(square: str, by_color: str, board: list) -> bool:
         pc = get_top(sq, board)
         if pc is None or pc["color"] != by_color:
             continue
-        attacked = _get_attacked_squares(sq, board)
+        attacked = _get_attacked_squares(sq, board, rules=rules)
         if any(s.startswith(target_square) for s in attacked):
             return True
     return False
 
 
-def in_check(color: str, fen: str) -> bool:
+def in_check(color: str, fen: str, *, rules: str = "gungijs") -> bool:
     """Return True if *color*'s marshal is in check."""
+    _check_rules(rules)
     parsed = parse_fen(fen)
     board = parsed["board"]
     opposite = "b" if color == "w" else "w"
@@ -620,7 +711,7 @@ def in_check(color: str, fen: str) -> bool:
     for sq in SQUARES:
         pc = get_top(sq, board)
         if pc is not None and pc["type"] == MARSHAL and pc["color"] == color:
-            return is_square_attacked(sq, opposite, board)
+            return is_square_attacked(sq, opposite, board, rules=rules)
 
     return False
 
@@ -634,23 +725,29 @@ def would_be_in_check_after_move(move: dict) -> bool:
 # generate_all_moves  (mirrors gungi.ts moves())
 # ---------------------------------------------------------------------------
 
-def generate_all_moves(fen: str) -> list[dict]:
+def generate_all_moves(fen: str, *, rules: str = "gungijs") -> list[dict]:
     """Generate all pseudo-legal moves for the side to move.
 
     During draft: all arata moves for all hand pieces.
     Otherwise: all board moves + all arata (hand) moves.
+
+    *rules* defaults to "gungijs" (byte-identical to today); every existing
+    caller (api.py included) passes nothing and is unaffected.
     """
+    _check_rules(rules)
     parsed = parse_fen(fen)
     drafting = parsed["drafting"]
     hand = parsed["hand"]
 
     if drafting["b"] or drafting["w"]:
         # Draft phase: only arata
-        return [m for hp in hand for m in generate_arata(hp, fen)]
+        return [m for hp in hand for m in generate_arata(hp, fen, rules=rules)]
 
     # Normal play
     board_moves = [
-        m for sq in SQUARES for m in generate_moves_for_square(sq, fen)
+        m
+        for sq in SQUARES
+        for m in generate_moves_for_square(sq, fen, rules=rules)
     ]
-    hand_moves = [m for hp in hand for m in generate_arata(hp, fen)]
+    hand_moves = [m for hp in hand for m in generate_arata(hp, fen, rules=rules)]
     return board_moves + hand_moves

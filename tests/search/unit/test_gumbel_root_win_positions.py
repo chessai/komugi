@@ -35,6 +35,7 @@ diagnostics.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -42,16 +43,26 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
-# Every root here is built from an explicit FEN, never a bare ``Game()``, so
-# nothing depends on GUNGI_MODE. Setting it at import would leak it to every
-# later test and every process they spawn (collection imports all modules
-# first); tests/test_import_time_environ.py holds that line.
+# GUNGI_MODE is never set here (tests/test_import_time_environ.py forbids an
+# import-time write); where a test needs the advanced start, the module's
+# autouse fixture sets the class-level start mode and restores it after.
 from komugi.engine.cyboard import board_from_fen
 from komugi.engine.fen import ADVANCED_POSITION
 from komugi.engine.game import Game
 from komugi.search import GumbelConfig, GumbelSearch, SearchResult, SearchState
 from komugi.selfplay.adapter import GameState
 from komugi.selfplay.tactical import GameMarshalCaptureProvider
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _advanced_start_mode() -> Iterator[None]:
+    """Run this module's tests from the advanced start position, then restore the class-level mode."""
+    previous = Game._START_MODE  # noqa: SLF001
+    Game.set_start_mode("advanced")
+    try:
+        yield
+    finally:
+        Game.set_start_mode(previous)
 
 # ---------------------------------------------------------------------------
 # The positions

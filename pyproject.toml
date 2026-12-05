@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 [tool.mypy]
 strict = true
 files = ["src/komugi", "tests", "stubs"]
-exclude = '(^reference/|^build/|^docs/)'
+exclude = '(^reference/|^build/|^docs/|^tests/search/golden/)'
 # stubs/ holds hand-written stubs for third-party packages that ship no types
 # (Cython). The stub for the compiled komugi._probe lives next to the .pyx it
 # describes (src/komugi/_probe.pyi): a second `komugi` package tree under

@@ -57,6 +57,17 @@ a booked run and a bookless run at one seed would no longer differ in the book
 alone. Pure because an offline audit (:mod:`komugi.campaign.book_audit`) has to
 recompute which entry a game used from the seed and the book file, with no
 record field and no logging.
+
+**Classifying a prefixed game (KOM-1305).** By default a source game with
+``min(ply) != 0`` is booked when ``min(ply) ∈ [MIN_PLIES, MAX_PLIES]`` and
+truncated otherwise. :func:`build_book` and :func:`booked_fraction` also accept
+an opt-in :data:`SourceClassifier` that recomputes the worker's draws (seed,
+then book, then random opening) and answers one of :data:`GAME_CLASSES` --
+unbooked, booked, seeded, random, truncated, early_finish -- so seeded and
+random-opening games stop reading as booked or as data loss. Residuals: data loss inside a
+random prefix's planned range still reads as random; a ply-0 game the context
+predicts as seeded or booked reads truncated in the audit while the builder
+still mines it (a wrong context, not data loss).
 """
 
 from __future__ import annotations
@@ -69,16 +80,17 @@ import re
 import statistics
 import zipfile
 import zlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import numpy as np
 import numpy.typing as npt
 
 from komugi.engine.game import Game
 from komugi.engine.observation import MAX_TURNS, PLANE_MAP_VERSION
+from komugi.engine.rules import RulesProfile
 from komugi.selfplay.adapter import GameState
 from komugi.selfplay.records import (
     BOOK_BUILD_DOMAIN,
@@ -243,6 +255,39 @@ _GameKey = tuple[int, int]
 
 ``game_id`` is unique per ``(worker, incarnation, game_index)`` within a run but
 *not* across iterations, so the iteration is part of the key."""
+
+GameClass = Literal[
+    "unbooked", "booked", "seeded", "random", "truncated", "early_finish"
+]
+"""What a game's opening was, as recomputed from the seeds (KOM-1305).
+
+``unbooked`` -- played from ply 0; ``booked`` -- a book prefix of exactly the
+recomputed entry's length; ``seeded`` -- a KOM-254 seed prefix cut exactly at
+the recomputed cut; ``random`` -- a KOM-1296 random prefix of at most the
+planned plies; ``truncated`` -- a nonzero ``min(ply)`` no recompute explains,
+i.e. data loss; ``early_finish`` -- a ply-0 game with a KOM-1322 early-finish
+plan (one seat played a scripted 終 early; still mined, D10). Precedence follows the worker's draw order: seeded, then
+booked, then random (only for an unseeded unbooked game). Defined here rather
+than under ``campaign/`` for the import-cycle reason the module docstring
+gives; :mod:`komugi.campaign.game_class` is the classifier. Residual: data loss
+that leaves ``min(ply)`` inside a random plan's range still reads ``random``."""
+
+GAME_CLASSES: Final[tuple[str, ...]] = (
+    "unbooked",
+    "booked",
+    "seeded",
+    "random",
+    "truncated",
+    "early_finish",
+)
+"""Every :data:`GameClass` label, in that order. A classifier answering anything
+else is refused with ``ValueError`` by every consumer here."""
+
+SourceClassifier = Callable[[int, int, int], GameClass]
+"""``(iteration, game_id, min_ply) -> GameClass`` -- the opt-in classifier
+:func:`build_book` and :func:`booked_fraction` accept in place of the legacy
+``min(ply)`` range rule (:func:`komugi.campaign.game_class.source_classifier`
+builds one)."""
 
 
 def running_gungi_mode() -> str:
@@ -553,6 +598,10 @@ class _Admission:
     ``skipped_*`` are counted in **games**, never in draws, and are deliberately
     outside ``candidates_drawn``'s partition (§2.2, R7): a data-loss signal and a
     sampler-accounting signal must not be added together.
+
+    ``seeded``/``random`` count the source games a classifier labelled so
+    (KOM-1305) and stay 0 without one; ``uses_classifier`` records whether one
+    was supplied, which is what decides whether the manifest reports them.
     """
 
     eligible: dict[_GameKey, list[int]]
@@ -560,9 +609,14 @@ class _Admission:
     booked: int
     truncated: int
     short: int
+    seeded: int
+    random: int
+    uses_classifier: bool
 
 
-def _admit_games(index: _Index) -> _Admission:
+def _admit_games(
+    index: _Index, classify: SourceClassifier | None = None
+) -> _Admission:
     """Classify every source game and build the ``shard -> [(game, d)]`` pool.
 
     Rows are addressed **by their ``ply`` value, never by position in a list**:
@@ -571,8 +625,26 @@ def _admit_games(index: _Index) -> _Admission:
     indexing there would replay actions from plies ``L … L+d−1`` out of a fresh
     game -- the "plausible wrong prefix" failure §3.1 rejects encoder inversion
     for.
+
+    `classify` (KOM-1305) only labels the games that are *skipped* anyway: a
+    game whose lowest ply is 0 is mined without ever calling it, so a
+    classifier never changes which games are mined. For ``min(ply) != 0`` its
+    label (``booked``/``seeded``/``random``/``truncated``) picks the counter;
+    ``unbooked`` -- a prefixed game cannot have been played from ply 0 -- or a
+    label outside :data:`GAME_CLASSES` raises ``ValueError``. Without one the
+    legacy range rule applies: ``[MIN_PLIES, MAX_PLIES]`` booked, else
+    truncated.
     """
-    admission = _Admission(eligible={}, pool={}, booked=0, truncated=0, short=0)
+    admission = _Admission(
+        eligible={},
+        pool={},
+        booked=0,
+        truncated=0,
+        short=0,
+        seeded=0,
+        random=0,
+        uses_classifier=classify is not None,
+    )
     for key in sorted(index.plies):
         present = index.plies[key]
         lowest = min(present)
@@ -581,10 +653,25 @@ def _admit_games(index: _Index) -> _Admission:
             # they mean different things: the first is normal operation, the
             # second is data loss (a skipped non-final shard is the expected
             # shape of a preemption).
-            if MIN_PLIES <= lowest <= MAX_PLIES:
-                admission.booked += 1
+            label: str
+            if classify is None:
+                label = "booked" if MIN_PLIES <= lowest <= MAX_PLIES else "truncated"
             else:
+                label = classify(key[0], key[1], lowest)
+            if label == "booked":
+                admission.booked += 1
+            elif label == "seeded":
+                admission.seeded += 1
+            elif label == "random":
+                admission.random += 1
+            elif label == "truncated":
                 admission.truncated += 1
+            else:
+                raise ValueError(
+                    f"source game {key[1]} of iteration {key[0]} has min(ply) "
+                    f"{lowest} but was classified {label!r}: a prefixed game is "
+                    f"one of booked/seeded/random/truncated"
+                )
             continue
         length = max(present) + 1
         # [MIN_PLIES-1, MAX_PLIES-1] intersected with [0, length-2]: `length-2`
@@ -732,6 +819,8 @@ def build_book(
     min_entries: int = MIN_ENTRIES,
     entries_per_source_game: int = ENTRIES_PER_SOURCE_GAME,
     target_shard_budget: int = TARGET_SHARD_BUDGET,
+    rules: RulesProfile = RulesProfile.LEGACY,
+    classify: SourceClassifier | None = None,
 ) -> Path | None:
     """Build ``<root>/books/gen_<iteration>.json`` and return its path, or ``None``.
 
@@ -774,6 +863,19 @@ def build_book(
         min_entries: Below this, no file is written.
         entries_per_source_game: The per-source-game acceptance quota.
         target_shard_budget: How many shards the target pass may open.
+        rules: Which legality/terminal rules (KOM-1129's
+            :class:`~komugi.engine.rules.RulesProfile`) the stem replay below
+            is refereed under (KOM-1130). Default ``LEGACY``, every book this
+            project has built so far -- a caller that wants a booked run's
+            replay to agree with the rules its workers play under passes
+            ``rules=RulesProfile.LIGUNGI`` explicitly.
+        classify: Opt-in (KOM-1305) recompute-based labeller for the skipped
+            ``min(ply) != 0`` source games (:func:`_admit_games`). It never
+            changes which games are mined, only how the skipped ones are
+            counted: with it the manifest adds ``skipped_seeded_source_games``
+            and ``skipped_random_source_games``, so
+            ``skipped_truncated_source_games`` means data loss alone. ``None``
+            (the default) writes exactly today's manifest.
 
     Returns:
         The path written, or ``None`` if the book was too thin to write.
@@ -790,7 +892,7 @@ def build_book(
         return None
 
     index = _index_window(sources)
-    admission = _admit_games(index)
+    admission = _admit_games(index, classify)
     candidate_slots = sorted(admission.pool)
     if not candidate_slots:
         return None
@@ -850,6 +952,7 @@ def build_book(
                 quota=quota,
                 entries_per_source_game=entries_per_source_game,
                 rejected=rejected,
+                rules=rules,
             )
             if entry is not None:
                 seen.add(entry.actions)
@@ -927,6 +1030,7 @@ def _draw_candidate(
     quota: Mapping[_GameKey, int],
     entries_per_source_game: int,
     rejected: dict[str, int],
+    rules: RulesProfile = RulesProfile.LEGACY,
 ) -> BookEntry | None:
     """Turn one ``(game, d)`` pair into an entry, or count why it was rejected.
 
@@ -941,6 +1045,11 @@ def _draw_candidate(
     verified nothing yet, and a shard that disagrees with the engine is exactly
     what this check exists to notice. The loud failure is the worker's, at load
     time (§6.3), where the book has already claimed the prefix is legal.
+
+    `rules` (KOM-1130) is the referee the stem is replayed under: a stem that
+    is legal under ``LEGACY`` and leaves the mover's own marshal exposed is
+    ``rejected_illegal`` under ``LIGUNGI``, exactly as a shard that disagreed
+    with the engine already was.
     """
     source_iteration, game_id = game
     present = index.plies[game]
@@ -956,7 +1065,7 @@ def _draw_candidate(
     prefix = [
         index.action_at[(source_iteration, game_id, ply)] for ply in range(deviation)
     ]
-    state = GameState(Game(), _REPLAY_DRAW_SCORE)
+    state = GameState(Game(rules=rules), _REPLAY_DRAW_SCORE)
     for action in prefix:
         if state.is_terminal() or not bool(state.legal_mask()[action]):
             rejected["rejected_illegal"] += 1
@@ -1091,6 +1200,12 @@ def _build_stats(
         "target_shards_read": shards_read,
         "skipped_source_iterations": [dict(item) for item in skipped_source_iterations],
     }
+    if admission.uses_classifier:
+        # Emitted only under a classifier (KOM-1305), so a legacy build's
+        # manifest stays byte-identical. With them, `skipped_truncated_*`
+        # counts data loss alone rather than also seeded/random openings.
+        stats["skipped_seeded_source_games"] = admission.seeded
+        stats["skipped_random_source_games"] = admission.random
     stats.update(rejected)
     return stats
 
@@ -1372,6 +1487,17 @@ class BookedFraction:
     ``min(ply)`` alone -- a booked game that also lost rows *within* ``[4, 12]``
     reads as booked with a fabricated ``L`` -- so this class reports the counts it
     can defend and nothing more.
+
+    ``seeded`` and ``random`` (KOM-1305) are filled only by a classified audit
+    and, like ``truncated``, sit outside the denominator: a KOM-254 seeded game
+    or a KOM-1296 random-opening game is neither booked nor unbooked. Without a
+    classifier both stay 0.
+
+    ``early_finish`` (KOM-1322) counts the ply-0 games a classified audit
+    labelled ``early_finish``. They passed the book draw unbooked, so they are
+    **in** the denominator (``fraction = booked / (booked + unbooked +
+    early_finish)``) while keeping their own counter; ``unbooked`` excludes
+    them. Without a classifier it stays 0.
     """
 
     booked: int
@@ -1379,11 +1505,15 @@ class BookedFraction:
     truncated: int
     fraction: float
     interval: tuple[float, float]
+    seeded: int = 0
+    random: int = 0
+    early_finish: int = 0
 
     @property
     def classified(self) -> int:
-        """Return the denominator: booked plus unbooked, truncated excluded."""
-        return self.booked + self.unbooked
+        """Return the denominator: booked + unbooked + early_finish, truncated
+        excluded."""
+        return self.booked + self.unbooked + self.early_finish
 
 
 def _binomial_cdf(successes: int, trials: int, probability: float) -> float:
@@ -1447,7 +1577,10 @@ def clopper_pearson(
 
 
 def booked_fraction(
-    root: str | os.PathLike[str], iterations: Iterable[int]
+    root: str | os.PathLike[str],
+    iterations: Iterable[int],
+    *,
+    classify: SourceClassifier | None = None,
 ) -> BookedFraction:
     """Classify every source game of `iterations` as unbooked, booked or truncated.
 
@@ -1463,6 +1596,15 @@ def booked_fraction(
         reported separately, never silently counted as booked.
 
     Reads two ``int64`` columns per shard and nothing else.
+
+    With `classify` (KOM-1305) the range rule is replaced: **every** game,
+    ``min(ply) == 0`` included, gets ``classify(iteration, game_id, min_ply)``
+    and lands in one of the six :data:`GAME_CLASSES` counters (any other label
+    raises ``ValueError``); the fraction and interval are over
+    ``booked + unbooked + early_finish`` (KOM-1322: an early-finish game passed
+    the book draw unbooked). A ply-0 game the classifier's context predicts
+    as seeded or booked therefore reads ``truncated`` here while the builder
+    still mines it -- the signal of a wrong context, not of data loss.
     """
     root_path = Path(root)
     lowest: dict[_GameKey, int] = {}
@@ -1479,6 +1621,28 @@ def booked_fraction(
                 current = lowest.get(key)
                 if current is None or ply < current:
                     lowest[key] = ply
+
+    if classify is not None:
+        counts = dict.fromkeys(GAME_CLASSES, 0)
+        for (iteration, game_id_value), value in lowest.items():
+            label = classify(iteration, game_id_value, value)
+            if label not in counts:
+                raise ValueError(
+                    f"game {game_id_value} of iteration {iteration} was "
+                    f"classified {label!r}, not one of {GAME_CLASSES}"
+                )
+            counts[label] += 1
+        denominator = counts["booked"] + counts["unbooked"] + counts["early_finish"]
+        return BookedFraction(
+            booked=counts["booked"],
+            unbooked=counts["unbooked"],
+            truncated=counts["truncated"],
+            fraction=counts["booked"] / denominator if denominator else 0.0,
+            interval=clopper_pearson(counts["booked"], denominator),
+            seeded=counts["seeded"],
+            random=counts["random"],
+            early_finish=counts["early_finish"],
+        )
 
     booked = unbooked = truncated = 0
     for value in lowest.values():

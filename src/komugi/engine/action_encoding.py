@@ -401,16 +401,23 @@ def encode_cython_move(move: dict) -> int:
         return A1_START + (from_sq * 4 + sel) * 81 + to_sq
 
 
-def decode_cython_action(action_id: int, board) -> dict:
+def decode_cython_action(action_id: int, board, *, rules: int = 0) -> dict:
     """Decode an action id to the matching cymovegen move-record dict.
 
     *board* is a cyboard.Board.  Generates all moves via cymovegen and finds
     the record whose conversion selector matches the id exactly — the same
     rule as the string-based decode_action.
+
+    *rules* (KOM-1129, design D5) is passed straight to
+    ``generate_all_moves``: RULES_LEGACY (0, default, byte-identical to every
+    caller that predates this keyword) or RULES_LIGUNGI (1). Under LIGUNGI an
+    action outside the legal set is absent from ``legal`` and so raises the
+    same ``ValueError`` an unknown id always has, rather than being decoded
+    and played.
     """
     from komugi.engine.cymovegen import generate_all_moves
 
-    legal = generate_all_moves(board)
+    legal = generate_all_moves(board, rules)
 
     if action_id < A1_START:
         # Block A0 — route or capture
@@ -476,16 +483,125 @@ def decode_cython_action(action_id: int, board) -> dict:
         )
 
 
-def legal_cython_action_ids(board) -> set[int]:
+def _tower(cells, r: int, f: int) -> list[int]:
+    """The non-empty piece codes at 0-based (r, f), bottom to top."""
+    out = []
+    for t in range(3):
+        code = int(cells[r, f, t])
+        if code == 0:
+            break
+        out.append(code)
+    return out
+
+
+def _direct_candidate(action_id: int, board) -> dict | None:
+    """The record *action_id* names on *board*, built off the board alone.
+
+    Returns None when the id cannot name any record here (out of range, an
+    empty origin, a selector bit on a non-enemy).  The record is NOT yet
+    known to be legal: ``validate_single_move`` decides that.
+    """
+    from komugi.engine.cymovegen import make_move_record
+
+    if not 0 <= action_id < ACTION_SIZE:
+        return None
+    cells = board.cells_arr
+    turn = int(board.turn)
+
+    if action_id < B_START:
+        if action_id < A1_START:
+            from_idx, to_idx = divmod(action_id - A0_START, 81)
+            sel = -1
+        else:
+            plane, to_idx = divmod(action_id - A1_START, 81)
+            from_idx, sel = divmod(plane, 4)
+        fr, ff = divmod(from_idx, 9)
+        ff = 8 - ff
+        tr, tf = divmod(to_idx, 9)
+        tf = 8 - tf
+        src = _tower(cells, fr, ff)
+        if not src:
+            return None
+        pc_ti, pc_color = (src[-1] - 1) >> 1, (src[-1] - 1) & 1
+        dst = _tower(cells, tr, tf)
+        captured: list[tuple[int, int]] = []
+        if sel == -1:
+            if not dst:
+                return make_move_record(_MT_ROUTE, pc_ti, pc_color,
+                                        fr + 1, ff + 1, len(src),
+                                        tr + 1, tf + 1, 1, [], False)
+            if ((dst[-1] - 1) & 1) == pc_color:
+                return None
+            new_tier = 1
+            for t, code in enumerate(dst):
+                if ((code - 1) & 1) == pc_color:
+                    new_tier += 1
+                else:
+                    captured.append(((code - 1) >> 1, t + 1))
+            return make_move_record(_MT_CAPTURE, pc_ti, pc_color,
+                                    fr + 1, ff + 1, len(src),
+                                    tr + 1, tf + 1, new_tier, captured, False)
+        if not dst:
+            return None
+        for t in range(2):
+            if sel & (1 << t):
+                if t >= len(dst) or ((dst[t] - 1) & 1) == pc_color:
+                    return None
+                captured.append(((dst[t] - 1) >> 1, t + 1))
+        return make_move_record(_MT_TSUKE if sel == 0 else _MT_BETRAY,
+                                pc_ti, pc_color, fr + 1, ff + 1, len(src),
+                                tr + 1, tf + 1, len(dst) + 1, captured, False)
+
+    finished = action_id >= C_START
+    plane, to_idx = divmod(action_id - (C_START if finished else B_START), 81)
+    piece_idx, bsel = divmod(plane, 2)
+    tr, tf = divmod(to_idx, 9)
+    tf = 8 - tf
+    dst = _tower(cells, tr, tf)
+    captured = []
+    if bsel:
+        if not dst or ((dst[0] - 1) & 1) == turn:
+            return None
+        captured.append(((dst[0] - 1) >> 1, 1))
+    return make_move_record(_MT_ARATA, piece_idx, turn, 0, 0, 0,
+                            tr + 1, tf + 1, len(dst) + 1, captured, finished)
+
+
+def decode_cython_action_direct(action_id: int, board, *, rules: int = 0) -> dict:
+    """``decode_cython_action`` without building the whole legal move list.
+
+    Recovers the move by the same O(1) block arithmetic, reads the moving,
+    captured and converted pieces off the board, and checks the one record
+    with ``cymovegen.validate_single_move`` (True iff it is in
+    ``generate_all_moves(board, rules)``).  Returns the same record dict
+    (KOM-1223 design section 5a) and raises ValueError in the same cases:
+    an id with no legal record, and whatever ``generate_all_moves`` itself
+    raises (an unknown *rules*, a LIGUNGI play-phase marshal violation).
+    """
+    from komugi.engine.cymovegen import validate_single_move
+
+    candidate = _direct_candidate(action_id, board)
+    # An empty candidate still runs validate_single_move's up-front checks,
+    # so the generator's own ValueErrors fire for every id, legal or not.
+    if validate_single_move(board, candidate if candidate is not None else {}, rules):
+        assert candidate is not None
+        return candidate
+    raise ValueError(f"No legal move for action {action_id}")
+
+
+def legal_cython_action_ids(board, *, rules: int = 0) -> set[int]:
     """Return the action ids of all legal cython moves.
 
     *board* is a cyboard.Board.  The encoding is injective over a move list
     now that the selector distinguishes the betray family (KOM-028), so the
     set has exactly one id per record — asserted here because a residual
     collapse would otherwise show up only as a silently missing action.
+
+    *rules* (KOM-1129, design D5) is passed straight to
+    ``generate_all_moves``: RULES_LEGACY (0, default) or RULES_LIGUNGI (1).
     """
     from komugi.engine.cymovegen import generate_all_moves
-    moves = generate_all_moves(board)
+    moves = generate_all_moves(board, rules)
     ids = {encode_cython_move(m) for m in moves}
     assert len(ids) == len(moves), (
         f"action encoding is not injective at this position: {len(moves)} "

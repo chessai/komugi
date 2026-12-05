@@ -62,9 +62,11 @@ from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
+import torch
 
 from komugi.campaign import factory, pinned
 from komugi.campaign.factory import NET_ENV
+from komugi.engine.rules import RulesProfile
 from komugi.eval.arena import (
     ArenaConfig,
     ArenaPlayer,
@@ -226,6 +228,14 @@ class AnchorPin:
     so. ``profile_source`` distinguishes an observed pair from one inferred for
     a line written before the keys existed -- see
     :data:`PROFILE_SOURCE_LEGACY_INFERRED`.
+
+    It also records **which rules the gauntlet against this anchor plays**
+    (KOM-1136), on the same terms: a rules switch changes what the score
+    measures exactly as a search switch would, so ``engine_rules`` is the
+    other half of "is this score comparable to that one". ``rules_source``
+    distinguishes an observed value from one inferred for a line written
+    before the key existed, the same way ``profile_source`` does for the
+    modes.
     """
 
     generation: int
@@ -242,6 +252,10 @@ class AnchorPin:
     proof_mode: str = "off"
     discovery_mode: str = "off"
     profile_source: str = PROFILE_SOURCE_RECORDED
+    # Appended LAST (KOM-1136), after every field an existing construction
+    # site already names positionally or by keyword.
+    engine_rules: str = "legacy"
+    rules_source: str = PROFILE_SOURCE_RECORDED
 
     def __post_init__(self) -> None:
         """Refuse a pin whose provenance claim is not one the search can run."""
@@ -250,6 +264,15 @@ class AnchorPin:
             raise ValueError(
                 f"unknown profile_source {self.profile_source!r}; expected one "
                 f"of {PROFILE_SOURCES!r}"
+            )
+        # The one dispatch point for "what names a rules profile" -- a pin
+        # claiming a profile this build cannot referee must fail here, not at
+        # the first Game() the gauntlet against it constructs.
+        RulesProfile(self.engine_rules)
+        if self.rules_source not in PROFILE_SOURCES:
+            raise ValueError(
+                f"unknown rules_source {self.rules_source!r}; expected one of "
+                f"{PROFILE_SOURCES!r}"
             )
 
     @property
@@ -284,6 +307,8 @@ class AnchorPin:
             "proof_mode": self.proof_mode,
             "discovery_mode": self.discovery_mode,
             "profile_source": self.profile_source,
+            "engine_rules": self.engine_rules,
+            "rules_source": self.rules_source,
         }
 
 
@@ -408,6 +433,38 @@ def _pin_search_profile(parsed: Mapping[str, Any]) -> tuple[str, str, str]:
     return (proof_mode, discovery_mode, PROFILE_SOURCE_RECORDED)
 
 
+def _pin_engine_rules(parsed: Mapping[str, Any]) -> tuple[str, str]:
+    """Return ``(engine_rules, rules_source)`` for one pin line (KOM-1136).
+
+    A line with no ``engine_rules`` key predates this field and is read as the
+    legacy rules it can only have been played under, marked
+    :data:`PROFILE_SOURCE_LEGACY_INFERRED` -- the same reasoning
+    :func:`_pin_search_profile` applies to the modes. A line carrying the key
+    is a provenance *claim* and is validated as one.
+
+    Raises:
+        ValueError: If the recorded value is not a name
+            :class:`~komugi.engine.rules.RulesProfile` knows, or if the line
+            asserts a ``rules_source`` other than :data:`PROFILE_SOURCE_RECORDED`
+            alongside a recorded ``engine_rules``.
+    """
+    if "engine_rules" not in parsed:
+        return ("legacy", PROFILE_SOURCE_LEGACY_INFERRED)
+    engine_rules = str(parsed["engine_rules"])
+    RulesProfile(engine_rules)
+    if "rules_source" in parsed:
+        asserted = str(parsed["rules_source"])
+        if asserted != PROFILE_SOURCE_RECORDED:
+            raise ValueError(
+                f"pin line for generation {parsed.get('gen')!r} carries "
+                f"engine_rules {engine_rules!r} but asserts rules_source "
+                f"{asserted!r}; a line that carries engine_rules recorded it, "
+                f"so the only source it may claim is "
+                f"{PROFILE_SOURCE_RECORDED!r}"
+            )
+    return (engine_rules, PROFILE_SOURCE_RECORDED)
+
+
 def read_pins(root: str | os.PathLike[str]) -> tuple[AnchorPin, ...]:
     """Return every anchor generation this root has pinned, oldest first.
 
@@ -453,12 +510,15 @@ def read_pins(root: str | os.PathLike[str]) -> tuple[AnchorPin, ...]:
         # mode pair that does not exist is a claim, and it must not be swallowed
         # by the partial-line tolerance above.
         proof_mode, discovery_mode, profile_source = _pin_search_profile(parsed)
+        engine_rules, rules_source = _pin_engine_rules(parsed)
         pins.append(
             AnchorPin(
                 **required,
                 proof_mode=proof_mode,
                 discovery_mode=discovery_mode,
                 profile_source=profile_source,
+                engine_rules=engine_rules,
+                rules_source=rules_source,
             )
         )
     return tuple(pins)
@@ -492,6 +552,7 @@ def pin_anchor(
     draw_score: float,
     proof_mode: str = "off",
     discovery_mode: str = "off",
+    engine_rules: str = "legacy",
 ) -> AnchorPin:
     """Freeze `source` as anchor generation `generation` and return its pin.
 
@@ -550,6 +611,11 @@ def pin_anchor(
         proof_mode=proof_mode,
         discovery_mode=discovery_mode,
         profile_source=PROFILE_SOURCE_RECORDED,
+        # The rules the gauntlet against THIS anchor will actually be played
+        # with, stamped here for the same reason the modes are: the line
+        # records an observation, not this build's default (KOM-1136).
+        engine_rules=engine_rules,
+        rules_source=PROFILE_SOURCE_RECORDED,
     )
     _append_pin(root, pin)
     return pin
@@ -813,18 +879,26 @@ class ShardRequest:
     challenger_discovery_mode: str = "off"
     anchor_proof_mode: str = "off"
     anchor_discovery_mode: str = "off"
+    # Appended LAST again (KOM-1136): the one rules both entrants are built
+    # and refereed under -- unlike the modes, not per side, because the
+    # gauntlet's own rules switch is a property of the match, not of an
+    # entrant.
+    engine_rules: str = "legacy"
 
     def __post_init__(self) -> None:
         """Refuse a request no shard could play, in the PARENT process.
 
         Both pairs, because either side alone can name a search that does not
         exist, and a shard that discovers that after ``spawn`` reports it as a
-        dead child rather than as a bad request.
+        dead child rather than as a bad request. ``engine_rules`` likewise: an
+        unknown profile must fail here, not at the first ``Game()`` the shard
+        builds after it has already been spawned.
         """
         validate_search_modes(
             self.challenger_proof_mode, self.challenger_discovery_mode
         )
         validate_search_modes(self.anchor_proof_mode, self.anchor_discovery_mode)
+        RulesProfile(self.engine_rules)
 
     def __getstate__(self) -> tuple[object, ...]:
         """Return every field value, in field order, as a plain tuple.
@@ -837,18 +911,23 @@ class ShardRequest:
         return _request_getstate(self)
 
     def __setstate__(self, state: object) -> None:
-        """Restore from a current (17-field) or legacy (13-field) payload.
+        """Restore from a current (18-field), KOM-226 (17-field) or legacy
+        (13-field) payload.
 
         A 13-field payload predates the modes, so it is restored as
-        ``off``/``off`` on both sides -- exactly the search it was produced by.
-        Any other length is refused rather than padded: it is a payload this
-        build cannot interpret, and a silently-defaulted mode would be a shard
-        playing a search its request does not name.
+        ``off``/``off`` on both sides plus ``engine_rules="legacy"`` -- exactly
+        the search and the rules it was produced by. A 17-field payload
+        predates ``engine_rules`` (KOM-1136) and is restored as
+        ``"legacy"`` for the same reason: a parent that predates the field
+        could only have played the engine's historical rules. Any other
+        length is refused rather than padded: it is a payload this build
+        cannot interpret, and a silently-defaulted field would be a shard
+        playing a search, or a rules profile, its request does not name.
 
         Raises:
             ValueError: If *state* is not a list or tuple, is of any length
-                other than 13 or 17, or carries a mode pair the search cannot
-                run.
+                other than 13, 17 or 18, or carries a mode pair or a rules
+                profile the search cannot run.
         """
         _request_setstate(self, state)
 
@@ -861,7 +940,16 @@ and cannot change, so a future appended field must appear here as a NEW accepted
 length rather than shift what "legacy" means.
 """
 
-_CURRENT_REQUEST_FIELDS: Final[int] = 17
+_KOM226_REQUEST_FIELDS: Final[int] = 17
+"""Field count as of KOM-226: the per-side modes in, ``engine_rules`` not yet.
+
+A second frozen literal, by the rule above: when KOM-1136 appended
+``engine_rules``, the KOM-226-era payload became history in its turn, and a
+parent still running that code can pickle one into a shard respawned on this
+one.
+"""
+
+_CURRENT_REQUEST_FIELDS: Final[int] = 18
 
 
 def _request_getstate(request: ShardRequest) -> tuple[object, ...]:
@@ -881,13 +969,16 @@ def _request_setstate(request: ShardRequest, state: object) -> None:
             f"{type(state).__name__}"
         )
     if len(state) == _LEGACY_REQUEST_FIELDS:
-        values: tuple[object, ...] = (*state, "off", "off", "off", "off")
+        values: tuple[object, ...] = (*state, "off", "off", "off", "off", "legacy")
+    elif len(state) == _KOM226_REQUEST_FIELDS:
+        values = (*state, "legacy")
     elif len(state) == _CURRENT_REQUEST_FIELDS:
         values = state
     else:
         raise ValueError(
             f"ShardRequest.__setstate__ expects {_CURRENT_REQUEST_FIELDS} field "
-            f"values (or the legacy {_LEGACY_REQUEST_FIELDS}), got {len(state)}"
+            f"values (or the legacy {_KOM226_REQUEST_FIELDS} or "
+            f"{_LEGACY_REQUEST_FIELDS}), got {len(state)}"
         )
     names = tuple(f.name for f in dataclasses.fields(request))
     # object.__setattr__ because the class is frozen (and slotted, so there is
@@ -923,7 +1014,10 @@ def run_shard(request: ShardRequest) -> tuple[tuple[GameRecord, ...], tuple[int,
     else:
         os.environ.pop(NET_ENV, None)
     config = ArenaConfig(
-        games=request.games, seed=request.seed, draw_score=request.draw_score
+        games=request.games,
+        seed=request.seed,
+        draw_score=request.draw_score,
+        engine_rules=request.engine_rules,
     )
     # Each side with ITS OWN modes: a gauntlet whose two entrants were built
     # from one pair could never express the comparison the profile switch
@@ -978,6 +1072,7 @@ def _shard_requests(
     device: str,
     challenger_modes: tuple[str, str] = ("off", "off"),
     anchor_modes: tuple[str, str] = ("off", "off"),
+    engine_rules: str = "legacy",
 ) -> tuple[ShardRequest, ...]:
     """Build one request per non-empty shard range, in range order.
 
@@ -1010,6 +1105,7 @@ def _shard_requests(
             challenger_discovery_mode=challenger_modes[1],
             anchor_proof_mode=anchor_modes[0],
             anchor_discovery_mode=anchor_modes[1],
+            engine_rules=engine_rules,
         )
         for piece in ranges
         if len(piece) > 0
@@ -1069,6 +1165,41 @@ def _reap(children: list[BaseProcess]) -> None:
             continue
 
 
+def _pin_shard_threads(n: int) -> None:
+    """Pin a fresh gauntlet-shard process to `n` torch threads (KOM-1240 U5a).
+
+    Runs as a :class:`ProcessPoolExecutor` initializer, so it is the first
+    thing each shard process does: `set_num_interop_threads` only accepts a
+    call before any parallel work starts, which is true here and nowhere
+    else in this process's life.
+    """
+    torch.set_num_threads(n)
+    try:
+        torch.set_num_interop_threads(n)
+    except RuntimeError:
+        pass
+
+
+def _shard_pool(
+    workers: int, shard_threads: int | None
+) -> ProcessPoolExecutor:
+    """Build the gauntlet's shard pool, pinned to `shard_threads` if given.
+
+    `shard_threads=None` is today's call exactly: no initializer, so an
+    unpinned gauntlet's torch thread count is whatever the spawned
+    interpreter defaults to.
+    """
+    context = multiprocessing.get_context("spawn")
+    if shard_threads is None:
+        return ProcessPoolExecutor(max_workers=workers, mp_context=context)
+    return ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=context,
+        initializer=_pin_shard_threads,
+        initargs=(shard_threads,),
+    )
+
+
 def run_gauntlet(
     root: str | os.PathLike[str],
     challenger_path: str | os.PathLike[str],
@@ -1083,6 +1214,8 @@ def run_gauntlet(
     deadline_s: float | None = None,
     gauntlet_profile: str = GAUNTLET_PROFILE_LEGACY,
     selfplay_modes: tuple[str, str] | None = None,
+    engine_rules: str = "legacy",
+    shard_threads: int | None = None,
 ) -> GauntletResult:
     """Verify the anchor, play the gauntlet in subprocesses, and score it.
 
@@ -1127,13 +1260,29 @@ def run_gauntlet(
             :data:`~komugi.campaign.pinned.GAUNTLET_SHARD_DEADLINE_S` **at call
             time**, so the pin is one number rather than a default frozen into
             this signature at import.
+        engine_rules: Which rules (KOM-1129's
+            :class:`~komugi.engine.rules.RulesProfile`) both entrants are built
+            and refereed under. The default ``"legacy"`` is every gauntlet
+            this project has ever played; a campaign that trains under
+            :attr:`~komugi.engine.rules.RulesProfile.LIGUNGI` passes
+            ``"ligungi"`` here (KOM-1136), and the pin must agree -- a gauntlet
+            is a net comparison, and a rules switch changes what the score
+            measures exactly as a search switch would (D4).
+        shard_threads: When given, pins every shard process to this many torch
+            intra- and inter-op threads before it runs its first task
+            (KOM-1240 U5a) -- an unpinned gauntlet competes with concurrent
+            self-play for CPU threads. ``None`` (the default) installs no pool
+            initializer and leaves torch's thread count exactly as it is
+            today.
 
     Raises:
         ValueError: If the ``selfplay`` profile is selected without a
-            `selfplay_modes` pair, or if the pin's recorded modes are not the
-            modes this call would play. Both are configuration errors -- a
+            `selfplay_modes` pair, if the pin's recorded modes are not the
+            modes this call would play, if the pin's recorded
+            ``engine_rules`` is not `engine_rules`, or if `shard_threads` is
+            given and is not >= 1. All are configuration errors -- a
             mis-launched gauntlet, not a gauntlet that came to nothing -- so
-            neither is folded into a :class:`GauntletAborted` verdict the
+            none is folded into a :class:`GauntletAborted` verdict the
             campaign would record as a failed anchor.
         GauntletAborted: If the anchor does not verify. No games are played.
         GauntletStalled: If any shard is still running when the deadline is
@@ -1141,9 +1290,23 @@ def run_gauntlet(
         GauntletLost: If a shard process died without returning a result, or if
             the pool was already broken when the shards were submitted.
     """
+    if shard_threads is not None and shard_threads < 1:
+        raise ValueError(f"shard_threads must be None or >= 1, got {shard_threads!r}")
     anchor_path = verify_anchor(root, pin, param_keys)
     anchor_id = f"anchor-g{pin.generation}"
     ranges = shard_ranges(pin.games // 2, shards)
+    # The pin says which RULES the gauntlet against THIS anchor is played
+    # under, and a census reads that back -- the engine_rules sibling of the
+    # modes check below. Playing a different one would make the pinfile's
+    # provenance a claim about a run that did not happen, and scores from the
+    # two rule sets are not comparable (KOM-1136 D4).
+    if pin.engine_rules != engine_rules:
+        raise ValueError(
+            f"anchor generation {pin.generation} was pinned under engine_rules "
+            f"{pin.engine_rules!r} (rules_source {pin.rules_source!r}), but "
+            f"this gauntlet would play {engine_rules!r}: re-pin the anchor "
+            f"with the intended rules or launch with the recorded one"
+        )
     # BOTH sides from one profile, resolved once here: an internal gauntlet is a
     # net comparison, and the two entrants differing in search would make the
     # score a measurement of the search instead of of the net.
@@ -1183,15 +1346,13 @@ def run_gauntlet(
         device=device,
         challenger_modes=modes,
         anchor_modes=modes,
+        engine_rules=engine_rules,
     )
     deadline = (
         pinned.GAUNTLET_SHARD_DEADLINE_S if deadline_s is None else float(deadline_s)
     )
     started = time.monotonic()
-    context = multiprocessing.get_context("spawn")
-    executor = ProcessPoolExecutor(
-        max_workers=max(len(requests), 1), mp_context=context
-    )
+    executor = _shard_pool(max(len(requests), 1), shard_threads)
     played: list[tuple[tuple[GameRecord, ...], tuple[int, ...]]] = []
     try:
         # One future per shard, submitted before any is collected: the fan-out

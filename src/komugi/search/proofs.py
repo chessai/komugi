@@ -128,6 +128,30 @@ def _edge_interval(
     return _map_to_parent(node, child, resolved[id(child)])
 
 
+def _node_bound(node: ProofNode, children_bounds: list[Interval]) -> Interval:
+    """Return `node`'s bound from its ATTACHED children's resolved intervals.
+
+    `children_bounds` holds the resolved ``(lower, upper)`` of every attached
+    child only, already mapped into `node`'s own frame. A missing legal child
+    contributes exactly ``UNKNOWN = (-1.0, 1.0)`` to the `max` that computes a
+    node's bound (the module's semantics above): ``-1.0`` is the floor of
+    every interval, so a missing edge's lower bound can never beat a smaller
+    value into the `max`; ``1.0`` is the ceiling, so a missing edge's upper
+    bound always wins the moment there is even one. `L = int(node.legal.sum())`
+    is the number of offered legal edges; `max` is exact over floats (no
+    summation, no reassociation), so this is bit-identical to a full-edge scan
+    while costing O(children) per node instead of O(L).
+    """
+    legal_count = int(node.legal.sum())
+    lower = max((bounds[0] for bounds in children_bounds), default=-1.0)
+    upper = (
+        1.0
+        if len(children_bounds) < legal_count
+        else max(bounds[1] for bounds in children_bounds)
+    )
+    return (lower, upper)
+
+
 def _resolve(root: ProofNode) -> dict[int, Interval]:
     """Return ``{id(node): interval}`` for `root` and every attached descendant.
 
@@ -146,23 +170,20 @@ def _resolve(root: ProofNode) -> dict[int, Interval]:
         if node.is_terminal:
             resolved[key] = _terminal_interval(node)
             continue
-        edges = _offered_edges(node)
-        if not edges:
+        if int(node.legal.sum()) == 0:
             raise ValueError("nonterminal zero-legal")
         if not expanded:
             stack.append((node, True))
-            for action in edges:
-                child = node.children.get(action)
-                if child is not None and id(child) not in resolved:
+            for action in sorted(node.children):
+                child = node.children[action]
+                if id(child) not in resolved:
                     stack.append((child, False))
             continue
-        lower = -1.0
-        upper = -1.0
-        for action in edges:
-            edge_lower, edge_upper = _edge_interval(node, action, resolved)
-            lower = max(lower, edge_lower)
-            upper = max(upper, edge_upper)
-        resolved[key] = (lower, upper)
+        children_bounds = [
+            _map_to_parent(node, node.children[action], resolved[id(node.children[action])])
+            for action in sorted(node.children)
+        ]
+        resolved[key] = _node_bound(node, children_bounds)
     return resolved
 
 

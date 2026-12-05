@@ -24,9 +24,13 @@ Per move the worker:
    ``seed=move_seed(game_seed, ply)``. Fresh per move because the seed is what
    changes: one config reused across a game would replay one Gumbel vector for
    every ply of the game (design F10d).
-3. Runs the search, plays :attr:`~komugi.search.gumbel.SearchResult.action`,
-   and buffers the row with everything except the two fields that are only
-   knowable at the end. ``policy_kl`` (design D4/F2) is computed against
+3. Runs the search, plays :attr:`~komugi.search.gumbel.SearchResult.action`
+   (or, under a non-off played-move temperature schedule, the tempered draw
+   from :func:`~komugi.selfplay.play_temperature.choose_played_action`,
+   KOM-1298) and records the move PLAYED in ``action``; ``policy_target`` stays
+   the search's. It buffers the row with everything except the two fields
+   that are only knowable at the end. ``policy_kl`` (design D4/F2) is
+   computed against
    :attr:`~komugi.search.gumbel.SearchResult.root_prior_logits`, i.e. the root
    prior the search itself used.
 
@@ -93,18 +97,31 @@ Reproducibility, honestly (design D11)
 Everything random in a game derives from ``(run_seed, worker_id, incarnation,
 game_index)``. In ``--serial-debug`` (one worker, in-process evaluator) two
 runs of the same ``game_index`` produce **identical rows**, which is asserted
-by the unit suite. In production the evaluator batches across games, so
-floating-point results depend on batch composition and replay is promised only
-up to evaluator tolerance -- not bit-exactly.
+by the unit suite.
+
+In production the evaluator batches across games and -- since KOM-1233 --
+across server shards too. Under ``InferenceConfig.forward_graph="on"`` (f32,
+one captured shape) a served row is, empirically, independent of its batch
+composition, its row position and which shard's process ran it (KOM-1233
+design section 7): the claim is scoped to that configuration and its stated
+preconditions, not a general property of floating-point batching, and a probe
+or end-to-end mismatch against it is a stop-ship finding rather than a reason
+to relax it. With ``forward_graph="off"`` replay is promised only up to D3's
+``1e-5`` tolerance, as it always was.
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import sys
 import threading
+import time
+import traceback
 import warnings
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Final
 
 import numpy as np
@@ -112,8 +129,9 @@ import numpy.typing as npt
 import torch
 
 from komugi.config import SelfPlayConfig
-from komugi.engine.game import TERMINATION_TURN_CAP, Game
+from komugi.engine.game import TERMINATION_TURN_CAP, Game, draft_placements
 from komugi.engine.observation import CONTROL_EMPTY, PLANE_MAP_VERSION
+from komugi.engine.rules import RulesProfile
 from komugi.modes import MODE_FAST as MODE_FAST
 from komugi.modes import MODE_FULL as MODE_FULL
 from komugi.search.gumbel import GumbelConfig, GumbelSearch
@@ -126,15 +144,49 @@ from komugi.selfplay.adapter import (
     OutcomeVector,
     SearchContext,
     WaveSeam,
+    _evaluate_one,
     make_evaluator,
     make_wave_evaluator,
     require_shared_context,
+)
+from komugi.selfplay.asyncloop import (
+    BucketPlan,
+    BucketSpec,
+    LaneDone,
+    StopSignal,
+    bucket_shard_root,
+    lane_done_path,
+    lane_heartbeat_file,
+    read_bucket_spec,
+    touch_heartbeat,
+    write_lane_done,
 )
 from komugi.selfplay.book import Book, BookEntry, load_book, select_book_entry
 from komugi.selfplay.inference import (
     BatchEvaluator,
     InferenceConfig,
     SlotClient,
+)
+from komugi.selfplay.play_temperature import (
+    TemperatureSchedule,
+    choose_played_action,
+    is_proven_win,
+    play_temperature_rng,
+    temperature_at,
+)
+from komugi.selfplay.random_openings import (
+    RandomOpening,
+    draw_random_opening,
+    play_random_opening,
+    random_opening_rng,
+)
+from komugi.selfplay.early_finish import (
+    EarlyFinish,
+    draw_early_finish,
+    early_finish_rng,
+    finish_action,
+    should_finish,
+    uniform_finish_action,
 )
 from komugi.selfplay.records import (
     MLH_SCALE,
@@ -458,6 +510,48 @@ def mover_relative_control(
     ).astype(np.int8)
 
 
+def _draft_over(game: Game) -> bool:
+    """True iff neither side retains drafting rights (KOM-1298).
+
+    The engine's per-side bits (:meth:`Game.in_draft`), not the observation
+    planes: the draft end is where ``k`` of the played-move temperature
+    schedule starts counting.
+    """
+    return not (game.in_draft(0) or game.in_draft(1))
+
+
+def _played_move_temperature(
+    schedule: TemperatureSchedule,
+    *,
+    mover_in_draft: bool,
+    ply: int,
+    draft_end_ply: int | None,
+) -> float:
+    """Return the played-move temperature for the move at ``ply`` (KOM-1298).
+
+    A drafting mover gets ``schedule.draft``; otherwise ``k = ply -
+    draft_end_ply`` feeds :func:`temperature_at`.
+
+    A mover that is not drafting always means BOTH drafts are over: during the
+    draft only the side to move places, and after White's finish the turn
+    stays with Black until Black's finish, which also clears White's draft
+    (cyengine.pyx:262-264, 296-303). So ``draft_end_ply is None`` with a
+    non-drafting mover is unreachable in a correct game, and it is an
+    assertion failure rather than ``0.0``: a draft-end detection bug must not
+    read as "no tempering".
+    """
+    if mover_in_draft:
+        return temperature_at(
+            schedule, mover_in_draft=True, plies_since_draft_end=None
+        )
+    assert draft_end_ply is not None, (
+        f"mover at ply {ply} is not drafting but no draft end was recorded"
+    )
+    return temperature_at(
+        schedule, mover_in_draft=False, plies_since_draft_end=ply - draft_end_ply
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PendingRow:
     """One recorded move, missing only what the game's end will decide.
@@ -467,8 +561,10 @@ class PendingRow:
     six are functions of the final outcome, the final ply count, the final
     board or a row that had not been played yet, so a row cannot be complete
     until the game is. Everything else is fixed at the moment the move was
-    chosen -- ``action`` included: it is the move the search returned and the
-    loop then played (KOM-014 §3.1/B2), not something the game's end decides.
+    chosen -- ``action`` included: it is the move the loop played (KOM-014
+    §3.1/B2) -- the searched move, or the tempered draw under a non-off
+    played-move temperature schedule (KOM-1298), or the scripted 終 (KOM-1322)
+    -- not something the game's end decides.
 
     ``in_draft`` is a field of the **buffer**, not of the schema: what reaches
     a shard is the masked ``draft_outcome`` vector, and this flag is what
@@ -831,6 +927,16 @@ def finalize_rows(
     return samples
 
 
+class LaneStopped(Exception):
+    """Raised inside :meth:`SelfPlayWorker.play_game` when `stop` fires mid-game.
+
+    Caught only by :func:`_run_bucket_lane` (KOM-1240 U1): the current game's
+    buffered rows are discarded (never appended -- ``play_game`` appends only
+    at game end), the bucket's writer is closed with nothing new sealed, and
+    no lane-done marker is written for that bucket.
+    """
+
+
 @dataclass(frozen=True)
 class WorkerConfig:
     """Which worker this is, and what it was asked to play.
@@ -917,6 +1023,16 @@ class SelfPlayWorker:
             reference is never read, and the disabled path must stay the path
             that predates the term (review F9).
 
+        stop: Anything satisfying :class:`~komugi.selfplay.asyncloop.StopSignal`
+            (KOM-1240 U1), or ``None`` -- the default, and every caller that
+            predates the bucket loop. Checked once per ply, at the top of
+            :meth:`play_game`'s move loop: a set `stop` raises
+            :class:`LaneStopped` there, before anything is drawn for that ply,
+            so a stopped game writes no partial move and no row. Checking only
+            between games (rather than between plies) would add up to a whole
+            turn-cap game of stop latency; checking inside the search itself
+            has no hook to use (there is no wave-level callback).
+
     Raises:
         ValueError: If the moves-left term is live and `wave_evaluator` is not
             a :class:`~komugi.selfplay.adapter.WaveSeam` centred on
@@ -932,9 +1048,11 @@ class SelfPlayWorker:
         wave_evaluator: AnyWaveEvaluator | None = None,
         *,
         search_context: SearchContext | None = None,
+        stop: StopSignal | None = None,
     ) -> None:
         self._evaluator = evaluator
         self._selfplay = selfplay
+        self._stop = stop
         # The KOM-220 tactical seam, built ONCE per worker and only when the
         # discovery layer is actually on: with `discovery_mode == "off"` the
         # provider is never constructed and never touched, so the off path is
@@ -1006,6 +1124,19 @@ class SelfPlayWorker:
                 selfplay.seed_openings_path
             )
             self._preflight_seed_openings()
+        # The played-move temperature schedule (KOM-1298), built ONCE per
+        # worker. `None` when the schedule is off, so the default path is one
+        # `is not None` test away from play_game's original calls.
+        schedule = TemperatureSchedule(
+            draft=selfplay.play_temp_draft,
+            opening=selfplay.play_temp_opening,
+            opening_plies=selfplay.play_temp_opening_plies,
+            halflife=selfplay.play_temp_halflife,
+            floor=selfplay.play_temp_floor,
+        )
+        self._play_temperature: TemperatureSchedule | None = (
+            None if schedule.is_off else schedule
+        )
 
     @property
     def config(self) -> WorkerConfig:
@@ -1046,20 +1177,31 @@ class SelfPlayWorker:
     def _new_game(self) -> Game:
         """Return the engine game one self-play game is played on.
 
-        A method rather than an inline ``Game()`` so the one thing this run's
+        A method rather than an inline ``Game()`` so the two things this run's
         config decides about the referee -- which repetition key it counts
-        occurrences of (KOM-141) -- can be asserted without standing up a
-        worker rig, a shard writer or an inference server.
+        occurrences of (KOM-141) and which legality/terminal rules it plays
+        under (KOM-1130) -- can be asserted without standing up a worker rig, a
+        shard writer or an inference server.
 
-        The default is ``RepetitionRule.FULL``, Komugi's repaired 274-byte key,
-        which is what every training row this project has produced was played
-        under. Self-play has no reason to use gungi.js's cells-only key -- that
-        is a REFEREE concern (see :class:`~komugi.eval.arena.ArenaConfig`) --
-        and reading the field here rather than hardcoding it is only so a run
-        that did configure one is played under the rule it declared instead of
-        silently under the other.
+        The repetition default is ``RepetitionRule.FULL``, Komugi's repaired
+        274-byte key, which is what every training row this project has
+        produced was played under. Self-play has no reason to use gungi.js's
+        cells-only key -- that is a REFEREE concern (see
+        :class:`~komugi.eval.arena.ArenaConfig`) -- and reading the field here
+        rather than hardcoding it is only so a run that did configure one is
+        played under the rule it declared instead of silently under the other.
+
+        The rules default is ``RulesProfile.LEGACY``, every campaign this
+        project has trained so far (design PHASE 1); a run that declares
+        ``engine_rules="ligungi"`` reaches every self-play game through this
+        one method, including the seed replay and pre-flight
+        (:meth:`_replay_seed_prefix`/:meth:`_preflight_seed_openings`), since
+        both build their state off this method's ``Game``.
         """
-        return Game(repetition_rule=self._selfplay.repetition_rule)
+        return Game(
+            repetition_rule=self._selfplay.repetition_rule,
+            rules=RulesProfile(self._selfplay.engine_rules),
+        )
 
     def _gumbel_config(
         self, fast: bool, in_draft: bool, seed: int
@@ -1081,6 +1223,13 @@ class SelfPlayWorker:
         campaign whose recorded identity is true of only some of its rows. At
         the defaults both are ``"off"``, which is the config this method built
         before the fields existed.
+
+        ``virtual_loss_batch`` (KOM-1224) is the one exception to "every path
+        forwards the same value": it is ``0`` on every fast move, whatever
+        ``virtual_loss_batch_full`` says, and ``virtual_loss_batch_full`` on
+        every full move, draft and not -- the field name carries the binding
+        scope, and fast searches must stay byte-identical whether the flag is
+        on or off.
         """
         if fast:
             m, n = self._selfplay.gumbel_m_fast, self._selfplay.gumbel_n_fast
@@ -1094,6 +1243,9 @@ class SelfPlayWorker:
             gumbel_scale=self._scale_for(fast, in_draft),
             proof_mode=self._selfplay.proof_mode,
             discovery_mode=self._selfplay.discovery_mode,
+            virtual_loss_batch=(
+                0 if fast else self._selfplay.virtual_loss_batch_full
+            ),
         )
 
     def _book_entry_for(self, game_index: int) -> BookEntry | None:
@@ -1282,6 +1434,41 @@ class SelfPlayWorker:
             prob=self._selfplay.seed_openings_prob,
         )
 
+    def _random_opening_logits(
+        self, obs: npt.NDArray[np.float32], legal: npt.NDArray[np.bool_]
+    ) -> npt.NDArray[np.float32]:
+        """Return the network's RAW policy logits for one position, shape (A,).
+
+        The policy-prefix seam of :func:`play_random_opening` (KOM-1296). Both
+        client shapes answer here -- a BatchEvaluator ``(1, A)``, a SlotClient
+        ``(A,)`` -- and both are flattened. Logits, never log-priors: float32
+        priors underflow to 0 next to the P = 1.0 Marshal lane, and
+        play_random_opening raises on a non-finite legal lane. It bypasses the
+        MLH SearchContext: no search is centred on a prefix position.
+        """
+        return np.asarray(
+            _evaluate_one(self._evaluator, obs, legal).policy_logits,
+            dtype=np.float32,
+        ).reshape(-1)
+
+    def _draft_end_of(self, actions: Sequence[int]) -> int | None:
+        """Return the ply at which the draft ended within a prefix (KOM-1298).
+
+        ``0`` if a fresh game is already past the draft; else ``i + 1`` for the
+        first prefix action ``i`` after which neither side drafts; ``None`` if
+        the draft is still running at the prefix's end. A second replay on a
+        fresh game, after the real one, so the existing prefix replays (their
+        error messages and signatures) stay unchanged.
+        """
+        game = self._new_game()
+        if _draft_over(game):
+            return 0
+        for i, action in enumerate(actions):
+            game.play_action(int(action))
+            if _draft_over(game):
+                return i + 1
+        return None
+
     def play_game(self, game_index: int) -> int:
         """Play one game to the engine's adjudication and write its rows.
 
@@ -1289,7 +1476,9 @@ class SelfPlayWorker:
         **no row** for it, so the returned count is the number of *searched*
         plies and the game's rows begin at ``ply == L``. A **seeded** game
         (KOM-254 D4) does the same thing with a harvested prefix and a drawn
-        cut, and is never also booked.
+        cut, and is never also booked. An **early-finish** game (KOM-1322)
+        plays a scripted 終 for one seat at its trigger root and keeps that
+        row, announced by one ``early finish`` WARNING census line.
 
         Args:
             game_index: Index within this worker's workload. With
@@ -1325,6 +1514,54 @@ class SelfPlayWorker:
         # alike, and a bookless/booked comparison at fixed seed would be
         # comparing two different searches.
         entry = None if seeded else self._book_entry_for(game_index)
+        # The random-opening draw (KOM-1296). Seeded and booked games never
+        # draw: those draws stay first and unchanged. The stream is disjoint
+        # from `rng` and every move seed, so its position relative to `rng`
+        # changes nothing. There is no start-mode check: play_random_opening
+        # returns () when the mover cannot draft (such a game has min(ply) 0).
+        # `run_seed` is the seed this worker was handed (in the async loop the
+        # per-bucket seed). The prefix plays on `ro_rng` itself -- never `rng`,
+        # a fresh random_opening_rng or recompute_random_opening, since a fresh
+        # stream would replay the plan's own bits as move draws.
+        ro_rng: np.random.Generator | None = None
+        plan: RandomOpening | None = None
+        if self._selfplay.random_opening_prob > 0 and not seeded and entry is None:
+            ro_rng = random_opening_rng(
+                self._config.run_seed,
+                self._config.worker_id,
+                self._config.incarnation,
+                game_index,
+            )
+            plan = draw_random_opening(
+                ro_rng,
+                prob=self._selfplay.random_opening_prob,
+                uniform_share=self._selfplay.random_opening_uniform_share,
+                mean_plies=self._selfplay.random_opening_mean_plies,
+                max_plies=self._selfplay.random_opening_max_plies,
+            )
+        # The early-finish draw (KOM-1322/1323). Order: seed -> book -> random
+        # -> early finish; seeded, booked and policy-prefix games never draw,
+        # a uniform-prefix game does (RF1(a)). Own stream (EARLY_FINISH_DOMAIN),
+        # disjoint from `rng` and every move seed; `early_rng` lives for the
+        # game and only a kind-"uniform" finish reads it again, so the scripted
+        # ply draws nothing from any other stream. No call when the knob is off.
+        early_rng: np.random.Generator | None = None
+        early: EarlyFinish | None = None
+        if (
+            self._selfplay.early_finish_prob > 0
+            and not seeded
+            and entry is None
+            and (plan is None or plan.kind == "uniform")
+        ):
+            early_rng = early_finish_rng(
+                self._config.run_seed,
+                self._config.worker_id,
+                self._config.incarnation,
+                game_index,
+            )
+            early = draw_early_finish(
+                early_rng, prob=self._selfplay.early_finish_prob
+            )
         # The game's own stream, used for the full/fast draw and nothing else.
         # Per-move search seeds come from the same SeedSequence by spawn-key
         # composition (records.move_seed), so the two uses never interleave and
@@ -1370,6 +1607,7 @@ class SelfPlayWorker:
         # L). A booked and an unbooked game of one seed do not share a Gumbel
         # vector at the same *position index*, which is correct -- they are
         # different games.
+        prefix: tuple[int, ...] = ()
         if seeded:
             # Narrowed for the type checker as well as for the reader: `seeded`
             # is a bool and narrows nothing, and a seeded choice carries both an
@@ -1397,11 +1635,81 @@ class SelfPlayWorker:
             )
         elif entry is not None:
             ply = self._replay_prefix(state, entry)
+        elif plan is not None:
+            assert ro_rng is not None
+            prefix = play_random_opening(
+                state,
+                plan,
+                ro_rng,
+                policy_logits=self._random_opening_logits,
+                temperature=self._selfplay.random_opening_temperature,
+            )
+            if state.is_terminal():
+                # A zero-row game must never report success.
+                raise RuntimeError(
+                    f"worker {self._config.worker_id} incarnation "
+                    f"{self._config.incarnation} game_index {game_index}: the "
+                    f"random opening reached a terminal position after "
+                    f"{len(prefix)} plies, so the game would record no row"
+                )
+            ply = len(prefix)
+            # The seeded-game census convention: WARNING, the game's identity,
+            # logged even when nothing was played.
+            _LOGGER.warning(
+                "random opening worker=%d incarnation=%d game_index=%d "
+                "kind=%s planned=%d played=%d",
+                self._config.worker_id,
+                self._config.incarnation,
+                game_index,
+                plan.kind,
+                plan.plies,
+                len(prefix),
+            )
         else:
             ply = 0
+        # The played-move temperature (KOM-1298): its own stream, disjoint from
+        # `rng` and every move seed, and the draft end found by replaying
+        # whichever prefix this game started from. Nothing here runs when the
+        # schedule is off.
+        trng: np.random.Generator | None = None
+        draft_end_ply: int | None = None
+        if self._play_temperature is not None:
+            replayed: Sequence[int]
+            if seeded:
+                assert seed_choice is not None
+                assert seed_choice.entry_index is not None
+                assert seed_choice.cut is not None
+                replayed = self._seed_entries[seed_choice.entry_index].actions[
+                    : seed_choice.cut
+                ]
+            elif entry is not None:
+                replayed = entry.actions
+            else:
+                replayed = prefix
+            draft_end_ply = self._draft_end_of(replayed)
+            trng = play_temperature_rng(
+                self._config.run_seed,
+                self._config.worker_id,
+                self._config.incarnation,
+                game_index,
+            )
+        # The early-finish trigger's ply and the finisher's army (placements
+        # including the 終); both stay unset when the plan never fires.
+        early_ply: int | None = None
+        early_army = -1
         # No ply cap here, deliberately: the engine adjudicates every
         # termination, the turn-cap draw included (design D6/F15).
         while not state.is_terminal():
+            # The bucket loop's quiescent point (KOM-1240 U1, design §5's
+            # "finish in-flight waves" -- there is no wave-level hook, so this
+            # is the nearest one): checked FIRST, before this ply draws
+            # anything, so a stopped game contributes no partial move and no
+            # row. `rows` so far is simply dropped with the frame.
+            if self._stop is not None and self._stop.is_set():
+                raise LaneStopped(
+                    f"worker {self._config.worker_id} lane stopped mid-game "
+                    f"{game_index} at ply {ply}"
+                )
             fast = bool(rng.random() < self._selfplay.prob_fast)
             legal = state.legal_mask()
             observation = state.observation()
@@ -1463,6 +1771,55 @@ class SelfPlayWorker:
                     wave_evaluator=self._wave_evaluator,
                     tactical_provider=self._tactical_provider,
                 ).search(state)
+            played = int(result.action)
+            if self._play_temperature is not None:
+                assert trng is not None
+                played = choose_played_action(
+                    result.policy_target,
+                    result.visit_counts,
+                    int(result.action),
+                    _played_move_temperature(
+                        self._play_temperature,
+                        mover_in_draft=mover_in_draft,
+                        ply=ply,
+                        draft_end_ply=draft_end_ply,
+                    ),
+                    trng,
+                    proven_win=is_proven_win(result),
+                )
+            # The scripted 終 (KOM-1322 D3): at the trigger root the played move
+            # is replaced -- kind "own" by the block-C twin of the searched (or
+            # tempered) move, kind "uniform" by a legal block-C id drawn from
+            # `early_rng`. The search, its target and every other stream are
+            # untouched; the row below records the scripted action.
+            if early is not None and early_ply is None and should_finish(state, early):
+                early_ply = ply
+                if early.kind == "own":
+                    played = finish_action(played)
+                else:
+                    assert early_rng is not None
+                    played = uniform_finish_action(
+                        early_rng,
+                        np.asarray(state.game.valid_moves(), dtype=np.bool_),
+                    )
+                early_army = (
+                    draft_placements(
+                        state.game._board,  # noqa: SLF001
+                        early.colour,
+                    )
+                    + 1
+                )
+                # The ENGINE mask, not state.legal_mask(): DRAFTMIN hides block
+                # C at a masked root, and the twin is legal by the engine.
+                if not bool(
+                    np.asarray(state.game.valid_moves(), dtype=np.bool_)[played]
+                ):
+                    raise RuntimeError(
+                        f"worker {self._config.worker_id} incarnation "
+                        f"{self._config.incarnation} game_index {game_index}: "
+                        f"the scripted finish {played} at ply {ply} is not "
+                        f"legal by the engine"
+                    )
 
             # KOM-173 (ii): `result` also carries `root_wdl`, `root_wdl_pi` and
             # `played_wdl` -- the searched (w, d, l) readouts, already in this
@@ -1486,8 +1843,8 @@ class SelfPlayWorker:
                     sims_used=result.sims_used,
                     # Recorded here, one line above the play, so the row and the
                     # state cannot disagree about which move was made (KOM-014
-                    # §3.1/B2).
-                    action=int(result.action),
+                    # §3.1/B2). The PLAYED move (KOM-1298).
+                    action=played,
                     in_draft=in_draft,
                 )
             )
@@ -1495,9 +1852,32 @@ class SelfPlayWorker:
             # not an interior node of the tree just searched (KOM-156). A bare
             # `play` would clear the root view here and switch DRAFTMIN off
             # after the first ply of every game.
-            state.play(result.action, keep_root=True)
+            state.play(played, keep_root=True)
             ply += 1
+            if (
+                self._play_temperature is not None
+                and draft_end_ply is None
+                and _draft_over(state.game)
+            ):
+                draft_end_ply = ply
 
+        # The early-finish census line (KOM-1322 D9): one WARNING per planned
+        # game, after the loop, so a stopped lane (LaneStopped) logs nothing.
+        if early is not None:
+            _LOGGER.warning(
+                "early finish worker=%d incarnation=%d game_index=%d "
+                "run_seed=%d colour=%s k=%d kind=%s army=%d fired=%d ply=%d",
+                self._config.worker_id,
+                self._config.incarnation,
+                game_index,
+                self._config.run_seed,
+                "wb"[early.colour],
+                early.k,
+                early.kind,
+                early_army,
+                int(early_ply is not None),
+                -1 if early_ply is None else early_ply,
+            )
         samples = finalize_rows(
             rows,
             state.absolute_outcome(),
@@ -1600,6 +1980,77 @@ class _LaneOutcome:
     rows: int = 0
     games: int = 0
     error: BaseException | None = None
+
+
+@dataclass(frozen=True)
+class _FailFastStop:
+    """ORs the orchestrator's `stop` with this call's own failure flag (KOM-1243).
+
+    Passed to every bucket lane in place of the bare orchestrator `stop`, so a
+    sibling lane whose own `_run_bucket_lane` has already raised can be woken
+    out of :func:`_await_bucket`'s park (returns ``None``, opening nothing) or
+    out of a mid-game check (raises :class:`LaneStopped`, dropping the game
+    with no done marker -- exactly as an operator stop does) the moment the
+    failure flag is set, rather than waiting on an orchestrator `stop` that,
+    in production, never fires while the dead lane's bucket keeps the gate
+    shut for everyone.
+    """
+
+    stop: StopSignal
+    failed: threading.Event
+
+    def is_set(self) -> bool:
+        """Return whether the orchestrator stopped, or a sibling lane failed."""
+        return self.stop.is_set() or self.failed.is_set()
+
+
+def _run_bucket_lane_failfast(
+    spec: LaneSpec,
+    worker_id: int,
+    incarnation: int,
+    plan: BucketPlan,
+    selfplay: SelfPlayConfig,
+    inference: InferenceConfig,
+    stop: StopSignal,
+    outcome: _LaneOutcome,
+    index_base: int,
+    failed: threading.Event,
+) -> None:
+    """Run :func:`_run_bucket_lane`, then fail the other lanes fast if it errored.
+
+    A thin wrapper around :func:`_run_bucket_lane` (KOM-1243) -- that
+    function's own signature and parameters are untouched, since the unit
+    tests call it directly and positionally. Used as the thread target (and,
+    for a single lane, called inline) so that the stderr report and the
+    failure flag are both set from inside the lane's own thread, before it
+    returns: a parked sibling's next :func:`_await_bucket` poll, or its next
+    mid-game check, must see the flag immediately, not only after this lane's
+    thread has been joined.
+    """
+    _run_bucket_lane(
+        spec,
+        worker_id,
+        incarnation,
+        plan,
+        selfplay,
+        inference,
+        stop,
+        outcome,
+        index_base,
+    )
+    if outcome.error is not None:
+        failed.set()
+        print(
+            f"self-play lane {spec.lane} of worker {worker_id} failed:",
+            file=sys.stderr,
+        )
+        traceback.print_exception(
+            type(outcome.error),
+            outcome.error,
+            outcome.error.__traceback__,
+            file=sys.stderr,
+        )
+        sys.stderr.flush()
 
 
 def _wave_evaluator_for(
@@ -1812,6 +2263,276 @@ def _run_lanes(
     )
 
 
+def _await_bucket(
+    plan: BucketPlan, bucket: int, stop: StopSignal, heartbeat: Path
+) -> BucketSpec | None:
+    """Block until bucket `bucket`'s gate opens, or `stop` fires while parked.
+
+    Polls :func:`~komugi.selfplay.asyncloop.read_bucket_spec` every
+    ``plan.gate_poll_s``, touching `heartbeat` on every poll so a lane parked
+    at the gate still reads as live (contract §2.4 #4). `stop` is checked
+    first, each pass, so "stopped while parked" (§2.4 #5) returns ``None``
+    without ever touching the heartbeat again or opening the bucket.
+    """
+    while True:
+        if stop.is_set():
+            return None
+        spec = read_bucket_spec(plan.root, bucket)
+        if spec is not None:
+            return spec
+        touch_heartbeat(heartbeat)
+        time.sleep(plan.gate_poll_s)
+
+
+def _play_bucket(
+    worker: SelfPlayWorker,
+    writer: ShardWriter,
+    games: int,
+    index_base: int,
+    heartbeat: Path,
+) -> tuple[int, int, tuple[float, ...]]:
+    """Play one bucket's quota of games, flushing and beating after each.
+
+    Module level (rather than inlined in :func:`_run_bucket_lane`) so a test
+    can monkeypatch it -- e.g. to make `stop` fire between two specific games
+    without reaching into the search. Mirrors :meth:`SelfPlayWorker.run`'s
+    flush-per-game policy exactly, plus the heartbeat touch and the per-game
+    start time :class:`~komugi.selfplay.asyncloop.LaneDone` records.
+
+    A :class:`LaneStopped` raised by `worker` propagates unchanged: the
+    caller's ``except LaneStopped`` is what decides that a stopped bucket
+    gets no done marker, not this function.
+
+    Returns:
+        ``(games, rows, game_starts)`` -- `games` echoes the argument (a
+        zero-game bucket still "plays" cleanly, returning ``(0, 0, ())``) so
+        the caller can report it on the done marker without recomputing it.
+    """
+    rows = 0
+    starts: list[float] = []
+    for offset in range(games):
+        starts.append(time.time())
+        rows += worker.play_game(index_base + offset)
+        writer.flush()
+        touch_heartbeat(heartbeat)
+    return games, rows, tuple(starts)
+
+
+def _run_bucket_lane(
+    spec: LaneSpec,
+    worker_id: int,
+    incarnation: int,
+    plan: BucketPlan,
+    selfplay: SelfPlayConfig,
+    inference: InferenceConfig,
+    stop: StopSignal,
+    outcome: _LaneOutcome,
+    index_base: int,
+) -> None:
+    """Play one lane's buckets ``plan.start_bucket .. plan.end_bucket`` in order.
+
+    The per-lane body of the async loop (KOM-1240 U1, contract §2.1): one
+    :class:`~komugi.selfplay.inference.SlotClient` and one
+    :class:`~komugi.selfplay.adapter.SearchContext` for the lane's whole
+    lifetime (hazard §2.5 -- segments are per incarnation, not per bucket),
+    one fresh :class:`~komugi.train.shards.ShardWriter` per ``(bucket, lane)``
+    closed before that bucket's done marker is written (the marker asserts
+    the shards are sealed). No exception escapes except by `outcome.error`,
+    for the same reason :func:`_run_lane` gives: a thread that raises would
+    let the process exit 0.
+
+    A bucket already marked done (``lane_done_path`` exists) is skipped --
+    a restarted incarnation resuming an open bucket must not replay a lane
+    that already finished it (contract §2.5). There is deliberately no
+    cross-lane barrier: each lane advances through its own buckets entirely
+    on its own clock (§2.4 #8), which is the structural fix for the
+    turn-cap tail design §4.3 describes.
+    """
+    total_games = 0
+    total_rows = 0
+    try:
+        heartbeat = lane_heartbeat_file(plan.heartbeat_root, worker_id, spec.lane)
+        touch_heartbeat(heartbeat)
+        client = _lane_client(spec, selfplay, inference)
+        try:
+            # ONE context for this lane's whole run, exactly as `_run_lane`
+            # keeps one per lane (KOM-159): the scalar and wave seams below
+            # must centre on the same object across every bucket this lane
+            # plays, not just within one.
+            context = SearchContext()
+            wave = _wave_evaluator_for(client, selfplay, inference, context)
+            # Named by whoever launches this process (U2's `_launch`), e.g.
+            # ``worker_<k>`` or ``worker_<k>_l<l>`` -- read once, reused under
+            # every bucket's own `iter_<b>/shards/` root.
+            leaf = Path(spec.shard_dir).name
+            bucket = plan.start_bucket
+            while bucket < plan.end_bucket:
+                if lane_done_path(plan.root, bucket, worker_id, spec.lane).exists():
+                    bucket += 1
+                    continue
+                opened_spec = _await_bucket(plan, bucket, stop, heartbeat)
+                if opened_spec is None:
+                    # Stopped while parked (§2.4 #5): return clean, having
+                    # opened nothing for this bucket.
+                    break
+                shard_dir = str(bucket_shard_root(plan.root, bucket) / leaf)
+                opened_at = time.time()
+                writer = ShardWriter(shard_dir, SCHEMA)
+                try:
+                    worker = SelfPlayWorker(
+                        client,
+                        replace(
+                            selfplay,
+                            book_path=opened_spec.book_path,
+                            book_fraction=opened_spec.book_fraction,
+                        ),
+                        WorkerConfig(
+                            worker_id=worker_id,
+                            incarnation=incarnation,
+                            run_seed=opened_spec.run_seed,
+                            games=spec.games,
+                            shard_dir=shard_dir,
+                            game_index_base=index_base,
+                        ),
+                        writer,
+                        wave,
+                        search_context=context,
+                        stop=stop,
+                    )
+                    games, rows, starts = _play_bucket(
+                        worker, writer, spec.games, index_base, heartbeat
+                    )
+                except LaneStopped:
+                    # Stopped mid-game (§2.4 #6): the game's rows were never
+                    # appended, and no done marker is written for this bucket
+                    # -- a resumed incarnation will replay it from scratch.
+                    break
+                finally:
+                    writer.close()
+                total_games += games
+                total_rows += rows
+                write_lane_done(
+                    plan.root,
+                    LaneDone(
+                        bucket=bucket,
+                        worker_id=worker_id,
+                        lane=spec.lane,
+                        incarnation=incarnation,
+                        games=games,
+                        rows=rows,
+                        pid=os.getpid(),
+                        opened_at=opened_at,
+                        finished_at=time.time(),
+                        game_starts=starts,
+                    ),
+                )
+                bucket += 1
+        finally:
+            client.close()
+    except BaseException as exc:  # noqa: BLE001 -- re-raised by the joiner
+        outcome.error = exc
+    finally:
+        outcome.games = total_games
+        outcome.rows = total_rows
+
+
+def _run_bucket_lanes(
+    lanes: Sequence[LaneSpec],
+    worker_id: int,
+    incarnation: int,
+    plan: BucketPlan,
+    selfplay: SelfPlayConfig,
+    inference: InferenceConfig,
+    stop: StopSignal,
+) -> tuple[int, int]:
+    """Run every lane through its own bucket sequence; mirrors :func:`_run_lanes`.
+
+    With exactly one lane (``games_in_flight == 1``) it runs inline, with no
+    thread -- design C1's "a single-game worker pays nothing for a knob it
+    did not ask for", preserved under buckets. With more than one, every lane
+    is its own thread, all are joined, and the first error is re-raised after
+    every lane has stopped (same reasoning as :func:`_run_lanes`: an orphaned
+    lane must not keep ringing a doorbell into a segment about to be
+    unlinked).
+
+    Unlike :func:`_run_lanes`, a failing lane here DOES signal its siblings
+    (KOM-1243): every lane is given a :class:`_FailFastStop` combining `stop`
+    with a worker-local failure flag, rather than the bare `stop`, so a lane
+    that errors wakes a sibling parked in :func:`_await_bucket` (returns
+    ``None``) or mid-game (raises :class:`LaneStopped`) at once instead of
+    leaving it to park forever on an orchestrator `stop` that, in production,
+    cannot fire while the dead lane's open bucket blocks the gate. Beyond
+    that flag and the join, there is no cross-lane synchronisation -- each
+    lane still opens its own next bucket the moment it finishes the current
+    one (§2.4 #8).
+
+    Returns:
+        ``(games, rows)`` summed over every lane and every bucket this call
+        played.
+
+    Raises:
+        BaseException: The first error any lane recorded, re-raised unchanged.
+    """
+    outcomes = [_LaneOutcome() for _ in lanes]
+    index_bases = [
+        0 if len(lanes) == 1 else lane_game_index_base(spec.lane, spec.games)
+        for spec in lanes
+    ]
+    fail_flag = threading.Event()
+    combined_stop = _FailFastStop(stop, fail_flag)
+    if len(lanes) == 1:
+        _run_bucket_lane_failfast(
+            lanes[0],
+            worker_id,
+            incarnation,
+            plan,
+            selfplay,
+            inference,
+            combined_stop,
+            outcomes[0],
+            index_bases[0],
+            fail_flag,
+        )
+    else:
+        threads = [
+            threading.Thread(
+                target=_run_bucket_lane_failfast,
+                args=(
+                    spec,
+                    worker_id,
+                    incarnation,
+                    plan,
+                    selfplay,
+                    inference,
+                    combined_stop,
+                    outcome,
+                    base,
+                    fail_flag,
+                ),
+                name=f"komugi-lane-{spec.lane}-w{worker_id}",
+            )
+            for spec, outcome, base in zip(lanes, outcomes, index_bases, strict=True)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    failed = [outcome.error for outcome in outcomes if outcome.error is not None]
+    for extra in failed[1:]:
+        warnings.warn(
+            f"a second self-play lane of worker {worker_id} also failed: "
+            f"{extra!r}",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    if failed:
+        raise failed[0]
+    return (
+        sum(outcome.games for outcome in outcomes),
+        sum(outcome.rows for outcome in outcomes),
+    )
+
+
 def worker_main(
     worker_id: int,
     incarnation: int,
@@ -1822,6 +2543,9 @@ def worker_main(
     selfplay: SelfPlayConfig,
     inference: InferenceConfig,
     extra_lanes: Sequence[LaneSpec] = (),
+    *,
+    bucket_plan: BucketPlan | None = None,
+    stop: StopSignal | None = None,
 ) -> None:
     """Entry point for a spawned self-play worker (design D2/F18).
 
@@ -1871,12 +2595,25 @@ def worker_main(
         extra_lanes: The lanes **after** lane 0, empty by default. Lane 0 is
             described by the arguments above rather than repeated here, so the
             single-game call is exactly the call it was.
+        bucket_plan: The buckets this worker's lanes play, one after another,
+            gated on the trainer's ``bucket.json`` (KOM-1240 U1), or ``None``
+            -- the default, and every call that predates it. Must be given
+            together with `stop` or not at all. When given, `run_seed` is
+            unused: each bucket's seed comes from its own
+            :class:`~komugi.selfplay.asyncloop.BucketSpec`, read from the
+            gate file once it opens -- that is the whole point of a bucket
+            plan rather than a repeated `run_seed`.
+        stop: The channel a bucket lane polls to park cleanly instead of
+            opening (or finishing) another bucket (KOM-1240 U1). Must be
+            given together with `bucket_plan` or not at all.
 
     Raises:
         ValueError: If the lane count disagrees with
             ``selfplay.games_in_flight``. A worker that quietly played one lane
             when two were configured would halve the run's throughput and look
-            healthy doing it.
+            healthy doing it. Also raised if exactly one of `bucket_plan`/`stop`
+            is given: a plan with no stop channel could never drain, and a
+            stop channel with no plan has nothing to gate.
     """
     if 1 + len(extra_lanes) != selfplay.games_in_flight:
         raise ValueError(
@@ -1885,6 +2622,33 @@ def worker_main(
             f"{selfplay.games_in_flight}: the lane count and the config must "
             f"agree, or the worker plays a budget nobody asked for"
         )
+    if (bucket_plan is None) != (stop is None):
+        raise ValueError(
+            "bucket_plan and stop must be given together or not at all: a "
+            "bucket plan with no stop channel could never drain cleanly, and "
+            "a stop channel with no plan has nothing to gate"
+        )
+    if bucket_plan is not None:
+        assert stop is not None  # narrowed by the check above, for mypy
+        _run_bucket_lanes(
+            (
+                LaneSpec(
+                    lane=0,
+                    slot_id=lane_slot_id(worker_id, selfplay.games_in_flight, 0),
+                    shm_name=shm_name,
+                    shard_dir=shard_dir,
+                    games=games,
+                ),
+                *extra_lanes,
+            ),
+            worker_id,
+            incarnation,
+            bucket_plan,
+            selfplay,
+            inference,
+            stop,
+        )
+        return
     if extra_lanes:
         _run_lanes(
             (
