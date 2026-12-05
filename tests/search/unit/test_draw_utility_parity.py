@@ -834,13 +834,17 @@ def test_the_losing_side_prolongs_at_the_interior_node() -> None:
         legal=legal,
         # Equal priors, so the choice is the value's alone.
         logits=np.zeros(_NUM_ACTIONS, dtype=np.float32),
+        sum_buf=np.zeros(_NUM_ACTIONS, dtype=np.float64),
     )
-    node.child_visits[0] = node.child_visits[1] = 1
-    node.child_value_sums[0] = quick_loss
-    node.child_value_sums[1] = slow_loss
+    # Actions 0 and 1 are the only legal ones, so their compact index equals
+    # their global action id.
+    node.child_visits_c[0] = node.child_visits_c[1] = 1
+    node.child_value_sums_c[0] = quick_loss
+    node.child_value_sums_c[1] = slow_loss
 
     config = GumbelConfig(num_actions=_NUM_ACTIONS, m=_FAST[0], n=_FAST[1], seed=_SEED)
-    assert _select_interior(node, config) == 1, (
+    sum_buf = np.zeros(_NUM_ACTIONS, dtype=np.float64)
+    assert _select_interior(node, config, sum_buf) == 1, (
         "the interior rule took the quick loss; the term's sign is inverted "
         "for the side that is behind"
     )

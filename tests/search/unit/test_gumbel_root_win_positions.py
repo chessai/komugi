@@ -35,6 +35,7 @@ diagnostics.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -52,6 +53,17 @@ from komugi.engine.game import Game
 from komugi.search import GumbelConfig, GumbelSearch, SearchResult, SearchState
 from komugi.selfplay.adapter import GameState
 from komugi.selfplay.tactical import GameMarshalCaptureProvider
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _advanced_start_mode() -> Iterator[None]:
+    """Run this module's tests from the advanced start position, then restore the class-level mode."""
+    previous = Game._START_MODE  # noqa: SLF001
+    Game.set_start_mode("advanced")
+    try:
+        yield
+    finally:
+        Game.set_start_mode(previous)
 
 # ---------------------------------------------------------------------------
 # The positions

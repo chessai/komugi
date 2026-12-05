@@ -20,7 +20,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Sequence
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
 import numpy.typing as npt
@@ -448,7 +448,10 @@ def test_config_carries_no_noise_temperature_or_forced_playout_knob() -> None:
     ``discovery_mode`` are likewise in the list and likewise not counterexamples:
     they are the sanctioned, versioned switches of KOM-221 and KOM-220, validated
     as a pair by ``komugi.search.modes`` and recorded in the provenance identity,
-    not a temperature and not a noise knob.
+    not a temperature and not a noise knob. ``virtual_loss_batch`` (KOM-1224) is
+    the same shape of exception: a versioned, validated width that is recorded in
+    the identity (``vl1``), not a tuning knob -- and at its default ``0`` it is
+    this search exactly, bit for bit.
     """
     names = {field.name for field in dataclasses.fields(GumbelConfig)}
 
@@ -462,6 +465,7 @@ def test_config_carries_no_noise_temperature_or_forced_playout_knob() -> None:
         "gumbel_scale",
         "proof_mode",
         "discovery_mode",
+        "virtual_loss_batch",
     }
 
 
@@ -475,6 +479,35 @@ def test_nonsensical_configs_are_rejected() -> None:
         GumbelConfig(num_actions=4, m=1, n=-1, seed=0)
     with pytest.raises(ValueError):
         GumbelConfig(num_actions=4, m=1, n=1, seed=0, c_scale=math.inf)
+
+
+@pytest.mark.parametrize("bad", [1, -2, 2.5, True, "8"])
+def test_an_invalid_virtual_loss_batch_is_rejected(bad: Any) -> None:
+    """A batch of one is not a second algorithm; bool/float/str are not an int."""
+    with pytest.raises(ValueError, match="virtual_loss_batch"):
+        GumbelConfig(num_actions=4, m=1, n=1, seed=0, virtual_loss_batch=bad)
+
+
+def test_virtual_loss_batch_defaults_off_and_needs_a_wave_evaluator() -> None:
+    """KOM-1224 unit 2: the field exists, validates, and the overlay now runs.
+
+    A nonzero batch with no wave evaluator still raises at construction (there
+    is nothing to submit a batched leaf to), but a nonzero batch *with* one is
+    accepted -- the narrowing unit 1 promised once the overlay (``gumbel.py``'s
+    ``_run_waves_vl``) actually existed to consume it.
+    """
+    assert GumbelConfig(num_actions=4, m=1, n=1, seed=0).virtual_loss_batch == 0
+    config = GumbelConfig(num_actions=4, m=1, n=1, seed=0, virtual_loss_batch=8)
+    assert config.virtual_loss_batch == 8
+    with pytest.raises(ValueError, match="virtual_loss_batch"):
+        GumbelSearch(ToyEvaluator(), config)
+
+    def wave_evaluator(
+        states: Sequence[SearchState],
+    ) -> list[tuple[npt.NDArray[np.float32], float]]:
+        raise AssertionError("never called: this only checks construction")
+
+    GumbelSearch(ToyEvaluator(), config, wave_evaluator=wave_evaluator)
 
 
 def test_a_mask_of_the_wrong_width_is_an_error() -> None:
@@ -1562,17 +1595,25 @@ class _RootCapture:
         inner = gumbel._wdl_readouts
 
         def spy(
-            root: gumbel._Node, improved: npt.NDArray[np.float64], played: int
+            root: gumbel._Node, improved_c: npt.NDArray[np.float64], played: int
         ) -> tuple[
             npt.NDArray[np.float32],
             npt.NDArray[np.float32],
             npt.NDArray[np.float32],
         ]:
-            """Record the readouts' inputs, then produce them for real."""
+            """Record the readouts' inputs, then produce them for real.
+
+            `improved_c` is compact (aligned with ``root.legal_actions``,
+            KOM-1223 unit 1); scattered to the dense ``(A,)`` shape this
+            capture has always exposed, so every downstream reader keeps
+            indexing it by global action id, unchanged.
+            """
             self.root = root
-            self.improved = improved.copy()
+            dense = np.zeros(root.legal.shape[0], dtype=np.float64)
+            dense[root.legal_actions] = improved_c
+            self.improved = dense
             self.played = played
-            return inner(root, improved, played)
+            return inner(root, improved_c, played)
 
         monkeypatch.setattr(gumbel, "_wdl_readouts", spy)
 
@@ -1721,7 +1762,8 @@ def _expected_root_wdl(capture: _RootCapture) -> npt.NDArray[np.float64]:
     """
     root = capture.node
     sums = capture.sums
-    visits = root.child_visits
+    visits = root.dense_child_visits()
+    prior = root.dense_prior()
     x_root = root.wdl_net
     assert x_root is not None
     total = int(visits.sum())
@@ -1733,9 +1775,9 @@ def _expected_root_wdl(capture: _RootCapture) -> npt.NDArray[np.float64]:
         count = int(visits[action])
         if count == 0:
             continue
-        prior = float(root.prior[action])
-        prior_mass += prior
-        weighted += prior * (sums[action] / count)
+        this_prior = float(prior[action])
+        prior_mass += this_prior
+        weighted += this_prior * (sums[action] / count)
     if prior_mass <= 0.0:
         return np.array(x_root, dtype=np.float64)
     return (x_root + total * weighted / prior_mass) / (1.0 + total)
@@ -1763,20 +1805,21 @@ def test_root_wdl_pi_is_the_improved_policy_weighted_completion(
     root = capture.node
     improved = capture.improved
     assert improved is not None
+    dense_visits = root.dense_child_visits()
     unvisited = [
         action
         for action in np.flatnonzero(root.legal)
-        if int(root.child_visits[action]) == 0
+        if int(dense_visits[action]) == 0
     ]
     assert len(unvisited) >= 3, "no completed action: the test would be vacuous"
 
     root_wdl = _expected_root_wdl(capture)
     expected = np.zeros(3, dtype=np.float64)
-    for action in range(root.child_visits.shape[0]):
+    for action in range(dense_visits.shape[0]):
         weight = float(improved[action])
         if weight == 0.0:
             continue
-        count = int(root.child_visits[action])
+        count = int(dense_visits[action])
         mean = capture.sums[action] / count if count > 0 else root_wdl
         expected += weight * mean
 
@@ -1797,7 +1840,7 @@ def test_played_wdl_is_the_played_edge_mean_summed_by_hand(
         GumbelConfig(num_actions=6, m=4, n=24, seed=77),
     ).search(state)
 
-    visits = int(capture.node.child_visits[result.action])
+    visits = int(capture.node.dense_child_visits()[result.action])
     assert visits > 0, "the played action is a survivor, so it has visits"
     expected = capture.sums[result.action] / visits
     np.testing.assert_allclose(
@@ -1867,9 +1910,10 @@ def test_a_leaf_vector_reaches_the_root_swapped_once_per_mover_change(
         GumbelConfig(num_actions=4, m=2, n=1, seed=3),
     ).search(state)
 
-    visited = [int(a) for a in np.flatnonzero(capture.node.child_visits > 0)]
+    dense_visits = capture.node.dense_child_visits()
+    visited = [int(a) for a in np.flatnonzero(dense_visits > 0)]
     assert visited == [result.action], "the single simulation moved"
-    assert int(capture.node.child_visits[result.action]) == 1
+    assert int(dense_visits[result.action]) == 1
     np.testing.assert_allclose(
         capture.sums[result.action],
         np.array(_SWAPPED_LEAF_WDL),
@@ -1904,7 +1948,7 @@ def test_a_pass_ply_does_not_swap_the_vector_on_the_way_up(
         GumbelConfig(num_actions=4, m=2, n=1, seed=3),
     ).search(state)
 
-    assert int(capture.node.child_visits[result.action]) == 1
+    assert int(capture.node.dense_child_visits()[result.action]) == 1
     np.testing.assert_allclose(
         capture.sums[result.action], np.array(_LEAF_WDL), rtol=0.0, atol=1e-15
     )
@@ -1937,12 +1981,13 @@ def test_the_draw_mass_survives_every_depth_class_untouched(
         GumbelConfig(num_actions=6, m=4, n=24, seed=6),
     ).search(state)
 
-    visited = [int(a) for a in np.flatnonzero(capture.node.child_visits > 0)]
+    dense_visits = capture.node.dense_child_visits()
+    visited = [int(a) for a in np.flatnonzero(dense_visits > 0)]
     assert len(visited) >= 2, "too few visited edges for the claim to bite"
-    deepest = max(int(capture.node.child_visits[a]) for a in visited)
+    deepest = max(int(dense_visits[a]) for a in visited)
     assert deepest > 1, "no edge was visited twice: no depth mixing to speak of"
     for action in visited:
-        mean = capture.sums[action] / int(capture.node.child_visits[action])
+        mean = capture.sums[action] / int(dense_visits[action])
         # 1e-12, not 0: the sum is float64 over up to two dozen addends, so it
         # carries a few ulps. It does not carry a depth-dependent SIGN, which is
         # the claim.
@@ -1978,8 +2023,9 @@ def test_a_mated_mover_enters_the_accumulator_as_a_one_hot(
     assert np.array_equal(
         mated.terminal_wdl(), np.array([0.0, 0.0, 1.0], dtype=np.float64)
     ), "the toy's mated mover must read (0, 0, 1) for this test to mean anything"
-    for action in np.flatnonzero(capture.node.child_visits > 0):
-        count = int(capture.node.child_visits[action])
+    dense_visits = capture.node.dense_child_visits()
+    for action in np.flatnonzero(dense_visits > 0):
+        count = int(dense_visits[action])
         np.testing.assert_allclose(
             capture.sums[action] / count,
             np.array([1.0, 0.0, 0.0]),
