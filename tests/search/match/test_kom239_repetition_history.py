@@ -38,6 +38,7 @@ only make the same point slower and less reproducibly.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
@@ -63,6 +64,18 @@ from komugi.search.match.config import MatchConfig
 from komugi.search.match.search import MatchResult, MatchSearch
 from komugi.search.match.state import MatchState, WdlEval
 from komugi.selfplay.adapter import GameState
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _advanced_start_mode() -> Iterator[None]:
+    """Run this module's tests from the advanced start position, then restore the class-level mode."""
+    previous = Game._START_MODE  # noqa: SLF001
+    Game.set_start_mode("advanced")
+    try:
+        yield
+    finally:
+        Game.set_start_mode(previous)
+
 
 #: The engine's action-space width, and :class:`MatchConfig`'s own default.
 NUM_ACTIONS: Final[int] = 37341

@@ -7,4 +7,5 @@ Allows other .pyx modules to ``cimport`` the public helpers if needed.
 
 from komugi.engine.cyboard cimport Board
 
-cpdef void fill_legal_mask(Board b, unsigned char[::1] mask)
+cpdef void fill_legal_mask(Board b, unsigned char[::1] mask, int rules=*)
+cpdef bint validate_single_move(Board b, dict candidate, int rules) except *

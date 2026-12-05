@@ -42,6 +42,11 @@ EXTENSIONS = [
         ["src/komugi/engine/cyengine.pyx"],
         include_dirs=[NUMPY_INCLUDE],
     ),
+    Extension(
+        "komugi.engine.cyobservation",
+        ["src/komugi/engine/cyobservation.pyx"],
+        include_dirs=[NUMPY_INCLUDE],
+    ),
 ]
 
 

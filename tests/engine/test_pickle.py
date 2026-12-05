@@ -159,8 +159,13 @@ class TestGamePickle:
         KOM-141 arity refusal would fire first.  It passes ``FULL`` explicitly
         -- under ``PLACEMENT`` a 243-byte history is the CORRECT shape and
         would load, which is the whole point of the rule being a parameter.
+
+        KOM-1129 made the rules profile a TENTH required component on the
+        same terms, so the call below passes it too (``RulesProfile.LEGACY``,
+        for the same reason ``FULL`` is passed above): at nine components the
+        KOM-1129 arity refusal would fire first instead of this one.
         """
-        from komugi.engine.game import RepetitionRule, _unpickle_game
+        from komugi.engine.game import RepetitionRule, RulesProfile, _unpickle_game
 
         board = board_from_fen(FOURFOLD_FEN)
         legacy_history = [board.cells_arr.tobytes()] * 3
@@ -168,8 +173,46 @@ class TestGamePickle:
 
         with pytest.raises(ValueError, match="243 bytes"):
             _unpickle_game(
-                board, legacy_history, 0, 4, None, None, None, 0, RepetitionRule.FULL
+                board,
+                legacy_history,
+                0,
+                4,
+                None,
+                None,
+                None,
+                0,
+                RepetitionRule.FULL,
+                RulesProfile.LEGACY,
             )
+
+    def test_a_nine_component_pickle_is_refused_by_name(self):
+        """KOM-1129: the pickle gains a 10th component (the rules profile).
+
+        A pickle written at the KOM-141 arity (nine components, every one of
+        them valid) predates KOM-1129 and carries no ``_rules`` component.
+        Defaulting it to ``RulesProfile.LEGACY`` would silently re-referee a
+        LIGUNGI game under the engine's historical rules, so it is refused by
+        name instead -- the same KOM-141 pattern the eight-component refusal
+        above uses for ``_repetition_rule``.
+        """
+        from komugi.engine.game import _unpickle_game
+
+        game = Game(board_from_fen(INTRO_POSITION))
+        _, components = game.__reduce__()
+        assert len(components) == 10, (
+            "board, history, player, turns, action, counts, last move, "
+            "progress, rule, rules"
+        )
+
+        with pytest.raises(ValueError, match="KOM-1129") as raised:
+            _unpickle_game(*components[:9])
+        assert "_rules" in str(raised.value), (
+            "arity 9: the refusal must name what is missing"
+        )
+
+        # The control: at the full arity the round trip restores the profile.
+        revived = _unpickle_game(*components)
+        assert revived.rules is game.rules
 
     def test_clone_independence(self):
         """Mutating the unpickled game doesn't affect the original."""

@@ -47,6 +47,9 @@ from komugi.engine.repetition import (
     PLACEMENT_KEY_BYTES,
     key_bytes_for,
 )
+# Re-exported on the same terms as RepetitionRule above (KOM-1129).
+from komugi.engine.rules import RulesProfile as RulesProfile
+from komugi.engine.rules import is_marshal_captured, rules_int_for
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +355,7 @@ def _validate_history(history: list, key: bytes, key_bytes: int = _KEY_BYTES) ->
 # Termination reasons (KOM-142)
 # ---------------------------------------------------------------------------
 #
-# The seven labels ``Game.termination_reason`` can return.  They NAME the
+# The eight labels ``Game.termination_reason`` can return.  They NAME the
 # adjudication ``win_state`` already performs; nothing here is a new rule, and
 # no predicate changes because they exist.
 
@@ -373,6 +376,13 @@ TERMINATION_INSUFFICIENT_MATERIAL: Final[str] = "insufficient_material"
 #: The env's own PLY cap (``max_turns``, the engine's cap) — rules-audit F6: an
 #: environment invention with no counterpart in the reference rulebook.
 TERMINATION_TURN_CAP: Final[str] = "turn_cap"
+#: KOM-1129 (design 1.3): under ``RulesProfile.LIGUNGI``, rules (1)+(6)
+#: collapse checkmate/stalemate into "no legal move" — always a loss for the
+#: side to move. This label is the NOT-in-check half of that collapse
+#: (``checkmate`` is reused for the in-check half); ``TERMINATION_STALEMATE``
+#: is never returned under LIGUNGI.  Appended LAST in TERMINATION_REASONS so
+#: every existing positional/ordinal use of the tuple is unaffected.
+TERMINATION_NO_LEGAL_MOVE: Final[str] = "no_legal_move"
 
 #: Every label :meth:`Game.termination_reason` may return, "none" included.
 #: Listed in the canonical order a census reports them, which is NOT the
@@ -385,6 +395,7 @@ TERMINATION_REASONS: Final[Tuple[str, ...]] = (
     TERMINATION_FOURFOLD_REPETITION,
     TERMINATION_INSUFFICIENT_MATERIAL,
     TERMINATION_TURN_CAP,
+    TERMINATION_NO_LEGAL_MOVE,
 )
 
 
@@ -408,6 +419,8 @@ class Game(GameState):
         _counts: dict | None = None,
         *,
         repetition_rule: RepetitionRule = RepetitionRule.FULL,
+        rules: RulesProfile = RulesProfile.LEGACY,
+        _skip_history_validation: bool = False,
     ):
         if board is None:
             board = board_from_fen(_MODE_FENS[type(self)._START_MODE])
@@ -419,6 +432,12 @@ class Game(GameState):
         # rules-audit F1-F4 aliasing on purpose (referee parity, not training).
         # Keyword-only, so no positional call site can drift onto it.
         self._repetition_rule: RepetitionRule = RepetitionRule(repetition_rule)
+        # WHICH legality/terminal rules this game plays under (KOM-1129).
+        # LEGACY is the default EVERYWHERE (design D3, PHASE 1): training
+        # reaches LIGUNGI only through an explicit keyword, so no
+        # digest-pinned selfplay/search/campaign test changes until a caller
+        # asks for it. Keyword-only, same reason as repetition_rule above.
+        self._rules: RulesProfile = RulesProfile(rules)
         self._player = board.turn  # 0=white, 1=black — integer attribute
         # The current position's repetition key, kept in step with _board so
         # repetition_count() is a single dict lookup (no history rescan).
@@ -434,10 +453,14 @@ class Game(GameState):
         if _history is not None:
             # A caller-supplied history is the only way the counter/key
             # invariants can be broken from outside — check it loudly here
-            # rather than mis-adjudicating a draw plies later.
-            _validate_history(
-                _history, self._key, key_bytes_for(self._repetition_rule)
-            )
+            # rather than mis-adjudicating a draw plies later. Game.clone()
+            # is the only caller that reaches this with a history already
+            # known valid (it came from another Game's own _history), so it
+            # alone may skip the re-check.
+            if not _skip_history_validation:
+                _validate_history(
+                    _history, self._key, key_bytes_for(self._repetition_rule)
+                )
             self._history: list = _history
             # _counts is the caller's own dict (clone/pickle/symmetries); copy
             # it so no two Games ever share a counter.
@@ -460,6 +483,19 @@ class Game(GameState):
         replay into it) instead.
         """
         return self._repetition_rule
+
+    # ---- the rules profile (KOM-1129) --------------------------------------
+
+    @property
+    def rules(self) -> RulesProfile:
+        """Which legality/terminal rules this game plays under — read-only.
+
+        Read-only for the same reason ``repetition_rule`` is: ``valid_moves``
+        and ``win_state`` branch on it, so flipping it on a live game would
+        referee the plies already played under one rule and the rest under
+        another. Build a new ``Game`` instead.
+        """
+        return self._rules
 
     def _position_key(self, board: Board) -> bytes:
         """Return *board*'s key under THIS GAME'S rule.
@@ -525,6 +561,14 @@ class Game(GameState):
         mask = np.zeros(self.action_size(), dtype=np.uint8)
         if cyengine.is_terminal_nonmate(self._board, self.repetition_count()):
             return mask
+        if self._rules is RulesProfile.LIGUNGI:
+            # One filtered fill (design 6.6/D8): fill_legal_mask's rule-(1)
+            # filter already leaves the mask empty exactly when there is no
+            # legal move, so there is no second checkmate/stalemate scan to
+            # run — unlike LEGACY below, nothing here calls
+            # is_checkmate/is_stalemate (design T2, pinned by AC12).
+            cymovegen.fill_legal_mask(self._board, mask, rules_int_for(self._rules))
+            return mask
         cymovegen.fill_legal_mask(self._board, mask)
         if mask.sum() == 0:
             return mask
@@ -536,8 +580,16 @@ class Game(GameState):
         return mask
 
     def play_action(self, action: int) -> None:
+        # Decode under THIS GAME'S rules BEFORE super().play_action (which
+        # sets last_action unconditionally) and before any board/history
+        # mutation (design D5; KOM-1129 DEVIATION N1). Under LIGUNGI an action
+        # outside the legal set raises here, before anything else runs, so a
+        # refused action leaves the board, history, last_action and
+        # repetition counts all unchanged.
+        decoded = action_encoding.decode_cython_action_direct(
+            action, self._board, rules=rules_int_for(self._rules)
+        )
         super().play_action(action)
-        decoded = action_encoding.decode_cython_action(action, self._board)
         # BEFORE apply_move: the origin tower still exists, and the mover is by
         # construction on top of it, so its tier is the tower's height.
         #
@@ -588,6 +640,70 @@ class Game(GameState):
             to_tier,
         )
 
+    def terminal_after(self, action: int) -> bool:
+        """Whether playing *action* would end the game -- WITHOUT leaving
+        the board or any attribute of this ``Game`` changed.
+
+        Applies *action* in place exactly as :meth:`play_action` does (the
+        same decode, the same ``cyengine.apply_move``, the same
+        history/key/last-move/progress-ply bookkeeping), evaluates
+        :meth:`win_state` -- the engine's own precedence: the turn cap
+        first, then the draft, then the rules-profile branch, with
+        repetition read off the real key counts -- and then restores
+        every one of those attributes, and the board, byte-for-byte.
+
+        This is the root-win scan's fast path
+        (:mod:`komugi.search.gumbel`'s ``_survey``): it answers the same
+        question as ``clone(); play_action(action); win_state().any()``
+        without paying for a full :meth:`clone` per candidate. Never used
+        to decide WHO won -- only whether :meth:`win_state` has any slot
+        set -- so it cannot drop the turn-cap-first precedence a
+        board-only predicate would (design doc kom1223-selfplay-perf.md
+        section 5b, review F2).
+        """
+        decoded = action_encoding.decode_cython_action_direct(
+            action, self._board, rules=rules_int_for(self._rules)
+        )
+        saved_board = cyengine.snapshot_before_move(self._board, decoded)
+        saved_last_action = self.last_action
+        saved_last_move = self._last_move
+        saved_progress_plies = self._progress_plies
+        saved_key = self._key
+        saved_player = self._player
+        saved_turns = self._turns
+        saved_key_counts = self._key_counts
+        saved_history_len = len(self._history)
+        self._key_counts = dict(saved_key_counts)
+
+        # BEFORE apply_move, same reason as play_action: the origin tower
+        # still exists, and the mover is on top of it.
+        self._last_move = self._decode_last_move(decoded)
+        cyengine.apply_move(self._board, decoded)
+        if decoded["move_type"] in _PROGRESS_MOVE_TYPES:
+            self._progress_plies = 0
+        else:
+            self._progress_plies += 1
+        key = self._position_key(self._board)
+        self._key = key
+        self._history.append(key)
+        self._key_counts[key] = self._key_counts.get(key, 0) + 1
+        self.last_action = action
+        self._player = self._board.turn
+        self._turns += 1
+
+        try:
+            return bool(self.win_state().any())
+        finally:
+            cyengine.undo_move(self._board, decoded, saved_board)
+            self.last_action = saved_last_action
+            self._last_move = saved_last_move
+            self._progress_plies = saved_progress_plies
+            self._key = saved_key
+            self._player = saved_player
+            self._turns = saved_turns
+            self._key_counts = saved_key_counts
+            del self._history[saved_history_len:]
+
     def in_draft(self, side: int) -> bool:
         """Return whether *side* (0 white, 1 black) still holds drafting rights.
 
@@ -622,6 +738,11 @@ class Game(GameState):
         if board.draft_w or board.draft_b:
             return result
 
+        if self._rules is RulesProfile.LIGUNGI:
+            self._win_state_ligungi(board, result)
+            assert result.sum() <= 1, f"win_state has multiple slots set: {result}"
+            return result
+
         # Terminal precedence: marshal-capture > checkmate > draw conditions
         # (checkmate before repetition is F8/Q10, pinned deliberately).
         count = self.repetition_count()
@@ -642,6 +763,31 @@ class Game(GameState):
 
         assert result.sum() <= 1, f"win_state has multiple slots set: {result}"
         return result
+
+    def _win_state_ligungi(self, board: Board, result: np.ndarray) -> None:
+        """Fill *result* in place under ``RulesProfile.LIGUNGI``.
+
+        Precedence (design 1.5): marshal_captured > no-legal-move (loss for
+        the side to move, in check or not — design 1.3/1.2) > fourfold >
+        insufficient material. Draft and the turn cap are already handled by
+        the caller. Calls neither ``is_checkmate``, ``is_stalemate``,
+        ``is_game_over`` nor ``is_draw`` (design T2, pinned by AC12) — only
+        the rules-independent ``is_marshal_captured``/``has_legal_move`` and
+        the two draw predicates that do not depend on movegen.
+        """
+        if is_marshal_captured(board):
+            result[1 - board.turn] = 1
+            return
+        if not cymovegen.has_legal_move(board, rules_int_for(self._rules)):
+            result[1 - board.turn] = 1
+            return
+        count = self.repetition_count()
+        if cyengine.is_repetition_draw(count):
+            result[2] = 1
+            return
+        if cyengine.is_insufficient_material(board):
+            result[2] = 1
+            return
 
     def termination_reason(self) -> str:
         """Why this position is terminal — one of :data:`TERMINATION_REASONS`.
@@ -684,6 +830,13 @@ class Game(GameState):
         Steps 7 and 8 cannot both apply: ``insufficient_material`` requires
         exactly two marshals on the board and ``marshal_captured`` is
         ``count != 2``.
+
+        UNDER ``RulesProfile.LIGUNGI`` (KOM-1129, design 1.3/1.5) the turn-cap
+        and draft steps above are unchanged, but from there the precedence is
+        marshal_captured > no-legal-move (``checkmate`` if the side to move is
+        in check, else the new ``no_legal_move`` — ``stalemate`` is never
+        returned) > fourfold_repetition > insufficient_material; see
+        :meth:`_termination_reason_ligungi`.
         """
         board = self._board
 
@@ -692,6 +845,9 @@ class Game(GameState):
 
         if board.draft_w or board.draft_b:
             return TERMINATION_NONE
+
+        if self._rules is RulesProfile.LIGUNGI:
+            return self._termination_reason_ligungi(board)
 
         count = self.repetition_count()
         if not cyengine.is_game_over(board, count):
@@ -706,6 +862,29 @@ class Game(GameState):
         if cyengine.is_insufficient_material(board):
             return TERMINATION_INSUFFICIENT_MATERIAL
         return TERMINATION_MARSHAL_CAPTURED
+
+    def _termination_reason_ligungi(self, board: Board) -> str:
+        """The LIGUNGI half of :meth:`termination_reason` (design 1.3/1.5).
+
+        Branch-for-branch the same predicates and order as
+        :meth:`_win_state_ligungi`, so the two cannot disagree about which
+        reason set a win_state slot. Calls neither ``is_checkmate``,
+        ``is_stalemate``, ``is_game_over`` nor ``is_draw`` (design T2, pinned
+        by AC12); the checkmate/no_legal_move label uses the fast
+        ``in_check_rules``, not the slow oracle.
+        """
+        if is_marshal_captured(board):
+            return TERMINATION_MARSHAL_CAPTURED
+        if not cymovegen.has_legal_move(board, rules_int_for(self._rules)):
+            if cymovegen.in_check_rules(board, board.turn, rules_int_for(self._rules)):
+                return TERMINATION_CHECKMATE
+            return TERMINATION_NO_LEGAL_MOVE
+        count = self.repetition_count()
+        if cyengine.is_repetition_draw(count):
+            return TERMINATION_FOURFOLD_REPETITION
+        if cyengine.is_insufficient_material(board):
+            return TERMINATION_INSUFFICIENT_MATERIAL
+        return TERMINATION_NONE
 
     def observation(self) -> np.ndarray:
         obs = observation.observation_from_cyboard(
@@ -765,6 +944,11 @@ class Game(GameState):
         a placement-ruled game whose rule defaulted back to FULL on load would
         rebuild a 274-byte key against a 243-byte history and refuse, or worse,
         referee the rest of the game under the other rule.
+
+        The 10th (the rules profile, KOM-1129) is required on the same terms
+        again: a LIGUNGI game whose profile defaulted back to LEGACY on load
+        would silently referee the rest of the game under the wrong legality
+        and terminal rules.
         """
         return (
             _unpickle_game,
@@ -778,6 +962,7 @@ class Game(GameState):
                 self._last_move,
                 self._progress_plies,
                 self._repetition_rule,
+                self._rules,
             ),
         )
 
@@ -789,6 +974,8 @@ class Game(GameState):
             list(self._history),
             self._key_counts,
             repetition_rule=self._repetition_rule,
+            rules=self._rules,
+            _skip_history_validation=True,
         )
         game._player = self._player
         game._turns = self._turns
@@ -805,6 +992,7 @@ class Game(GameState):
             board_to_fen(self._board) == board_to_fen(other._board)
             and self._player == other._player
             and self._turns == other._turns
+            and self._rules == other._rules
         )
 
     def __hash__(self) -> int:
@@ -835,12 +1023,16 @@ class Game(GameState):
         # The mirror is a bijection on keys of EITHER rule (it permutes the
         # cells block and leaves any suffix alone), so the reflected game is
         # refereed under the same rule as the original — carrying it is what
-        # makes the mirrored half of an augmented pair the same game.
+        # makes the mirrored half of an augmented pair the same game. The
+        # rules profile (KOM-1129) is carried the same way: a file reflection
+        # permutes squares only, so the rule-(1) filter and the no-legal-move
+        # terminal are unaffected by which half of the pair is asked.
         mirrored_game = Game(
             new_board,
             mirrored_history,
             mirrored_counts,
             repetition_rule=self._repetition_rule,
+            rules=self._rules,
         )
         mirrored_game._player = self._player
         mirrored_game._turns = self._turns
@@ -876,6 +1068,7 @@ def _unpickle_game(
     last_move=_MISSING,
     progress_plies=_MISSING,
     repetition_rule=_MISSING,
+    rules=_MISSING,
 ):
     """Reconstruct a Game from pickled components (used by Game.__reduce__).
 
@@ -903,6 +1096,13 @@ def _unpickle_game(
     full-key game from a corrupt placement one.  There are NO persisted game
     pickles in this repo (``git ls-files`` has none), so the refusal strands
     nothing — it only forbids an 8-component tuple written by hand.
+
+    *rules* (KOM-1129) is REQUIRED on exactly the same grounds, and its
+    sentinel exists for the same reason.  Defaulting it to ``RulesProfile.
+    LEGACY`` would silently re-referee a LIGUNGI game under the engine's
+    historical legality/terminal rules -- a different rule, silently -- so a
+    9-component pickle (every KOM-141 component present, this one absent) is
+    refused the same way.
     """
     if last_move is _MISSING or progress_plies is _MISSING:
         raise ValueError(
@@ -923,7 +1123,19 @@ def _unpickle_game(
             "an 8-component pickle is refused. Replay the game, do not "
             "unpickle it."
         )
-    game = Game(board, history, counts, repetition_rule=repetition_rule)
+    if rules is _MISSING:
+        raise ValueError(
+            "this pickle predates KOM-1129 (per-Game rules profile): it "
+            "carries no _rules component, and it cannot be reconstructed "
+            "from the rest of the game state. Defaulting it to "
+            "RulesProfile.LEGACY would re-referee a LIGUNGI game under the "
+            "engine's historical legality/terminal rules -- a different "
+            "rule, silently -- so a 9-component pickle is refused. Replay "
+            "the game, do not unpickle it."
+        )
+    game = Game(
+        board, history, counts, repetition_rule=repetition_rule, rules=rules
+    )
     game._player = player
     game._turns = turns
     game.last_action = last_action
