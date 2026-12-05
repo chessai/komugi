@@ -41,7 +41,7 @@ import os
 import textwrap
 from pathlib import Path
 from collections.abc import Mapping
-from typing import Final
+from typing import Any, Final
 
 import pytest
 import torch
@@ -59,10 +59,19 @@ from komugi.campaign.factory import (
     small_serving_net,
 )
 from komugi.campaign import boundary
+from komugi.campaign import bucket_loop
 from komugi.campaign import loop as campaign_loop
 from komugi.campaign.game_stats import GameStats, game_stats
 from komugi.campaign import pinned
-from komugi.campaign.pause import Mute
+from komugi.campaign.pause import (
+    Mute,
+    PauseRecord,
+    TRIPWIRE_CLASS,
+    ack_path,
+    write_json_durably,
+    write_pause,
+)
+from komugi.campaign.search_profile import profile_of
 from komugi.campaign.telemetry import selfplay_journal_path
 from komugi.telemetry.journal import read_records, write_record
 from komugi.telemetry.records import IterationMetrics
@@ -70,6 +79,7 @@ from komugi.campaign.loop import (
     CampaignConfig,
     WindowSource,
     campaign_batch_fit,
+    campaign_lane_fit,
     checkpoint_dir,
     iteration_seed,
     resume_point,
@@ -373,6 +383,237 @@ def test_run_campaign_refuses_a_capped_seam_before_it_runs_anything(
     assert not shard_root(tmp_path, 0).exists()
 
 
+def test_six_lanes_are_held_to_the_two_lane_ceiling(tmp_path: Path) -> None:
+    """28 x 6 is 168 slots by the old rule; the measured fastest config is 56.
+
+    KOM-1238 sweep 3's bench: 6 lanes at max_batch=56 beat both 2 lanes at
+    max_batch=56 and 6 lanes at the un-capped max_batch=168. Only the first
+    two lanes per worker count toward the product, so this is accepted.
+    """
+    campaign_batch_fit(
+        _campaign(tmp_path, workers=28, games_per_worker=6),
+        _selfplay(workers=28, games_in_flight=6),
+        _seam(max_batch=56),
+    )
+
+
+def test_six_lanes_below_the_two_lane_ceiling_are_refused(tmp_path: Path) -> None:
+    """56 is the floor at the two-lane ceiling; one row under it still refuses."""
+    with pytest.raises(ValueError) as refusal:
+        campaign_batch_fit(
+            _campaign(tmp_path, workers=28, games_per_worker=6),
+            _selfplay(workers=28, games_in_flight=6),
+            _seam(max_batch=55),
+        )
+    message = str(refusal.value)
+    for fragment in ("max_batch=55", "workers=28", "games_in_flight=6", "56"):
+        assert fragment in message, message
+
+
+def test_lanes_beyond_the_worker_budget_are_refused(tmp_path: Path) -> None:
+    """2 lanes over a 1-game budget leaves a lane with nothing to play (F2)."""
+    with pytest.raises(ValueError) as refusal:
+        campaign_lane_fit(
+            _campaign(tmp_path, games_per_worker=1),
+            _selfplay(games_in_flight=2),
+        )
+    message = str(refusal.value)
+    for fragment in ("games_in_flight=2", "games_per_worker=1"):
+        assert fragment in message, message
+
+
+def test_lanes_equal_to_the_worker_budget_are_accepted(tmp_path: Path) -> None:
+    """Equality is the boundary: every lane still gets a budget of exactly 1."""
+    campaign_lane_fit(
+        _campaign(tmp_path, games_per_worker=6),
+        _selfplay(games_in_flight=6),
+    )
+
+
+def test_run_campaign_refuses_lanes_without_games_before_it_runs_anything(
+    tmp_path: Path,
+) -> None:
+    """The enforcement point is ``run_campaign``, same shape as the seam refusal."""
+    with pytest.raises(ValueError, match="games_per_worker"):
+        campaign_loop.run_campaign(
+            _campaign(tmp_path, iterations=1, workers=1, games_per_worker=1),
+            _selfplay(workers=1, games_in_flight=2),
+            inference=_seam(max_batch=4),
+        )
+    assert not shard_root(tmp_path, 0).exists()
+
+
+# --------------------------------------------------------------------------
+# KOM-1238c: the checks run first, and the >2-lane message is honest
+# (KOM-1238b pre-merge review F1/F3/F4/F5)
+# --------------------------------------------------------------------------
+
+_PLANTED_AT: Final[int] = 12
+"""Any iteration number: only `_pause`/`_ack` below need to agree on it."""
+
+
+def _pause(
+    root: Path,
+    *,
+    tripwire: str = pinned.LOSS_SPIKE,
+    iteration: int = _PLANTED_AT,
+    pause_class: str = TRIPWIRE_CLASS,
+) -> Path:
+    """Write the PAUSED a tripwire would have written.
+
+    Shape copied from ``tests/campaign/behavior/test_tripwires.py``'s
+    ``_pause`` -- not imported from there, since a unit test does not reach
+    into a behaviour module.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    return write_pause(
+        root,
+        PauseRecord(
+            pause_class=pause_class,
+            paused_at_iteration=iteration,
+            tripwire=tripwire,
+            detail=f"planted {tripwire} at iteration {iteration}",
+            newest_checkpoint="ckpt/checkpoint-000000104-abcdef0123456789.pt",
+            last_good_checkpoint="ckpt/checkpoint-000000096-0123456789abcdef.pt",
+            written_at_step=104,
+        ),
+    )
+
+
+def _ack(
+    root: Path,
+    *,
+    tripwire: str = pinned.LOSS_SPIKE,
+    iteration: int = _PLANTED_AT,
+    mute_iterations: int | None = None,
+) -> Path:
+    """Write the ACK an operator would write beside a still-present pause.
+
+    Shape copied from ``tests/campaign/behavior/test_tripwires.py``'s
+    ``_ack``.
+    """
+    payload: dict[str, Any] = {
+        "acked_iteration": iteration,
+        "tripwire": tripwire,
+    }
+    if mute_iterations is not None:
+        payload["mute_iterations"] = mute_iterations
+    write_json_durably(ack_path(root), payload)
+    return ack_path(root)
+
+
+def _tree_snapshot(root: Path) -> dict[str, bytes]:
+    """Every file under `root`, by path relative to it, and its bytes."""
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_a_seam_refusal_leaves_a_fresh_root_empty(tmp_path: Path) -> None:
+    """F1/F5: a seam refusal must leave a fresh root exactly as it was -- empty."""
+    with pytest.raises(ValueError, match="max_batch"):
+        campaign_loop.run_campaign(
+            _campaign(tmp_path, iterations=1, workers=4),
+            _selfplay(workers=4, games_in_flight=2),
+            inference=_seam(max_batch=4),
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_lane_refusal_leaves_a_fresh_root_empty(tmp_path: Path) -> None:
+    """F1/F5: same claim for the lane refusal."""
+    with pytest.raises(ValueError, match="games_per_worker"):
+        campaign_loop.run_campaign(
+            _campaign(tmp_path, iterations=1, workers=1, games_per_worker=1),
+            _selfplay(workers=1, games_in_flight=2),
+            inference=_seam(max_batch=4),
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_refused_launch_leaves_a_pending_ack_unconsumed(tmp_path: Path) -> None:
+    """F1: a refusal must cost nothing -- not even a pending ACK is consumed.
+
+    Before the fix, `apply_startup_state` ran before either check, so a lane
+    refusal still consumed the ACK, wrote the mute and archived PAUSED.
+    """
+    _pause(tmp_path)
+    _ack(tmp_path, mute_iterations=2)
+    before = _tree_snapshot(tmp_path)
+
+    with pytest.raises(ValueError, match="games_per_worker"):
+        campaign_loop.run_campaign(
+            _campaign(tmp_path, iterations=1, workers=1, games_per_worker=1),
+            _selfplay(workers=1, games_in_flight=2),
+            inference=_seam(max_batch=4),
+        )
+
+    assert _tree_snapshot(tmp_path) == before
+
+
+def test_a_refused_relaunch_does_not_record_a_profile_switch(tmp_path: Path) -> None:
+    """F1: a relaunch refused on lanes must not append a switch line either,
+    even though ``allow_profile_switch=True`` would have authorised one."""
+    selfplay = _selfplay(workers=1, games_in_flight=2)
+    campaign = _campaign(tmp_path, workers=1, games_per_worker=1)
+    campaign_loop.guard_search_profile(
+        tmp_path, profile_of(selfplay, campaign, 0), False
+    )
+    before = _tree_snapshot(tmp_path)
+
+    switched_campaign = dataclasses.replace(campaign, allow_profile_switch=True)
+    switched_selfplay = dataclasses.replace(
+        selfplay, gumbel_n_full=selfplay.gumbel_n_full + 1
+    )
+    with pytest.raises(ValueError, match="games_per_worker"):
+        campaign_loop.run_campaign(
+            switched_campaign,
+            switched_selfplay,
+            inference=_seam(max_batch=4),
+        )
+
+    assert _tree_snapshot(tmp_path) == before
+
+
+def test_the_two_lane_refusal_message_is_unchanged(tmp_path: Path) -> None:
+    """F4: the base-commit message, pinned byte-for-byte, so M8/M9 cannot survive."""
+    with pytest.raises(ValueError) as refusal:
+        campaign_batch_fit(
+            _campaign(tmp_path, workers=4),
+            _selfplay(workers=4, games_in_flight=2),
+            _seam(max_batch=4),
+        )
+    assert str(refusal.value) == (
+        "InferenceConfig.max_batch=4 is below the 8 inference slots this "
+        "campaign runs (CampaignConfig.workers=4 x "
+        "SelfPlayConfig.games_in_flight=2): every forward would be capped at "
+        "4 rows while 8 slots wait their turn, silently, for the whole "
+        "campaign. Raise max_batch to at least 8, or run fewer "
+        "workers/lanes (KOM-040 b1 review F8, design D11')"
+    )
+
+
+def test_a_six_lane_refusal_counts_two_lanes_per_worker(tmp_path: Path) -> None:
+    """F3: 28 x 6 is 168 slots, not what the message above 2 lanes may claim."""
+    with pytest.raises(ValueError) as refusal:
+        campaign_batch_fit(
+            _campaign(tmp_path, workers=28, games_per_worker=6),
+            _selfplay(workers=28, games_in_flight=6),
+            _seam(max_batch=55),
+        )
+    message = str(refusal.value)
+    for fragment in (
+        "56 counted inference slots",
+        "min(SelfPlayConfig.games_in_flight=6, BATCH_FIT_LANE_CAP=2)",
+        "only the first 2 lanes per worker are counted",
+        "Raise max_batch to at least 56, or run fewer workers (",
+    ):
+        assert fragment in message, message
+    assert "168" not in message
+
+
 # --------------------------------------------------------------------------
 # per-iteration seeds
 # --------------------------------------------------------------------------
@@ -418,7 +659,8 @@ def test_the_small_shape_keeps_the_seam_and_shrinks_the_trunk(
 ) -> None:
     """b2c16, and the observation/action shapes a real worker would send."""
     monkeypatch.setenv(NET_ENV, SMALL_NET)
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     assert net_config() is SMALL_CONFIG
 
     net = serving_net()
@@ -437,7 +679,8 @@ def test_the_small_factory_is_the_same_net_by_another_name(
 ) -> None:
     """``small_serving_net`` is module-level too, so it is usable as a factory."""
     monkeypatch.delenv(NET_ENV, raising=False)
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     net = small_serving_net()
     assert isinstance(net, KomugiNet)
     assert net.config is SMALL_CONFIG
@@ -535,7 +778,8 @@ def test_without_the_env_the_factory_initialises_freshly(
     save_checkpoint(tmp_path / "ckpt", 8, saved.state_dict(), {}, {})
 
     monkeypatch.setenv(NET_ENV, SMALL_NET)
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     fresh = serving_net()
 
     expected = dict(saved.named_parameters())
@@ -567,7 +811,8 @@ def test_an_unloadable_checkpoint_env_raises(
 def test_the_device_env_defaults_to_the_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
     """No device literal fires unless the environment asks for one."""
     monkeypatch.setenv(NET_ENV, SMALL_NET)
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     monkeypatch.delenv(DEVICE_ENV, raising=False)
     net = serving_net()
     assert all(parameter.device.type == "cpu" for parameter in net.parameters())
@@ -1030,10 +1275,14 @@ def _spy_on_iteration_source(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     real = campaign_loop.iteration_source
 
     def counted(
-        root: str | os.PathLike[str], iteration: int, *, retain_arrays: bool = True
+        root: str | os.PathLike[str],
+        iteration: int,
+        *,
+        retain_arrays: bool = True,
+        threads: int = 1,
     ) -> ConcatSource:
         calls.append(iteration)
-        return real(root, iteration, retain_arrays=retain_arrays)
+        return real(root, iteration, retain_arrays=retain_arrays, threads=threads)
 
     monkeypatch.setattr(campaign_loop, "iteration_source", counted)
     return calls
@@ -1119,7 +1368,7 @@ def test_the_campaign_call_shape_takes_both_bounds_from_one_config(
     monkeypatch.setattr(campaign_loop, "window_refs", spy)
     config = WindowConfig(size=3)
     campaign_loop.campaign_window_refs(tmp_path, 7, config)
-    assert seen == {"retain_last": 3, "stop_after": 3, "through": 7}, (
+    assert seen == {"retain_last": 3, "stop_after": 3, "through": 7, "cache": None}, (
         f"campaign_window_refs must pass config.size as BOTH bounds; saw {seen}"
     )
 
@@ -1665,7 +1914,8 @@ def _close_a_planted_boundary(
         """No shard tree, so no probe positions -- the KL block is skipped."""
         return (None, "")
 
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     monkeypatch.setattr(campaign_loop, "reconcile_ema", already_published)
     monkeypatch.setattr(campaign_loop, "_probe_set", no_probe)
 
@@ -1988,6 +2238,9 @@ _FIXED_TRAINER_KEYS: Final[frozenset[str]] = frozenset(
         "cap_row_value_weight",
         "mlh_cap_row_weight",
         "cap_plies",
+        # KOM-1294's mirror stamps, written by the trainer every iteration.
+        "mirror_augment_prob",
+        "mirror_flipped_rows",
     }
 )
 """Every extras key the trainer writes that is not a loss scalar."""
@@ -2730,3 +2983,116 @@ def test_a_positive_moves_left_lambda_with_contempt_is_refused() -> None:
         ).mlh_utility_lambda
         == 0.5
     )
+
+
+def test_mirror_augment_prob_reaches_both_step_configs(tmp_path: Path) -> None:
+    """KOM-1310: ``CampaignConfig.mirror_augment_prob`` reaches both trainers.
+
+    The campaign holds the probability (default ``0.0``, today's behaviour),
+    and each of the two ``StepConfig`` builders -- ``run_campaign`` and
+    ``bucket_loop._trainer_for`` -- builds exactly one ``StepConfig`` whose
+    ``mirror_augment_prob`` keyword is ``campaign.mirror_augment_prob``. Read
+    from the AST for the reason the fast-policy arm's wire is: the call sites
+    sit behind a real self-play iteration. Red if either builder drops the
+    keyword (the trainer would never mirror), hard-codes it, or reads a
+    different attribute.
+    """
+    root = tmp_path
+    assert _campaign(root).mirror_augment_prob == 0.0
+    assert (
+        dataclasses.replace(_campaign(root), mirror_augment_prob=0.5)
+        .mirror_augment_prob
+        == 0.5
+    )
+    for fn in (campaign_loop.run_campaign, bucket_loop._trainer_for):
+        calls = _step_config_calls(inspect.getsource(fn))
+        wired = [
+            call
+            for call in calls
+            for keyword in call.keywords
+            if keyword.arg == "mirror_augment_prob"
+            and isinstance(keyword.value, ast.Attribute)
+            and keyword.value.attr == "mirror_augment_prob"
+            and isinstance(keyword.value.value, ast.Name)
+            and keyword.value.value.id == "campaign"
+        ]
+        assert len(calls) == 1, f"{fn.__name__} builds {len(calls)} StepConfigs"
+        assert len(wired) == 1, (
+            f"{fn.__name__}'s StepConfig does not pass "
+            "mirror_augment_prob=campaign.mirror_augment_prob"
+        )
+
+
+def test_campaign_refuses_a_mirror_augment_prob_outside_unit_interval(
+    tmp_path: Path,
+) -> None:
+    """KOM-1310: a probability outside ``[0, 1]``, NaN or a bool is refused.
+
+    Refused at ``CampaignConfig`` construction, before anything is spawned;
+    ``True`` is refused by type because it would pass the range check as 1.
+    The closed interval's endpoints and its midpoint are accepted.
+    """
+    base = _campaign(tmp_path)
+    for refused in (-0.1, 1.5, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="mirror_augment_prob"):
+            dataclasses.replace(base, mirror_augment_prob=refused)
+    for accepted in (0.0, 0.5, 1.0):
+        assert (
+            dataclasses.replace(base, mirror_augment_prob=accepted)
+            .mirror_augment_prob
+            == accepted
+        )
+
+
+def test_surprise_alpha_reaches_both_step_configs(tmp_path: Path) -> None:
+    """KOM-1317: ``CampaignConfig.surprise_alpha`` reaches both trainers.
+
+    The campaign holds the strength (default ``0.0``, today's behaviour), and
+    each of the two ``StepConfig`` builders -- ``run_campaign`` and
+    ``bucket_loop._trainer_for`` -- builds exactly one ``StepConfig`` whose
+    ``surprise_alpha`` keyword is ``campaign.surprise_alpha``, read from the
+    AST as the mirror wire is. Red if either builder drops the keyword (the
+    trainer would never weight by surprise), hard-codes it, or reads a
+    different attribute.
+    """
+    root = tmp_path
+    assert _campaign(root).surprise_alpha == 0.0
+    assert (
+        dataclasses.replace(_campaign(root), surprise_alpha=0.5).surprise_alpha
+        == 0.5
+    )
+    for fn in (campaign_loop.run_campaign, bucket_loop._trainer_for):
+        calls = _step_config_calls(inspect.getsource(fn))
+        wired = [
+            call
+            for call in calls
+            for keyword in call.keywords
+            if keyword.arg == "surprise_alpha"
+            and isinstance(keyword.value, ast.Attribute)
+            and keyword.value.attr == "surprise_alpha"
+            and isinstance(keyword.value.value, ast.Name)
+            and keyword.value.value.id == "campaign"
+        ]
+        assert len(calls) == 1, f"{fn.__name__} builds {len(calls)} StepConfigs"
+        assert len(wired) == 1, (
+            f"{fn.__name__}'s StepConfig does not pass "
+            "surprise_alpha=campaign.surprise_alpha"
+        )
+
+
+def test_campaign_refuses_a_bad_surprise_alpha(tmp_path: Path) -> None:
+    """KOM-1317: a strength outside ``[0, 10]``, non-finite or a bool is refused.
+
+    Refused at ``CampaignConfig`` construction, before anything is spawned;
+    ``True`` is refused by type because it would pass the range check as 1.
+    The closed interval's endpoints and a midpoint are accepted.
+    """
+    base = _campaign(tmp_path)
+    for refused in (-0.1, 10.5, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="surprise_alpha"):
+            dataclasses.replace(base, surprise_alpha=refused)
+    for accepted in (0.0, 0.5, 10.0):
+        assert (
+            dataclasses.replace(base, surprise_alpha=accepted).surprise_alpha
+            == accepted
+        )

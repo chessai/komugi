@@ -242,7 +242,8 @@ def test_the_reduce_tuple_carries_the_rule_as_its_ninth_component() -> None:
     game = placement_game()
     components = reduce_components(game)
 
-    assert len(components) == 9
+    # 10 since KOM-1129 appended the rules profile after it; the rule stays 9th.
+    assert len(components) == 10
     assert components[8] is RepetitionRule.PLACEMENT
 
 

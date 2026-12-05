@@ -42,7 +42,13 @@ from typing import Any, Final
 
 import numpy as np
 
+from komugi.engine import move_gen
+from komugi.engine.action_encoding import encode_move
+from komugi.engine.cyboard import board_to_fen
+from komugi.engine.game import Game
 from komugi.engine.observation import MAX_TURNS
+from komugi.engine.repetition import RepetitionRule
+from komugi.engine.rules import RulesProfile
 from komugi.selfplay.book import running_gungi_mode
 from komugi.selfplay.records import game_seed, num_actions
 
@@ -559,3 +565,193 @@ def recompute_seed_choice(
         bounds=lambda _index: (cut_min, cut_max),
     )
     return (choice.seeded, choice.entry_index, choice.cut)
+
+
+# ---------------------------------------------------------------------------
+# U6 (KOM-1131): seed re-validation -- drop + count, never abort
+# ---------------------------------------------------------------------------
+
+
+def _classify_illegal(game: Game, action: int, *, rules: RulesProfile) -> str:
+    """Return a best-effort reason `action` is illegal at `game` under `rules`.
+
+    One of ``"self_exposure"``, ``"archer"``, ``"betrayal"`` or ``"other"`` --
+    a REPORT label (design 6.9's per-reason count), never the thing that
+    decides drop vs. keep: that decision is :meth:`Game.valid_moves` alone,
+    already made by the caller before this runs. A wrong label here corrupts
+    a count column, not the kept/dropped verdict.
+
+    Meaningful only under :attr:`RulesProfile.LIGUNGI`: self_exposure/archer/
+    betrayal are exactly the three ways rule (1)/(2)/(3)
+    (``docs/design/training-rules-ligungi.md`` 1.1-1.3) can remove a
+    LEGACY-pseudo-legal action from the LIGUNGI set, so a LEGACY revalidation
+    that somehow finds an illegal action (a corrupt file, not a seeded run)
+    is reported as ``"other"`` rather than guessed at.
+
+    Cross-checks :mod:`komugi.engine.move_gen` at the position's FEN --
+    ``rules="gungijs"`` is LEGACY pseudo-legal, ``rules="ligungi"`` is the
+    same generator with rule (2)/(3) already applied -- which is the
+    pure-Python half of the LIGUNGI differential (:mod:`ligungi_ref`'s own
+    docstring), not a second copy of the Cython rule.
+    """
+    if rules is not RulesProfile.LIGUNGI:
+        return "other"
+    fen = board_to_fen(game._board)  # noqa: SLF001 -- Game publishes no board accessor
+    legacy_moves = move_gen.generate_all_moves(fen, rules="gungijs")
+    match = next((m for m in legacy_moves if encode_move(m) == action), None)
+    if match is None:
+        return "other"
+    ligungi_pseudo_ids = {
+        encode_move(m) for m in move_gen.generate_all_moves(fen, rules="ligungi")
+    }
+    if action in ligungi_pseudo_ids:
+        # Still present after rule (2)/(3) filtering -- rule (1) (self-check)
+        # is what rejected it.
+        return "self_exposure"
+    if match["type"] == "betray" or (
+        match["type"] == "arata" and match.get("captured")
+    ):
+        return "betrayal"
+    return "archer"
+
+
+def revalidate_seed_entries(
+    entries: Sequence[SeedEntry], *, rules: RulesProfile
+) -> tuple[tuple[SeedEntry, ...], dict[str, Any]]:
+    """Drop + count, never abort (design 6.1/6.9): re-check every entry.
+
+    An entry is valid iff the replay of ``actions[:cut_max]`` from a bare
+    ``Game(rules=rules, repetition_rule=RepetitionRule.FULL)`` passes the
+    worker's own checks
+    (:meth:`~komugi.selfplay.worker.SelfPlayWorker._replay_actions`):
+    non-terminal before each action, the action in ``valid_moves``, and
+    non-terminal at the end. Checked at ``cut_max`` -- the strictest cut a
+    game drawing this entry could ever reach -- because a cut anywhere in
+    ``[cut_min, cut_max]`` replays a PREFIX of this same check, into the same
+    positions, so validity at ``cut_max`` implies validity at every one of
+    them.
+
+    Never raises on an invalid entry: raising is exactly the worker-side
+    restart storm this tool exists to replace (design 6.1). An invalid entry
+    is dropped; the report says why.
+
+    Args:
+        entries: The entries to check, in file order.
+        rules: The profile every seeded game is about to run under.
+
+    Returns:
+        ``(kept, report)``. ``kept`` holds the valid entries, in their
+        original relative order. ``report`` holds:
+
+        * ``total`` / ``kept`` / ``dropped`` -- entry counts.
+        * ``reasons`` -- per-reason drop counts: ``illegal:self_exposure``,
+          ``illegal:archer``, ``illegal:betrayal``, ``illegal:other`` (see
+          :func:`_classify_illegal`) and ``terminal``.
+        * ``clippable`` -- how many dropped entries failed strictly after
+          ``cut_min``, so SOME narrower cut band in ``[cut_min, cut_max)``
+          might still replay cleanly. Report only (design 6.1 Q5): a
+          necessary condition on clippability, not a guarantee -- nobody
+          here re-checks the narrower band.
+        * ``failures`` -- one record per dropped entry: ``id``, ``reason``,
+          ``ply`` (the first ply, 0-indexed into ``actions``, that failed).
+    """
+    kept: list[SeedEntry] = []
+    reasons: dict[str, int] = {
+        "illegal:self_exposure": 0,
+        "illegal:archer": 0,
+        "illegal:betrayal": 0,
+        "illegal:other": 0,
+        "terminal": 0,
+    }
+    clippable = 0
+    failures: list[dict[str, Any]] = []
+    for entry in entries:
+        game = Game(rules=rules, repetition_rule=RepetitionRule.FULL)
+        prefix = entry.actions[: entry.cut_max]
+        reason: str | None = None
+        fail_ply = len(prefix)
+        for ply, action in enumerate(prefix):
+            if bool(np.asarray(game.win_state()).any()):
+                reason, fail_ply = "terminal", ply
+                break
+            mask = np.asarray(game.valid_moves())
+            if not bool(mask[action]):
+                reason = f"illegal:{_classify_illegal(game, action, rules=rules)}"
+                fail_ply = ply
+                break
+            game.play_action(action)
+        else:
+            if bool(np.asarray(game.win_state()).any()):
+                reason = "terminal"
+        if reason is None:
+            kept.append(entry)
+            continue
+        reasons[reason] = reasons.get(reason, 0) + 1
+        if fail_ply > entry.cut_min:
+            clippable += 1
+        failures.append({"id": entry.id, "reason": reason, "ply": fail_ply})
+    report: dict[str, Any] = {
+        "total": len(entries),
+        "kept": len(kept),
+        "dropped": len(entries) - len(kept),
+        "reasons": reasons,
+        "clippable": clippable,
+        "failures": failures,
+    }
+    return tuple(kept), report
+
+
+def _entry_to_json(entry: SeedEntry) -> dict[str, Any]:
+    """Return *entry* as the JSON object :func:`_entry_from_json` reads back."""
+    return {
+        "id": entry.id,
+        "actions": list(entry.actions),
+        "cut_min": entry.cut_min,
+        "cut_max": entry.cut_max,
+        "start_ply": entry.start_ply,
+        "source_iteration": entry.source_iteration,
+        "source_game_id": entry.source_game_id,
+        "class": entry.cls,
+    }
+
+
+def write_seed_openings(
+    path: str | os.PathLike[str], entries: Sequence[SeedEntry]
+) -> str:
+    """Write `entries` as a seed-openings file :func:`load_seed_openings` reads.
+
+    Refuses -- writing nothing -- below :data:`MIN_SEED_ENTRIES`: a file that
+    thin is one the loader refuses anyway, and writing it would hand a worker
+    a file whose refusal carries no trace of which revalidation thinned it
+    (design 6.9).
+
+    Args:
+        path: Where to write the file.
+        entries: The entries to write, in file order (the order ``kept`` is
+            written in is the order a future ``SeedChoice.entry_index`` means).
+
+    Returns:
+        The SHA-256 of the written file's exact bytes -- the same digest
+        :func:`load_seed_openings` computes reading it back.
+
+    Raises:
+        ValueError: If `entries` number fewer than :data:`MIN_SEED_ENTRIES`.
+    """
+    if len(entries) < MIN_SEED_ENTRIES:
+        raise ValueError(
+            f"refusing to write {path} with {len(entries)} entries, below "
+            f"MIN_SEED_ENTRIES ({MIN_SEED_ENTRIES}): load_seed_openings would "
+            f"refuse this file anyway, and writing it would hide which "
+            f"revalidation thinned it below the floor"
+        )
+    payload: dict[str, Any] = {
+        "version": SEED_OPENINGS_VERSION,
+        "gungi_mode": running_gungi_mode(),
+        "action_size": num_actions(),
+        "entries": [_entry_to_json(entry) for entry in entries],
+    }
+    text = json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(text, encoding="utf-8")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

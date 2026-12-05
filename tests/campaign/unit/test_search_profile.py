@@ -46,6 +46,7 @@ from komugi.campaign.loop import (
     ResumePoint,
     SEARCH_DISCOVERY_ON,
     SEARCH_PROOF_ON,
+    SEARCH_VLOSS_BATCH_FULL,
     guard_search_profile,
     iteration_root,
     search_profile_extras,
@@ -553,6 +554,23 @@ def test_the_two_search_flags_are_floats_and_ride_on_every_record() -> None:
     )
 
 
+def test_the_vloss_batch_flag_is_omitted_at_zero_and_a_float_above_it() -> None:
+    """KOM-1224: unlike the two KOM-225 flags, this key does not ride at ``0``.
+
+    A flag-off journal row must stay byte-identical to one written before the
+    field existed, so absence -- not ``0.0`` -- is what the flag off actually
+    writes; a reader treats absence as ``0``, same as every other field this
+    design appended.
+    """
+    off = search_profile_extras(_selfplay())
+    assert SEARCH_VLOSS_BATCH_FULL not in off
+    assert off == {SEARCH_PROOF_ON: 0.0, SEARCH_DISCOVERY_ON: 0.0}
+
+    on = search_profile_extras(_selfplay(virtual_loss_batch_full=8))
+    assert on[SEARCH_VLOSS_BATCH_FULL] == 8.0
+    assert isinstance(on[SEARCH_VLOSS_BATCH_FULL], float)
+
+
 class _Sentinel(RuntimeError):
     """Raised in place of the first thing ``run_campaign`` does after the guard."""
 
@@ -703,6 +721,10 @@ _SCHEMA_2_KEYS: tuple[str, ...] = (
 )
 """What schema 2 added -- and therefore what a schema-1 line does not have."""
 
+_SCHEMA_3_KEYS: tuple[str, ...] = ("engine_rules",)
+"""What schema 3 added (KOM-1130) -- and therefore what a schema-1 or
+schema-2 line does not have."""
+
 
 def _schema_1_line(profile: SearchProfile) -> str:
     """Render `profile` the way the build that wrote schema 1 would have.
@@ -710,11 +732,11 @@ def _schema_1_line(profile: SearchProfile) -> str:
     Derived from a real profile rather than typed out: a literal would pin one
     author's memory of the schema-1 key set, and would keep passing after a
     field was added to the middle of the record. Taking today's object and
-    removing exactly the keys schema 2 introduced is the migration stated as
-    data.
+    removing exactly the keys schema 2 AND schema 3 introduced is the
+    migration stated as data -- a schema-1 line predates both.
     """
     payload = dataclasses.asdict(profile)
-    for key in _SCHEMA_2_KEYS:
+    for key in (*_SCHEMA_2_KEYS, *_SCHEMA_3_KEYS):
         del payload[key]
     payload["schema"] = 1
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))

@@ -22,6 +22,7 @@ from __future__ import annotations
 import time
 import warnings
 from collections.abc import Callable
+from multiprocessing import get_context
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -41,14 +42,17 @@ from komugi.selfplay.memgrid import GridPoint, cgroup_memory_peak, measure_grid
 from komugi.selfplay.orchestrate import (
     OrchestratorConfig,
     RunSummary,
+    StopFlag,
     count_rows,
     reregister_and_unlink,
     require_module_level_factory,
     run_selfplay,
     serial_debug,
+    shard_of,
     worker_shard_dir,
 )
 from komugi.selfplay.records import SCHEMA, num_actions
+from komugi.selfplay.worker import lane_slot_id
 from komugi.train.shards import ShardReader
 
 _SHORT_GAME_PLIES: Final[int] = 6
@@ -284,18 +288,88 @@ def test_run_selfplay_rejects_a_closure_before_spawning_anything(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_run_selfplay_refuses_multiple_shards(tmp_path: Path) -> None:
-    """P0a is one shard; ``shards > 1`` needs the P1 dynamic registration."""
-    with pytest.raises(NotImplementedError, match="P1"):
+def test_run_selfplay_refuses_more_shards_than_workers(tmp_path: Path) -> None:
+    """A shard with no worker sticky to it would start a server for nothing."""
+    with pytest.raises(ValueError, match="shards=3") as excinfo:
         run_selfplay(
             stub_factory,
-            _orchestrator(shard_root=str(tmp_path)),
+            _orchestrator(shard_root=str(tmp_path), workers=2),
             _selfplay_config(),
             InferenceConfig(
-                in_planes=observation_size()[0], num_actions=num_actions(), shards=2
+                in_planes=observation_size()[0], num_actions=num_actions(), shards=3
             ),
         )
+    assert "workers=2" in str(excinfo.value)
     assert list(tmp_path.iterdir()) == []
+
+
+# --------------------------------------------------------------------------
+# shard_of: sticky worker -> shard assignment (KOM-1233 U3, design section 5)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("shards", "expected_sizes"),
+    [
+        (1, [28]),
+        (2, [14, 14]),
+        (3, [9, 9, 10]),
+        (4, [7, 7, 7, 7]),
+        (5, [5, 5, 6, 6, 6]),
+        (6, [4, 4, 5, 5, 5, 5]),
+        (7, [4, 4, 4, 4, 4, 4, 4]),
+    ],
+)
+def test_shard_of_partitions_every_slot_once_and_keeps_lanes_together(
+    shards: int, expected_sizes: list[int]
+) -> None:
+    """28 workers x 2 lanes: every slot lands on exactly one shard, by worker.
+
+    ``shard_of`` never sees a lane -- it is applied to the worker id -- so the
+    two lanes of one worker are guaranteed to agree on their shard without the
+    test having to ask twice; what is checked here is that the resulting
+    per-slot assignment is still a genuine partition (every slot exactly
+    once) and that the shard sizes match the arithmetic the design cites.
+    """
+    workers, lanes = 28, 2
+    owner: dict[int, int] = {}
+    for worker_id in range(workers):
+        shard = shard_of(worker_id, shards)
+        for lane in range(lanes):
+            owner[lane_slot_id(worker_id, lanes, lane)] = shard
+
+    assert sorted(owner) == list(range(workers * lanes))
+    for worker_id in range(workers):
+        shards_seen = {
+            owner[lane_slot_id(worker_id, lanes, lane)] for lane in range(lanes)
+        }
+        assert shards_seen == {shard_of(worker_id, shards)}, (
+            f"worker {worker_id}'s lanes landed on different shards: "
+            f"{shards_seen}"
+        )
+
+    sizes: dict[int, int] = {}
+    for worker_id in range(workers):
+        shard = shard_of(worker_id, shards)
+        sizes[shard] = sizes.get(shard, 0) + 1
+    assert sorted(sizes.values()) == expected_sizes
+
+
+def test_stop_flag_takes_no_lock() -> None:
+    """The lock-free flag that replaces the shared ``mp.Event`` (review M5).
+
+    No ``_cond`` -- the attribute an ``mp.Event`` holds its internal lock
+    under, and whose presence is exactly what a SIGKILLed holder can wedge
+    forever. ``set``/``is_set`` round-trip a plain byte, and ``wait`` polls
+    rather than blocking on anything that could be held.
+    """
+    flag = StopFlag(get_context("spawn"))
+    assert not hasattr(flag, "_cond")
+    assert not flag.is_set()
+    assert flag.wait(0.1) is False
+    flag.set()
+    assert flag.is_set()
+    assert flag.wait(0.1) is True
 
 
 # --------------------------------------------------------------------------

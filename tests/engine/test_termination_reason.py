@@ -41,6 +41,7 @@ from komugi.engine.game import (
     TERMINATION_FOURFOLD_REPETITION,
     TERMINATION_INSUFFICIENT_MATERIAL,
     TERMINATION_MARSHAL_CAPTURED,
+    TERMINATION_NO_LEGAL_MOVE,
     TERMINATION_NONE,
     TERMINATION_REASONS,
     TERMINATION_STALEMATE,
@@ -189,12 +190,18 @@ def assert_board_terminal(game: Game, reason: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# The seven reasons
+# The eight reasons
 # ---------------------------------------------------------------------------
 
 
-def test_the_reason_vocabulary_is_the_seven_labels() -> None:
-    """``TERMINATION_REASONS`` is exactly the seven strings, no duplicates."""
+def test_the_reason_vocabulary_is_the_eight_labels() -> None:
+    """``TERMINATION_REASONS`` is exactly the eight strings, no duplicates.
+
+    KOM-1129 appends ``"no_legal_move"`` LAST (design 6.6): the LIGUNGI half
+    of rules (1)+(6) collapses checkmate/stalemate into "no legal move" for
+    the not-in-check case, but every existing positional/ordinal use of this
+    tuple (the original seven, KOM-142) is unaffected by an append.
+    """
     assert TERMINATION_REASONS == (
         "none",
         "marshal_captured",
@@ -203,8 +210,10 @@ def test_the_reason_vocabulary_is_the_seven_labels() -> None:
         "fourfold_repetition",
         "insufficient_material",
         "turn_cap",
+        "no_legal_move",
     )
     assert len(set(TERMINATION_REASONS)) == len(TERMINATION_REASONS)
+    assert TERMINATION_REASONS[-1] == TERMINATION_NO_LEGAL_MOVE
 
 
 def test_none_while_the_game_is_still_running() -> None:

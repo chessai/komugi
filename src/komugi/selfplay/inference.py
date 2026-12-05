@@ -133,17 +133,33 @@ server answers once, into a segment nobody reads, and then forgets.
 
 from __future__ import annotations
 
+import os
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from multiprocessing import resource_tracker, synchronize
 from multiprocessing.shared_memory import SharedMemory
+from pathlib import Path
 from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 import numpy.typing as npt
 import torch
+
+from komugi.selfplay.asyncloop import (
+    LoadedState,
+    SwapAck,
+    SwapSpec,
+    append_swap_ack,
+)
+from komugi.train.checkpoint import (
+    load_checkpoint,
+    load_checkpoint_file,
+    require_matching_plane_count,
+)
+from komugi.train.digest import canonical_digest, parameter_keys
 
 BOARD_SIZE = 9
 """Board edge; observations are ``(in_planes, 9, 9)`` throughout komugi."""
@@ -1067,6 +1083,7 @@ class PackedPolicy(NamedTuple):
 
 def _sparse_indices(
     legal: npt.NDArray[np.bool_],
+    out: npt.NDArray[np.int64] | None = None,
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
     """Per-row legal action ids padded to a rectangle, plus the per-row counts.
 
@@ -1080,6 +1097,20 @@ def _sparse_indices(
     lanes are read by the gather and then never transported: only the first
     ``counts[r]`` values of row ``r`` ever leave the server.
 
+    One pass, not one ``flatnonzero`` per row (KOM-1233 M2): a single
+    ``np.flatnonzero`` over the whole mask gives every row's ids, already
+    ascending within each row because ``legal`` is scanned row-major; the rest
+    is arithmetic recovering which row each id belongs to and where it sits in
+    that row's padded slot. Byte-identical to the row loop it replaces on every
+    shape this module's tests threw at it (K=1, all-legal, mixed K, 1-56 rows).
+
+    Args:
+        out: A buffer at least ``legal.shape[0] * width`` int64 elements, to
+            write the index into instead of allocating -- the pinned graphs
+            staging pair (design review m6), never anything else. ``None``
+            (the default, and always what the eager path passes) allocates a
+            fresh array, exactly as before this ticket.
+
     Raises:
         ValueError: If any row has no legal actions (``K == 0``). Unreachable
             in practice -- the search refuses such a position before it ever
@@ -1089,7 +1120,10 @@ def _sparse_indices(
     """
     if legal.ndim != 2:
         raise ValueError(f"legal must be (N, A), got {legal.shape!r}")
-    counts: npt.NDArray[np.int64] = np.count_nonzero(legal, axis=1).astype(np.int64)
+    n, a = legal.shape
+    flat = np.flatnonzero(legal)  # row-major: ascending ids within each row
+    rows = flat // a
+    counts: npt.NDArray[np.int64] = np.bincount(rows, minlength=n).astype(np.int64)
     if not bool((counts > 0).all()):
         empty = [int(row) for row in np.flatnonzero(counts == 0)]
         raise ValueError(
@@ -1098,10 +1132,17 @@ def _sparse_indices(
             f"refuses it first -- so this is a caller bug, not an edge case"
         )
     width = int(counts.max())
-    index = np.zeros((legal.shape[0], width), dtype=np.int64)
-    for row in range(legal.shape[0]):
-        ids = np.flatnonzero(legal[row])
-        index[row, : ids.size] = ids
+    cols = np.arange(flat.size, dtype=np.int64) - np.repeat(
+        np.cumsum(counts) - counts, counts
+    )
+    index = (
+        np.zeros((n, width), np.int64)
+        if out is None
+        else out[: n * width].reshape(n, width)
+    )
+    if out is not None:
+        index.fill(0)
+    index[rows, cols] = flat - rows * a
     return index, counts
 
 
@@ -1413,10 +1454,18 @@ def _model_device(model: torch.nn.Module) -> torch.device:
 
     Read per use rather than cached: nothing here names a device, the caller's
     placement decides, and a caller is entitled to move a model between calls.
-    A parameterless model (a test stub) answers CPU, which is where an empty
-    tensor is built.
+    A parameterless model (a test stub) answers CPU.
+
+    **Not cached** (KOM-1239 U3 C5, amending the design's "cache once per
+    model load"): :meth:`AsyncEvaluator.launch` reads this on every call, and
+    under ``forward_graph="on"`` that read is what
+    :meth:`_GraphRunner.require_device` uses to detect a model that moved
+    after capture. A cache would silently break that detection.
     """
-    return next(model.parameters(), torch.empty(0)).device
+    param = next(model.parameters(), None)
+    if param is None:
+        return torch.device("cpu")
+    return param.device
 
 
 def _weights_are_half(config: InferenceConfig, device: torch.device) -> bool:
@@ -1613,6 +1662,45 @@ def _refuse_nonfinite_wdl(wdl: torch.Tensor, forward_dtype: str) -> None:
         )
 
 
+def _nonfinite_wdl_message(forward_dtype: str) -> str:
+    """The KOM-039/TS-01 refusal text, shared so the two checks cannot drift.
+
+    Byte-identical to what :func:`_refuse_nonfinite_wdl` has always raised;
+    :func:`_refuse_nonfinite_wdl_host` is the only caller that reaches this
+    through a name rather than an inline literal (KOM-1239 U3 C5).
+    """
+    return (
+        f"forward_dtype={forward_dtype!r} produced a non-finite wdl after "
+        f"the softmax: the priors behind it would be NaN rather than "
+        f"wrong-but-finite, which is a search that stops preferring "
+        f"anything without ever failing (KOM-039; extended to the f32 path "
+        f"by review TS-01, where the cause is a poisoned net rather than an "
+        f"overflow). Re-run this shard from a checkpoint whose weights are "
+        f"finite, or at forward_dtype='f32' if this was a reduced-precision "
+        f"forward"
+    )
+
+
+def _refuse_nonfinite_wdl_host(
+    wdl: npt.NDArray[np.float32], forward_dtype: str
+) -> None:
+    """The host-side twin of :func:`_refuse_nonfinite_wdl` (KOM-1239 U3 C5).
+
+    Runs on the numpy array the first D2H already produced, rather than on
+    the torch tensor it came from: the one-time ``isfinite``/``all``/``bool()``
+    sync the torch form pays for separately is the same sync :func:`_to_numpy`
+    already causes, so this version adds none. Used by :class:`_CudaHandle`
+    only -- :func:`_refuse_nonfinite_wdl` keeps every other caller, including
+    :class:`InProcessEvaluator`, unchanged.
+
+    Raises:
+        RuntimeError: If any element is non-finite, with the identical message
+            :func:`_refuse_nonfinite_wdl` raises on the same values.
+    """
+    if not bool(np.isfinite(wdl).all()):
+        raise RuntimeError(_nonfinite_wdl_message(forward_dtype))
+
+
 def _refuse_ungraphable(
     config: InferenceConfig, device: torch.device, hip_version: str | None
 ) -> None:
@@ -1797,14 +1885,21 @@ def _to_numpy(tensor: torch.Tensor) -> npt.NDArray[np.float32]:
 
     ``.cpu()`` is a transfer to the host, not a device choice: numpy lives
     there and nowhere else.
+
+    **The trailing copy is skipped for CUDA tensors** (KOM-1239 U3 C5):
+    ``.detach().cpu()`` on a CUDA tensor always allocates a fresh host
+    tensor that nothing else references, so a further copy of it is
+    redundant. The returned bytes, dtype and contiguity are unchanged either
+    way.
     """
+    array = np.ascontiguousarray(tensor.detach().cpu().numpy(), dtype=np.float32)
+    if tensor.is_cuda:
+        return array
     # The .copy() is load-bearing: for a contiguous float32 CPU tensor,
     # ascontiguousarray over .numpy() is a zero-copy VIEW into torch's buffer;
     # a model reusing an internal output buffer would silently corrupt any
     # retained NetEval (wave-9a review F9).
-    return np.ascontiguousarray(
-        tensor.detach().cpu().numpy(), dtype=np.float32
-    ).copy()
+    return array.copy()
 
 
 def _validate_batch(
@@ -1867,6 +1962,30 @@ class _PacksPolicy(Protocol):
 
     def packed_result(self) -> PackedPolicy:
         """Block until the forward finished; return its rows, policy packed."""
+        ...
+
+
+@runtime_checkable
+class _StagesBatches(Protocol):
+    """A :class:`ForwardLauncher` that offers a buffer to gather straight into.
+
+    A third optional protocol, the same shape as :class:`_PacksPolicy` and for
+    the same reason: widening :class:`ForwardLauncher` itself would make every
+    hand-completed test launcher structurally invalid for a buffer none of
+    them hold. Only :class:`AsyncEvaluator`'s graphs path implements this
+    (KOM-1233 U1, design review m6); every other launcher -- the eager path,
+    the serial evaluator, every unit-suite stub -- is asked with
+    ``isinstance`` and, failing it, gathered into a fresh allocation, exactly
+    as before this ticket.
+    """
+
+    def staging(self, rows: int) -> npt.NDArray[np.float32] | None:
+        """A buffer for `rows` rows to gather observations into, or ``None``.
+
+        ``None`` means "gather into a fresh allocation instead" -- the answer
+        on CPU, on the eager CUDA path, and whenever `rows` would not fit the
+        buffer this launcher actually has.
+        """
         ...
 
 
@@ -2272,7 +2391,39 @@ class _GraphRunner:
                 f"graphing. The model is pinned for the life of the evaluator"
             )
 
-    def run(self, staged: torch.Tensor, rows: int) -> None:
+    def claim(self, rows: int) -> None:
+        """Validate `rows` against the captured shape, then mark the token.
+
+        Split out of what used to be :meth:`run` (KOM-1233 U1, design review
+        B1/m6): a launcher that gathers straight into the pinned static input
+        needs to know a batch is accepted -- width in range, previous answer
+        read -- *before* it writes a single row into that buffer, so a
+        refused claim never corrupts an unread replay's output. Both checks
+        happen in the same order :meth:`run` always ran them in, and both
+        still happen **before** any buffer write, so a launch this method
+        rejects leaves the handshake exactly as it found it -- the
+        outstanding handle, if there is one, is still the one to read.
+
+        Args:
+            rows: ``N``. The capture is fixed-shape; short batches ride in the
+                first ``N`` rows and the rest is pad.
+
+        Raises:
+            ValueError: If `rows` exceeds the captured shape.
+            RuntimeError: If the previous launch's answer was never consumed
+                (:meth:`_ReplayToken.mark`).
+        """
+        if rows > self.max_batch:
+            raise ValueError(
+                f"forward_graph='on' was given a batch of {rows} rows, but the "
+                f"graph was captured at a fixed shape of {self.max_batch} rows "
+                f"(config.max_batch), and a capture cannot be re-shaped "
+                f"(KOM-048). Raise max_batch and rebuild the evaluator, or set "
+                f"forward_graph='off'"
+            )
+        self._token.mark()
+
+    def replay(self, staged: torch.Tensor, rows: int) -> None:
         """Fill the static input from `staged` and replay, on the current stream.
 
         Three device operations and no synchronisation: the H2D copy of `rows`
@@ -2292,30 +2443,13 @@ class _GraphRunner:
         function of nothing, so a full-buffer debug scan never sees
         batch-to-batch ghosts (impl review G4 pinned this white-box).
 
-        The caller has already run :meth:`require_device`. Both refusals below
-        happen **before** the token is marked, so a launch this method rejects
-        leaves the handshake exactly as it found it -- the outstanding handle,
-        if there is one, is still the one to read.
+        The caller has already run :meth:`claim` (width, token) and
+        :meth:`require_device`, so `rows` is known to fit the captured shape.
 
         Args:
             staged: The pinned host batch, ``(rows, in_planes, 9, 9)`` float32.
-            rows: ``N``. The capture is fixed-shape; short batches ride in the
-                first ``N`` rows and the rest is pad.
-
-        Raises:
-            ValueError: If `rows` exceeds the captured shape.
-            RuntimeError: If the previous launch's answer was never consumed
-                (:meth:`_ReplayToken.mark`).
+            rows: ``N``, already validated by :meth:`claim`.
         """
-        if rows > self.max_batch:
-            raise ValueError(
-                f"forward_graph='on' was given a batch of {rows} rows, but the "
-                f"graph was captured at a fixed shape of {self.max_batch} rows "
-                f"(config.max_batch), and a capture cannot be re-shaped "
-                f"(KOM-048). Raise max_batch and rebuild the evaluator, or set "
-                f"forward_graph='off'"
-            )
-        self._token.mark()
         self._static_in[:rows].copy_(staged, non_blocking=True)
         self._static_in[rows:].zero_()
         # The replay runs INSIDE inference_mode: the captured region ran under
@@ -2327,6 +2461,24 @@ class _GraphRunner:
         # tensor (allocated outside the mode, see __init__) and needs nothing.
         with torch.inference_mode():
             self._graph.replay()
+
+    def run(self, staged: torch.Tensor, rows: int) -> None:
+        """:meth:`claim` then :meth:`replay`, for callers with nothing to
+        gather into early.
+
+        Kept for direct callers of this seam -- benches, tests, a future
+        launcher -- that have no staging buffer to hand :meth:`claim` a
+        chance to reject before they fill. :class:`AsyncEvaluator`'s own
+        graphs-mode launch calls the two methods separately so that its
+        pinned staging write happens only after `claim` accepts the batch.
+
+        Raises:
+            ValueError: If `rows` exceeds the captured shape.
+            RuntimeError: If the previous launch's answer was never consumed
+                (:meth:`_ReplayToken.mark`).
+        """
+        self.claim(rows)
+        self.replay(staged, rows)
 
     def outputs(self, rows: int) -> _NetOutputLike:
         """The replayed heads, sliced to the ``rows`` the caller asked about.
@@ -2351,11 +2503,17 @@ class _CudaHandle:
     Every field is retained deliberately (design review D6, invariant I5):
 
     * ``staged`` is the **pinned host** tensor that is the *source* of an
-      in-flight async H2D copy. Torch's caching host allocator only
-      event-tracks a pinned block for as long as something references it;
+      in-flight async H2D copy. On the eager path it is a fresh
+      ``pin_memory()`` block per launch, and torch's caching host allocator
+      only event-tracks such a block for as long as something references it --
       dropping this reference while the DMA is running would let the next
       ``pin_memory()`` hand the same page to a later batch, and the copy would
-      read whatever that batch wrote.
+      read whatever that batch wrote. Under ``forward_graph="on"`` (KOM-1233
+      U1) it is instead a slice of one of :class:`AsyncEvaluator`'s two
+      lazily-allocated pinned staging pairs, reused launch after launch rather
+      than freshly pinned -- held here for the same reason regardless, and the
+      ``_ReplayToken`` handshake below is what guarantees this slice is not
+      the one a concurrent launch is about to overwrite.
     * the three output tensors are device-side, so the caching allocator keeps
       them stream-ordered -- but they are also what :meth:`result` reads, so
       they are held for the ordinary reason as well.
@@ -2373,9 +2531,8 @@ class _CudaHandle:
       :class:`NetEval` cannot be built from these bytes without undoing the
       saving on the server's own critical path.
     * ``index`` is the **pinned host** index tensor, retained for exactly the
-      reason ``staged`` is (I5): it is the source of an in-flight async H2D
-      copy, and torch's caching host allocator only event-tracks a pinned block
-      while something references it.
+      reason ``staged`` is (I5), and -- under ``forward_graph="on"`` -- drawn
+      from the same staging pair ``staged`` is, for the same reason.
     * ``counts`` is the per-row ``K``, computed on the CPU at launch, which is
       what makes the packed rectangle interpretable without a second transfer.
 
@@ -2450,13 +2607,21 @@ class _CudaHandle:
         or deferring the copy behind the event, would silently serve one
         batch's evaluations for another's positions.
 
+        **``wdl``'s D2H is the one sync point** (KOM-1239 U3 C5): it runs
+        first, and the finiteness check then runs on the host array
+        (:func:`_refuse_nonfinite_wdl_host`) rather than on the device tensor
+        -- the torch ``isfinite``/``all``/``bool()`` kernels and sync
+        :func:`_refuse_nonfinite_wdl` pays for are no longer needed, because
+        the D2H below already synchronises. The policy and moves_left D2H
+        copies follow, and the token is consumed last, exactly as before.
+
         Raises:
             ValueError: If this handle was launched under ``sparse_policy``.
                 Its policy tensor is packed, so there is no dense row to return
                 and no way to invent one that would not cost more than the
                 packing saved. Sparse callers use :meth:`packed_result`.
             RuntimeError: If the forward produced a non-finite wdl
-                (:func:`_refuse_nonfinite_wdl`, every ``forward_dtype``
+                (:func:`_refuse_nonfinite_wdl_host`, every ``forward_dtype``
                 including ``"f32"``). Checked here, at the sync point, rather
                 than in the launch that produced it.
         """
@@ -2466,10 +2631,11 @@ class _CudaHandle:
                 "tensor holds packed legal logits, not a dense (N, A) row. Use "
                 "packed_result()"
             )
-        _refuse_nonfinite_wdl(self._wdl, self._forward_dtype)
+        wdl = _to_numpy(self._wdl)
+        _refuse_nonfinite_wdl_host(wdl, self._forward_dtype)
         evaluation = NetEval(
             policy_logits=_to_numpy(self._policy),
-            wdl=_to_numpy(self._wdl),
+            wdl=wdl,
             moves_left=_to_numpy(self._moves_left),
         )
         # After the D2H, never before: the handshake releases the graph's
@@ -2480,6 +2646,9 @@ class _CudaHandle:
 
     def packed_result(self) -> PackedPolicy:
         """The sync point for the sparse path: D2H the packed rows.
+
+        Same C5 reordering as :meth:`result` (KOM-1239 U3): ``wdl``'s D2H is
+        the sync point and the host finiteness check runs after it.
 
         Raises:
             ValueError: If this handle was launched dense. Packing here would
@@ -2494,11 +2663,12 @@ class _CudaHandle:
                 "tensor is dense and packing it here would cost the D2H the "
                 "sparse transport exists to avoid. Use result()"
             )
-        _refuse_nonfinite_wdl(self._wdl, self._forward_dtype)
+        wdl = _to_numpy(self._wdl)
+        _refuse_nonfinite_wdl_host(wdl, self._forward_dtype)
         packed = PackedPolicy(
             values=_to_numpy(self._policy),
             counts=self._counts,
-            wdl=_to_numpy(self._wdl),
+            wdl=wdl,
             moves_left=_to_numpy(self._moves_left),
         )
         # Same rule as result(): the release follows the copy (KOM-048).
@@ -2561,6 +2731,113 @@ def forward_row_histogram() -> dict[int, int]:
     underneath it.
     """
     return dict(_FORWARD_ROWS)
+
+
+class _StagingBuffers(NamedTuple):
+    """Two alternating pinned buffer pairs, graphs-mode launches only (B1).
+
+    Index ``k`` (``0`` or ``1``) selects a pair -- one ``obs`` tensor shaped
+    ``(max_batch, in_planes, 9, 9)`` float32 and one flat ``index`` tensor of
+    ``max_batch * num_actions`` int64, about 38 MB pinned in total.
+    :class:`AsyncEvaluator` alternates ``k`` every launch (``self._next ^=
+    1``), so the pair being written is never the pair an unread handle is
+    still reading: the :class:`_ReplayToken` handshake forbids a second
+    launch before the first's answer is read, so the pair two launches back is
+    reused only once its own D2H -- stream-ordered after its H2D -- has
+    completed.
+
+    ``*_np`` are numpy views of the same storage as ``*_pin``
+    (``tensor.numpy()``), writable straight from CPU code -- :func:`_gather`
+    and :func:`_sparse_indices` write through them -- while ``*_pin`` is what
+    :meth:`_GraphRunner.replay`'s H2D copies out of.
+    """
+
+    obs_pin: tuple[torch.Tensor, torch.Tensor]
+    obs_np: tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]
+    index_pin: tuple[torch.Tensor, torch.Tensor]
+    index_np: tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]
+
+
+def _allocate_staging_buffers(config: InferenceConfig) -> _StagingBuffers:
+    """Build one lazy :class:`_StagingBuffers` pair for a graphs-mode launch.
+
+    Called at most once per :class:`AsyncEvaluator` (:meth:`AsyncEvaluator.
+    _staging_buffers` caches the result), and never from ``__init__``: a CPU
+    evaluator -- or a graphs evaluator that never actually launches on CUDA --
+    must never call ``pin_memory()`` at all (design review B1).
+    """
+    obs_shape = (config.max_batch, config.in_planes, BOARD_SIZE, BOARD_SIZE)
+    flat_width = config.max_batch * config.num_actions
+    obs_pin_0 = torch.zeros(obs_shape, dtype=torch.float32).pin_memory()
+    obs_pin_1 = torch.zeros(obs_shape, dtype=torch.float32).pin_memory()
+    index_pin_0 = torch.zeros(flat_width, dtype=torch.int64).pin_memory()
+    index_pin_1 = torch.zeros(flat_width, dtype=torch.int64).pin_memory()
+    return _StagingBuffers(
+        obs_pin=(obs_pin_0, obs_pin_1),
+        obs_np=(obs_pin_0.numpy(), obs_pin_1.numpy()),
+        index_pin=(index_pin_0, index_pin_1),
+        index_np=(index_pin_0.numpy(), index_pin_1.numpy()),
+    )
+
+
+def load_published_state(path: str, in_planes: int) -> LoadedState:
+    """Load the checkpoint `path` names into a :class:`LoadedState` (KOM-1240 U3).
+
+    The same semantics as :func:`komugi.campaign.factory._load_model_state`,
+    built directly on :mod:`komugi.train.checkpoint` -- a directory names its
+    newest verified checkpoint, a file names itself exactly, and plane-count
+    mismatches refuse (:func:`require_matching_plane_count`) -- but returning
+    the loaded state rather than calling ``net.load_state_dict`` on it: the
+    loader thread that calls this (U3b's ``_HotSwap``) runs off the serving
+    thread and off its model entirely, so applying the state is a separate,
+    later step on the serving thread (:meth:`AsyncEvaluator.apply_state`).
+    No import of :mod:`komugi.campaign` (module docstring's layering).
+
+    Raises:
+        FileNotFoundError: If `path` names no checkpoint that verifies.
+        ValueError: If the checkpoint was written for a different plane
+            count or plane-map version (KOM-002).
+    """
+    target = Path(path)
+    if target.is_dir():
+        checkpoint = load_checkpoint(target)
+    else:
+        checkpoint = load_checkpoint_file(target)
+    if checkpoint is None:
+        raise FileNotFoundError(
+            f"{path!r} names no checkpoint that verifies; refusing to swap "
+            f"in freshly initialised weights under a name that promises "
+            f"trained ones"
+        )
+    require_matching_plane_count(checkpoint, in_planes)
+    return LoadedState(
+        step=checkpoint.step, path=str(checkpoint.path), state=checkpoint.model_state
+    )
+
+
+class SwapRefused(RuntimeError):
+    """A serving-thread weight swap could not be applied safely (KOM-1240 U3).
+
+    Raised by :meth:`AsyncEvaluator.apply_state` under any of its three
+    guards and never caught inside that method -- a refused swap is the
+    refuse-and-tripwire path (U3b's ``_HotSwap.apply_pending`` writes the
+    failure ack and re-raises, which exits the server nonzero).
+    """
+
+
+def _param_and_buffer_data_ptrs(model: torch.nn.Module) -> dict[str, int]:
+    """Every named parameter's and buffer's storage address, by name.
+
+    Parameters and buffers share one namespace here because both are what
+    a captured CUDA graph's addresses depend on, and ``load_state_dict``
+    copies into both alike.
+    """
+    ptrs: dict[str, int] = {}
+    for param_name, param in model.named_parameters():
+        ptrs[param_name] = param.data_ptr()
+    for buffer_name, buffer in model.named_buffers():
+        ptrs[buffer_name] = buffer.data_ptr()
+    return ptrs
 
 
 class AsyncEvaluator:
@@ -2639,11 +2916,71 @@ class AsyncEvaluator:
             if config.forward_graph == "on"
             else None
         )
+        # The graphs-only pinned staging pair (B1, KOM-1233 U1): allocated
+        # lazily by _staging_buffers(), never here -- a CPU-resident
+        # evaluator, or a graphs one that never actually launches on CUDA,
+        # must never call pin_memory().
+        self._staging: _StagingBuffers | None = None
+        # The graphs-only reused event pair (KOM-1239 U3 C5), lazily allocated
+        # like `_staging` -- never here, for the same reason: a CPU-resident
+        # evaluator must never construct a CUDA event.
+        self._events: list[_CudaEventLike] | None = None
+        self._next = 0
+        # Set by staging() and cleared at the top of the next launch it
+        # feeds: lets that launch recognise "the caller already gathered
+        # into this buffer" by identity, so it is not copied a second time.
+        self._handed: npt.NDArray[np.float32] | None = None
 
     @property
     def config(self) -> InferenceConfig:
         """The config this evaluator validates against."""
         return self._config
+
+    def _staging_buffers(self) -> _StagingBuffers:
+        """This evaluator's pinned staging pair, allocated on first use."""
+        if self._staging is None:
+            self._staging = _allocate_staging_buffers(self._config)
+        return self._staging
+
+    def _graph_events(self) -> list[_CudaEventLike]:
+        """This evaluator's two reused CUDA events, graphs-mode launches only.
+
+        Lazily allocated on first use, like :meth:`_staging_buffers` (KOM-1239
+        U3 C5). ``self._events[k]``, where ``k`` is the staging slot a launch
+        writes, is safe to reuse because slot ``k`` was last used two launches
+        ago: that handle's result was read, and its token consumed, before the
+        previous launch could claim the slot in the first place
+        (:meth:`_launch_graphs`).
+        """
+        if self._events is None:
+            self._events = [_new_cuda_event(), _new_cuda_event()]
+        return self._events
+
+    def staging(self, rows: int) -> npt.NDArray[np.float32] | None:
+        """A pinned buffer for `rows` rows to gather observations into.
+
+        Satisfies :class:`_StagesBatches` for :func:`_gather_for`. ``None`` --
+        "gather into a fresh allocation instead" -- on the CPU path, on the
+        eager CUDA path (no graph runner), and whenever `rows` would not fit
+        the captured shape: :meth:`_GraphRunner.claim` is the one place that
+        refuses an over-wide batch, and this method must not pre-empt that
+        refusal by handing out a buffer too small for it.
+
+        The returned view is remembered (:attr:`_handed`) so the next graphs
+        launch can tell, by identity, whether its caller already gathered
+        into it -- see :meth:`_launch_graphs`.
+        """
+        runner = self._graph
+        if (
+            runner is None
+            or rows > runner.max_batch
+            or _model_device(self._model).type != "cuda"
+        ):
+            return None
+        st = self._staging_buffers()
+        view = st.obs_np[self._next][:rows]
+        self._handed = view
+        return view
 
     def launch(
         self,
@@ -2692,20 +3029,33 @@ class AsyncEvaluator:
             runner.require_device(device)
         if device.type != "cuda":
             return _ReadyHandle(self._serial.evaluate(obs, legal), legal)
+        if runner is not None:
+            return self._launch_graphs(runner, obs, legal, device)
+        return self._launch_eager(obs, legal, device)
 
+    def _launch_eager(
+        self,
+        obs: npt.NDArray[np.float32],
+        legal: npt.NDArray[np.bool_],
+        device: torch.device,
+    ) -> ForwardHandle:
+        """``forward_graph="off"``: today's launch, unchanged (B1).
+
+        A fresh ``pin_memory()`` block every call, no token, no width limit --
+        this is the branch :meth:`launch` always ran when there was no graph
+        runner, and KOM-1233 U1 does not touch it: the pinned staging pair is
+        for the graphs path only.
+        """
         # Pinned staging is what makes the copy asynchronous at all: a pageable
         # source forces torch to stage it synchronously, and the launch would
         # not return until the bytes were on the device.
         staged = torch.from_numpy(
             np.ascontiguousarray(obs, dtype=np.float32)
         ).pin_memory()
-        # The eager path's H2D is enqueued HERE, before the sparse-index CPU
-        # work below, so the copy overlaps it (design review D3/5; hoisted
-        # back per impl review G2 -- the graphs path instead lands its copy
-        # in the captured static input inside _GraphRunner.run).
-        batch: torch.Tensor | None = (
-            None if runner is not None else staged.to(device, non_blocking=True)
-        )
+        # The H2D is enqueued HERE, before the sparse-index CPU work below, so
+        # the copy overlaps it (design review D3/5; hoisted back per impl
+        # review G2).
+        batch = staged.to(device, non_blocking=True)
         counts: npt.NDArray[np.int64] | None = None
         index_staged: torch.Tensor | None = None
         index_device: torch.Tensor | None = None
@@ -2716,18 +3066,8 @@ class AsyncEvaluator:
             ids, counts = _sparse_indices(legal)
             index_staged = torch.from_numpy(ids).pin_memory()
             index_device = index_staged.to(device, non_blocking=True)
-        if runner is not None:
-            # KOM-048: the H2D lands directly in the captured static input and
-            # the forward is one replay. Outside inference_mode, deliberately:
-            # the static input is an ordinary tensor and these are in-place
-            # mutations of it (see _GraphRunner). Nothing is waited on here.
-            runner.run(staged, int(obs.shape[0]))
         with torch.inference_mode():
-            if runner is None:
-                assert batch is not None
-                out: _NetOutputLike = self._forward_eager(batch, device)
-            else:
-                out = runner.outputs(int(obs.shape[0]))
+            out: _NetOutputLike = self._forward_eager(batch, device)
             # Probabilities, not logits, cross the seam -- the same rule as the
             # serial path, applied at the same point (design D1). The .float()
             # before the softmax is KOM-039's load-bearing cast: an fp16 softmax
@@ -2761,7 +3101,81 @@ class AsyncEvaluator:
             counts,
             index_staged,
             self._config.forward_dtype,
-            None if runner is None else runner.token,
+            None,
+        )
+
+    def _launch_graphs(
+        self,
+        runner: _GraphRunner,
+        obs: npt.NDArray[np.float32],
+        legal: npt.NDArray[np.bool_],
+        device: torch.device,
+    ) -> ForwardHandle:
+        """``forward_graph="on"``: gather into the pinned staging pair, replay.
+
+        Design review B1/m6 (KOM-1233 U1). The order is load-bearing and
+        matches the module docstring's refusal order exactly:
+
+        1. the one-pass sparse index, writing straight into this launch's
+           staging pair when the batch fits it -- raises on ``K == 0``;
+        2. :meth:`_GraphRunner.claim`, which raises on an over-wide batch and
+           then, only once width is known good, marks the token -- raising if
+           the previous launch's answer is still unread;
+        3. only after `claim` accepts the batch does anything write into the
+           obs half of the staging pair that `claim` just validated against.
+
+        A caller that already gathered straight into :meth:`staging`'s buffer
+        (identity-checked via ``self._handed``) is not copied a second time.
+        """
+        st = self._staging_buffers()
+        k = self._next
+        rows = int(obs.shape[0])
+        counts: npt.NDArray[np.int64] | None = None
+        ids: npt.NDArray[np.int64] | None = None
+        index_pin: torch.Tensor | None = None
+        index_device: torch.Tensor | None = None
+        if self._config.sparse_policy:
+            # K=0 refused first, as today -- before claim's width check.
+            out = st.index_np[k] if rows <= runner.max_batch else None
+            ids, counts = _sparse_indices(legal, out=out)
+        runner.claim(rows)  # width ValueError, then mark(): before any obs write
+        self._next = k ^ 1
+        if obs is not self._handed:  # caller did not gather into staging(rows)
+            np.copyto(st.obs_np[k][:rows], obs)
+        self._handed = None
+        if self._config.sparse_policy:
+            assert ids is not None
+            index_pin = st.index_pin[k][: ids.size].view(ids.shape)
+            index_device = index_pin.to(device, non_blocking=True)
+        # KOM-048: the H2D lands directly in the captured static input and the
+        # forward is one replay. Nothing is waited on here.
+        runner.replay(st.obs_pin[k][:rows], rows)
+        with torch.inference_mode():
+            out_heads = runner.outputs(rows)
+            # Probabilities, not logits, cross the seam -- the same rule as the
+            # serial path, applied at the same point (design D1).
+            wdl = torch.softmax(out_heads.wdl_logits.float(), dim=-1)
+            policy = out_heads.policy_logits
+            moves_left = out_heads.moves_left.float()
+            if index_device is not None:
+                policy = torch.gather(policy, 1, index_device)
+            policy = policy.float()
+        # Reused, not fresh, on this path (KOM-1239 U3 C5): slot k's event is
+        # safe to re-record because slot k was last used two launches ago,
+        # and that handle's result -- and its token -- were consumed before
+        # this launch could claim the slot at all.
+        event = self._graph_events()[k]
+        event.record()
+        return _CudaHandle(
+            event,
+            policy,
+            wdl,
+            moves_left,
+            st.obs_pin[k][:rows],
+            counts,
+            index_pin,
+            self._config.forward_dtype,
+            runner.token,
         )
 
     def _forward_eager(
@@ -2769,13 +3183,15 @@ class AsyncEvaluator:
     ) -> _NetOutputLike:
         """The un-captured forward: today's launch, moved into one method.
 
-        Called from inside :meth:`launch`'s ``inference_mode`` region and from
-        nowhere else. It exists so that the knob's two paths are two branches
-        rather than two interleaved blocks -- the tail below them (softmax,
-        KOM-038 gather, outbound casts, event) is then provably the same code
-        on both. The H2D is NOT here: :meth:`launch` enqueues it right after
-        pinning, before the sparse-index CPU work, exactly where the
-        pre-KOM-048 launch did (impl review G2 restored that overlap).
+        Called from inside :meth:`_launch_eager`'s ``inference_mode`` region
+        and from nowhere else -- :meth:`_launch_graphs` replays the captured
+        graph instead. It exists so that the knob's two paths are two
+        branches rather than two interleaved blocks -- the tail below them
+        (softmax, KOM-038 gather, outbound casts, event) is then provably the
+        same code on both. The H2D is NOT here: :meth:`_launch_eager` enqueues
+        it right after pinning, before the sparse-index CPU work, exactly
+        where the pre-KOM-048 launch did (impl review G2 restored that
+        overlap).
 
         Args:
             batch: The device batch, its async H2D already enqueued.
@@ -2810,6 +3226,74 @@ class AsyncEvaluator:
                 CPU handle holds the serial evaluator's own dense answer.
         """
         return self.launch(obs, legal).result()
+
+    def apply_state(self, state: Mapping[str, torch.Tensor]) -> None:
+        """Copy `state` into this evaluator's model in place (KOM-1240 U3).
+
+        **Serving thread only.** The copy must stay in stream order with any
+        in-flight CUDA replay (module docstring, :class:`_GraphRunner`), so
+        the loader thread that reads and verifies a published checkpoint
+        (U3b's ``_HotSwap``) must never call this directly -- only hand the
+        result to the serving thread, which calls it from
+        :func:`serve_pipelined`'s two swap points.
+
+        Three guards run, in order, before anything is mutated or after the
+        copy but before it is trusted:
+
+        1. ``torch.__future__.get_swap_module_params_on_conversion()``: when
+           set, ``load_state_dict`` takes torch's ``swap_tensors`` path and
+           *rebinds* each parameter's storage instead of copying into it
+           (torch 2.12, ``module.py`` 2413/2463) -- exactly the rebind a
+           captured graph's static addresses cannot survive.
+        2. An outstanding replay token (:attr:`_GraphRunner.token`): a
+           graph's static output buffers still hold an unread answer, and
+           copying into its static parameters now would let that answer's
+           read race the copy.
+        3. The **data_ptr guard**, after ``load_state_dict`` runs: every
+           parameter's and buffer's storage address must be exactly what it
+           was before. ``assign=False`` makes the call a ``copy_`` into
+           existing storage, never a rebind, so a changed pointer means
+           `state` forced torch to reallocate anyway (a shape/dtype
+           mismatch a publisher should never produce) -- reported rather
+           than served.
+
+        Guards 1 and 2 are checked before the copy and refuse outright;
+        guard 3 is checked after, because the only way to know whether
+        ``load_state_dict`` rebound anything is to look at the addresses it
+        leaves behind.
+
+        Args:
+            state: A full state dict, as :func:`load_published_state`
+                returns in its ``.state`` field. Loaded with ``strict=True``:
+                a swap that does not name every key this model has is a
+                publisher bug, not a partial update.
+
+        Raises:
+            SwapRefused: Under any of the three guards above.
+        """
+        if torch.__future__.get_swap_module_params_on_conversion():
+            raise SwapRefused(
+                "torch.__future__.get_swap_module_params_on_conversion() is "
+                "set: load_state_dict would rebind each parameter's storage "
+                "(the swap_tensors path) instead of copying into it, which a "
+                "captured CUDA graph's static addresses cannot survive"
+            )
+        graph = self._graph
+        if graph is not None and graph.token.outstanding:
+            raise SwapRefused(
+                "a replay's answer is still unread (_ReplayToken.outstanding): "
+                "copying new weights now would race that read against the copy"
+            )
+        before = _param_and_buffer_data_ptrs(self._model)
+        self._model.load_state_dict(state, strict=True, assign=False)
+        after = _param_and_buffer_data_ptrs(self._model)
+        if before != after:
+            moved = sorted(name for name in before if before[name] != after[name])
+            raise SwapRefused(
+                f"data_ptr changed for {moved!r} after load_state_dict: the "
+                "copy was not in place, so a captured graph's static "
+                "addresses (if any) no longer match what this swap just wrote"
+            )
 
 
 def slot_label(slot_id: int, lanes: int = 1) -> str:
@@ -3091,6 +3575,244 @@ class SlotHandle:
     worker_id: int
 
 
+_HOT_SWAP_JOIN_S = 5.0
+"""How long :meth:`_HotSwap.close` waits for the loader thread (contract §4.1)."""
+
+
+class _StagedSwap(NamedTuple):
+    """A verified published state, ready for the serving thread to apply."""
+
+    publish: int
+    loaded: LoadedState
+    state: Mapping[str, torch.Tensor]
+    sha256: str
+    param_count: int
+
+
+class _HotSwap:
+    """Stage published EMA states for the serving thread (KOM-1240 U3b).
+
+    Built in :meth:`ShardServer.serve` right after the :class:`AsyncEvaluator`,
+    so the model is already converted (f16) and captured (graphs). Two halves:
+
+    * A daemon **loader thread** polls ``spec.cell`` every ``spec.poll_s``.
+      When the cell's count is newer than anything this shard has already
+      tried, it loads the named checkpoint (``spec.loader`` or
+      :func:`load_published_state`), checks its keys and shapes against the
+      model's state as snapshotted at construction, and on success digests
+      the fp32 **source** state with :func:`canonical_digest` -- never the
+      served (possibly half) weights, so the ack's ``sha256`` matches the
+      boundary's EMA fingerprint -- pins it (CUDA only) and stages it. Only
+      the newest is kept: a newer publish replaces one not yet applied
+      (whose publish then gets no ack of its own). A load or check failure
+      appends an ``ok=False`` ack and stages nothing; bad external input
+      never kills the server, and U4's SWAP_STALLED is its tripwire. The
+      loader thread never touches the model.
+    * :meth:`apply_pending`, on the **serving thread** (the
+      :class:`_SwapPoint` that :func:`serve_pipelined` calls), takes the
+      staged state and calls :meth:`AsyncEvaluator.apply_state`. On success
+      the ``ok`` ack is queued and written (appended and fsynced) by the
+      loader thread, off the serving thread; on :class:`SwapRefused` the
+      failure ack (``data_ptr_stable=False``) is written synchronously and
+      the error re-raised -- the refuse-and-tripwire path.
+
+    Startup convergence: the loader's first poll happens at once, without
+    waiting ``poll_s``, so a server started after a publish (a restart)
+    loads the cell's latest checkpoint whatever its environment named.
+
+    Choices the contract leaves open (simplest option taken): a publish is
+    tried once -- a failed one is not retried until a newer publish arrives;
+    a failure ack carries ``ema_step``/``sha256``/``param_count`` only as
+    far as loading got (``None`` before that) and ``data_ptr_stable=True``
+    when the model was never touched; the shape snapshot covers every
+    ``state_dict`` key (parameters and buffers) but not dtypes, because the
+    in-place ``copy_`` casts fp32 into served half storage by design; an
+    exception from writing an ack itself ends the loader thread (swaps then
+    stall, which SWAP_STALLED reports).
+    """
+
+    def __init__(
+        self,
+        evaluator: AsyncEvaluator,
+        model: torch.nn.Module,
+        spec: SwapSpec,
+        config: InferenceConfig,
+    ) -> None:
+        self._evaluator = evaluator
+        self._spec = spec
+        self._config = config
+        self._loader: Callable[[str, int], LoadedState] = (
+            spec.loader if spec.loader is not None else load_published_state
+        )
+        self._param_keys = parameter_keys(model)
+        self._shapes: dict[str, tuple[int, ...]] = {
+            key: tuple(tensor.shape) for key, tensor in model.state_dict().items()
+        }
+        self._pin = _model_device(model).type == "cuda"
+        self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._staged: _StagedSwap | None = None
+        self._queued_acks: list[SwapAck] = []
+        # Loader-thread only: the newest publish count tried (staged, applied
+        # or refused). Never decreases.
+        self._tried = 0
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"hot-swap-loader-{spec.shard_index}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    @property
+    def staged_publish(self) -> int | None:
+        """The publish count currently staged and not yet applied, if any."""
+        with self._lock:
+            return None if self._staged is None else self._staged.publish
+
+    def _ack(
+        self,
+        publish: int,
+        path: str,
+        *,
+        ok: bool,
+        error: str | None,
+        ema_step: int | None = None,
+        sha256: str | None = None,
+        param_count: int | None = None,
+        data_ptr_stable: bool = True,
+    ) -> SwapAck:
+        return SwapAck(
+            shard=self._spec.shard_index,
+            publish=publish,
+            path=path,
+            ema_step=ema_step,
+            sha256=sha256,
+            param_count=param_count,
+            data_ptr_stable=data_ptr_stable,
+            ok=ok,
+            error=error,
+            applied_at=time.time(),
+            pid=os.getpid(),
+        )
+
+    def _write(self, ack: SwapAck) -> None:
+        with self._write_lock:
+            append_swap_ack(self._spec.ack_dir, ack)
+
+    def _flush_acks(self) -> None:
+        with self._lock:
+            acks, self._queued_acks = self._queued_acks, []
+        for ack in acks:
+            self._write(ack)
+
+    def _check(self, state: Mapping[str, torch.Tensor]) -> str | None:
+        """Why `state` cannot be copied into the model, or ``None`` if it can."""
+        expected = set(self._shapes)
+        got = set(state)
+        if got != expected:
+            missing = sorted(expected - got)
+            extra = sorted(got - expected)
+            return f"key mismatch: missing {missing[:4]!r}, unexpected {extra[:4]!r}"
+        wrong = [
+            f"{key}: {tuple(state[key].shape)} != {shape}"
+            for key, shape in sorted(self._shapes.items())
+            if tuple(state[key].shape) != shape
+        ]
+        if wrong:
+            return f"shape mismatch: {wrong[:4]!r}"
+        return None
+
+    def _poll_once(self) -> None:
+        """One loader pass: stage or refuse the cell's newest publish, if new."""
+        publish, path = self._spec.cell.read()
+        if publish <= self._tried:
+            return
+        self._tried = publish
+        try:
+            loaded = self._loader(path, self._config.in_planes)
+        except Exception as error:  # noqa: BLE001 -- bad external input, acked
+            self._write(
+                self._ack(publish, path, ok=False, error=f"load failed: {error!r}")
+            )
+            return
+        problem = self._check(loaded.state)
+        if problem is not None:
+            self._write(
+                self._ack(
+                    publish, path, ok=False, error=problem, ema_step=loaded.step
+                )
+            )
+            return
+        digest = canonical_digest(loaded.state, self._param_keys)
+        state: Mapping[str, torch.Tensor] = loaded.state
+        if self._pin:
+            state = {key: tensor.pin_memory() for key, tensor in state.items()}
+        with self._lock:
+            self._staged = _StagedSwap(
+                publish=publish,
+                loaded=loaded,
+                state=state,
+                sha256=digest.sha256,
+                param_count=digest.scalars,
+            )
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._poll_once()
+            self._flush_acks()
+            self._wake.wait(self._spec.poll_s)
+            self._wake.clear()
+
+    def apply_pending(self) -> None:
+        """Apply the newest staged state, if any. Serving thread only.
+
+        Raises:
+            SwapRefused: From :meth:`AsyncEvaluator.apply_state`, after its
+                failure ack has been written.
+        """
+        with self._lock:
+            staged, self._staged = self._staged, None
+        if staged is None:
+            return
+        try:
+            self._evaluator.apply_state(staged.state)
+        except SwapRefused as error:
+            self._write(
+                self._ack(
+                    staged.publish,
+                    staged.loaded.path,
+                    ok=False,
+                    error=str(error),
+                    ema_step=staged.loaded.step,
+                    sha256=staged.sha256,
+                    param_count=staged.param_count,
+                    data_ptr_stable=False,
+                )
+            )
+            raise
+        ack = self._ack(
+            staged.publish,
+            staged.loaded.path,
+            ok=True,
+            error=None,
+            ema_step=staged.loaded.step,
+            sha256=staged.sha256,
+            param_count=staged.param_count,
+        )
+        with self._lock:
+            self._queued_acks.append(ack)
+        self._wake.set()
+
+    def close(self) -> None:
+        """Stop the loader, join it (5 s timeout), then write any queued ok acks."""
+        self._stop.set()
+        self._wake.set()
+        self._thread.join(_HOT_SWAP_JOIN_S)
+        self._flush_acks()
+
+
 class ShardServer:
     """One server shard: scan doorbells, one forward, scatter, publish.
 
@@ -3164,7 +3886,9 @@ class ShardServer:
         """
         return self._max_batch
 
-    def serve(self, stop_event: synchronize.Event) -> None:
+    def serve(
+        self, stop_event: synchronize.Event, *, swap: SwapSpec | None = None
+    ) -> None:
         """Serve until `stop_event` is set, running the pipelined loop.
 
         The dispatch is unconditional (design review D4): there is no flag,
@@ -3192,17 +3916,34 @@ class ShardServer:
         review F5). The orchestrator must treat any worker death as a shard
         restart; dynamic registration with generations is the pre-registered P1
         ticket (design D2/Q4).
+
+        With `swap` given (KOM-1240 U3), a :class:`_HotSwap` is built right
+        after the evaluator -- after f16 conversion and graph capture -- and
+        handed to :func:`serve_pipelined` as its swap point; it is closed in
+        the ``finally``. With `swap` ``None`` nothing changes.
         """
-        evaluator = AsyncEvaluator(self._model_factory(), self._config)
-        slots = {
-            handle.worker_id: attach_slots(handle.shm_name, self._config)
-            for handle in self._clients
-        }
+        model = self._model_factory()
+        evaluator = AsyncEvaluator(model, self._config)
+        hot_swap = (
+            _HotSwap(evaluator, model, swap, self._config)
+            if swap is not None
+            else None
+        )
         try:
-            serve_pipelined(slots, evaluator, self._config, stop_event)
+            slots = {
+                handle.worker_id: attach_slots(handle.shm_name, self._config)
+                for handle in self._clients
+            }
+            try:
+                serve_pipelined(
+                    slots, evaluator, self._config, stop_event, swap=hot_swap
+                )
+            finally:
+                for entry in slots.values():
+                    entry.close()
         finally:
-            for entry in slots.values():
-                entry.close()
+            if hot_swap is not None:
+                hot_swap.close()
 
 
 def _scan_pending(
@@ -3274,7 +4015,7 @@ def _row_ceiling(config: InferenceConfig, slot_count: int) -> int:
 
 
 def _fairness_order(pending: Mapping[int, int]) -> list[tuple[int, int]]:
-    """Pending tickets, least-served first.
+    """Pending tickets, least-served first -- the ``serve_once`` serial order.
 
     The queue the doorbells replaced was FIFO and therefore fair for free; a
     plain scan is not, and a fixed scan order would let low-numbered workers
@@ -3290,6 +4031,15 @@ def _fairness_order(pending: Mapping[int, int]) -> list[tuple[int, int]]:
     F4). A worker passed over keeps its ticket while its
     siblings' climb, so it strictly rises in this ordering and must be served.
     Worker id breaks ties, only so the choice is deterministic.
+
+    This ordering assumes tickets are comparable ACROSS workers, which only
+    holds when every lane's counter started from the same baseline -- true in
+    :func:`serve_once`'s sync loop (a fresh ``pending`` each call, every
+    counter at its slot's lifetime value but all slots created together) and
+    FALSE under the async bucket loop, where one segment lives for an entire
+    incarnation and lanes' lifetime ticket counts diverge by thousands across
+    buckets (KOM-1242). :func:`serve_pipelined` therefore does not call this
+    directly -- see :func:`_admit`'s ``by_age``.
     """
     return sorted(pending.items(), key=lambda item: (item[1], item[0]))
 
@@ -3299,30 +4049,58 @@ def _admit(
     pending: Mapping[int, int],
     ceiling_rows: int,
     config: InferenceConfig,
+    *,
+    by_age: bool = False,
 ) -> tuple[list[_Admission], list[int]]:
-    """Assemble one batch: fairness-ordered, **no-split** (KOM-040 b2, W4).
+    """Assemble one batch: ordered, **no-split** (KOM-040 b2, W4).
 
-    Walk the pending tickets in :func:`_fairness_order` and take each one whole
-    or not at all:
+    Walk the pending tickets -- in :func:`_fairness_order` when ``by_age`` is
+    ``False``, or in ``pending``'s own insertion order (the order
+    :func:`_scan_pending` discovered them) when it is ``True`` -- and take
+    each one whole or not at all:
 
-    * The **rank-1 ticket always fits**. The batch starts empty and
-      ``ceiling_rows >= max_wave`` (see :func:`_row_ceiling`), so the widest
-      possible wave is admissible at rank 1.
-    * A lower-ranked wave that does not fit the remaining space is **skipped**,
+    * The **rank-1 (or, under ``by_age``, oldest) ticket always fits**. The
+      batch starts empty and ``ceiling_rows >= max_wave`` (see
+      :func:`_row_ceiling`), so the widest possible wave is admissible first.
+    * A later wave that does not fit the remaining space is **skipped**,
       never split. A ticket answered half-way cannot be published: there is one
       counter, ``response_seq``, and publishing it means "every row of this
       wave is in the slot". Half an answer under a whole counter is exactly the
       torn read the protocol exists to make impossible.
-    * Ranks *after* a skipped one may still fill the remaining space. Leaving
+    * Entries *after* a skipped one may still fill the remaining space. Leaving
       the tail of the batch empty to preserve a strict order would waste rows
       the GPU is paying for either way, and it buys nothing: fairness is
       already carried by the ordering, not by the packing.
 
-    **Starvation bound.** An unserved wave keeps its ticket while every wave
-    that *is* served resubmits with a higher one, so its rank strictly rises on
-    every forward it misses. It therefore reaches rank 1 in a bounded number of
-    forwards, and at rank 1 it is admitted by the first bullet. No wave can be
-    skipped indefinitely, however wide it is.
+    ``by_age`` never reads ``ticket`` (``request_seq``/``response_seq``) to
+    decide order -- only to pass it through onto the admission -- because
+    under the async bucket loop lifetime tickets are not comparable across
+    workers (see :func:`_fairness_order`'s docstring): one segment lives for
+    an entire incarnation, not per bucket, so two lanes' ticket counts can
+    differ by thousands for reasons that have nothing to do with how recently
+    either was served. :func:`serve_pipelined` passes ``by_age=True`` for
+    exactly this reason; :func:`serve_once` (the serial reference, where a
+    fresh ``pending`` each call makes tickets comparable again) does not.
+
+    **Starvation bound, by_age=False** (the ``_fairness_order`` walk). An
+    unserved wave keeps its ticket while every wave that *is* served
+    resubmits with a higher one, so its rank strictly rises on every forward
+    it misses. It therefore reaches rank 1 in a bounded number of forwards,
+    and at rank 1 it is admitted by the first bullet. No wave can be skipped
+    indefinitely, however wide it is.
+
+    **Starvation bound, by_age=True** (the insertion-order walk). A pending
+    ticket with ``k`` other tickets discovered before it is admitted within
+    ``k + 1`` forwards: each forward admits at least the oldest entry (it
+    always fits, by the first bullet), which strictly shrinks the prefix
+    ahead of any later entry, and an admitted or poisoned entry is removed
+    from ``pending`` rather than re-ordered -- nothing can be inserted ahead
+    of an existing entry, only appended behind it (:func:`serve_pipelined`'s
+    ``pending`` dict persists across loop iterations, with entries only ever
+    added by :func:`_scan_pending` and removed here or on poisoning; see
+    :func:`serve_pipelined`'s own docstring). This bound does not depend on
+    ticket magnitude at all, which is the point: it is what survives tickets
+    being incomparable.
 
     Returns:
         ``(admitted, poisoned)``. ``poisoned`` holds the worker ids whose
@@ -3335,7 +4113,8 @@ def _admit(
     admitted: list[_Admission] = []
     poisoned: list[int] = []
     used = 0
-    for worker_id, ticket in _fairness_order(pending):
+    order = pending.items() if by_age else _fairness_order(pending)
+    for worker_id, ticket in order:
         try:
             rows = _wave_rows(slots_map[worker_id], config)
         except InferenceProtocolError:
@@ -3430,24 +4209,71 @@ def serve_once(
 
 
 def _gather(
-    slots_map: Mapping[int, Slots], served: Sequence[_Admission]
+    slots_map: Mapping[int, Slots],
+    served: Sequence[_Admission],
+    out: npt.NDArray[np.float32] | None = None,
 ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.bool_]]:
-    """Copy every admitted ticket's rows out of its slot, stacked.
+    """Copy every admitted ticket's rows out of its slot, into one batch.
 
     Copies, per :func:`read_request`, one row at a time (W7): the batch
     outlives the read, and the worker owns its slot again the moment its answer
     lands. Batch row order is ticket order, each ticket contributing its
     ``rows`` rows contiguously -- which is what lets :func:`_scatter` walk the
     same list with one cursor.
+
+    The obs crosses memory once instead of three (KOM-1233 U1, design review
+    m6): `out`, when given, is written into directly and returned as-is,
+    instead of building a Python list of one-row arrays and ``np.stack``-ing
+    it. The row-at-a-time copy is not what makes this safe (n1) -- this
+    function only ever *reads* the shared slots, which have been stable since
+    admission, and writes into `out` or a fresh private allocation, neither of
+    which is the published, concurrently-written memory the module docstring's
+    NT-store argument (``:98-125``) is about.
+
+    Args:
+        out: A buffer at least as many rows as `served` totals, to gather obs
+            into instead of allocating -- a launcher's pinned staging buffer
+            (:class:`_StagesBatches`), never anything else. ``None`` (the
+            default) allocates a fresh array, exactly as before this ticket.
+            `legal` is always a fresh allocation: only obs is ever staged.
+
+    Raises:
+        ValueError: If `served` is empty -- there would be no shape to
+            allocate from and nothing to gather.
     """
-    obs_rows: list[npt.NDArray[np.float32]] = []
-    legal_rows: list[npt.NDArray[np.bool_]] = []
+    if not served:
+        raise ValueError("_gather: no admitted rows to gather")
+    first = slots_map[served[0].worker_id]
+    obs_shape = first.obs.shape[1:]
+    legal_width = first.legal.shape[1]
+    total = sum(admission.rows for admission in served)
+    obs = np.empty((total, *obs_shape), dtype=np.float32) if out is None else out
+    legal = np.empty((total, legal_width), dtype=np.bool_)
+    row = 0
     for admission in served:
         entry = slots_map[admission.worker_id]
-        for row in range(admission.rows):
-            obs_rows.append(np.array(entry.obs[row], dtype=np.float32))
-            legal_rows.append(np.array(entry.legal[row], dtype=np.bool_))
-    return np.stack(obs_rows), np.stack(legal_rows)
+        for slot_row in range(admission.rows):
+            obs[row] = entry.obs[slot_row]
+            legal[row] = entry.legal[slot_row]
+            row += 1
+    return obs, legal
+
+
+def _gather_for(
+    launcher: ForwardLauncher,
+    slots_map: Mapping[int, Slots],
+    served: Sequence[_Admission],
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.bool_]]:
+    """:func:`_gather`, asking `launcher` for a buffer to write into.
+
+    Only :class:`AsyncEvaluator`'s graphs path answers
+    (:class:`_StagesBatches`); every other launcher -- the eager path, every
+    unit-suite stub -- has no buffer to offer, and `_gather` allocates fresh,
+    exactly as before this ticket (KOM-1233 U1, design review m6).
+    """
+    rows = sum(admission.rows for admission in served)
+    out = launcher.staging(rows) if isinstance(launcher, _StagesBatches) else None
+    return _gather(slots_map, served, out=out)
 
 
 def _scatter(
@@ -3533,11 +4359,32 @@ def _publish(
         _scatter(slots_map, handle.result(), served)
 
 
+class _SwapPoint(Protocol):
+    """What :func:`serve_pipelined` needs to apply a pending weight swap.
+
+    Satisfied by U3b's ``_HotSwap``. Kept this narrow -- one method, no
+    ``SwapSpec`` or ack plumbing in sight -- so this module's swap *points*
+    (where in the loop a swap may run) are testable with a bare stub, ahead
+    of and independently from what actually staffs them.
+    """
+
+    def apply_pending(self) -> None:
+        """Apply the newest staged swap, if any. A no-op otherwise.
+
+        Called only from the serving thread, only at the two points
+        :func:`serve_pipelined` calls it from. Raising is this seam's
+        refuse-and-tripwire path: an exception here ends ``serve_pipelined``
+        and therefore the server.
+        """
+
+
 def serve_pipelined(
     slots_map: Mapping[int, Slots],
     launcher: ForwardLauncher,
     config: InferenceConfig,
     stop_event: synchronize.Event,
+    *,
+    swap: _SwapPoint | None = None,
 ) -> None:
     """Serve until `stop_event`, overlapping the next collect with the forward.
 
@@ -3565,6 +4412,24 @@ def serve_pipelined(
     server and it runs only while the GPU is busy, at
     ``_SERVER_IDLE_POLL_S`` granularity.
 
+    When that collect loop exits with N still unready (``not handle.query()``)
+    and something already collected (``pending`` non-empty), KOM-1239 U2 (C4')
+    overlaps N+1's admit-and-gather with the rest of N's time on the GPU
+    instead of running that work GPU-idle after N's reply: admit N+1 out of
+    `pending` (the same ``_admit`` call the idle-to-busy transition above would
+    have made later anyway), gather its rows, **publish N** -- N's workers are
+    answered first, exactly as today -- and only then launch N+1. Nothing runs
+    between that admit and that launch: no doorbell scan (one would re-admit
+    N+1's own workers, whose ``response_seq`` is not published until their own
+    scatter) and no ``stop_event`` check, so a prepared cohort is always
+    launched, never abandoned mid-prepare -- except a pending swap, after N's
+    publish (KOM-1240 U3's second swap point, between ``_publish(N)`` and
+    ``launch(N+1)``). The next trip around the loop goes
+    straight back into this same in-flight handling for N+1, because phase A
+    above only runs when nothing is in flight. When the collect loop instead
+    exits with N already ready, or with nothing collected, the loop takes
+    today's path unchanged: publish N, then go idle for N+1.
+
     Three invariants the body is written around:
 
     * **I1** -- the collect for batch N+1 never admits a worker whose ticket is
@@ -3586,6 +4451,15 @@ def serve_pipelined(
       which the serial loop never did to it. The drain is deliberately
       **not** in a ``finally``: an exception exit means the server is dying,
       and a run whose server died must fail loudly rather than tidy up.
+      C4's prepare-and-launch branch never adds a third cohort: nothing stands
+      between its admit and its launch -- except a pending swap, after N's
+      publish -- so by the time anything could observe ``stop_event`` a
+      prepared cohort is already in flight (or there was none to prepare) --
+      the drain below still covers exactly two.
+
+    With `swap` ``None``, every line above is unchanged: ``swap is not None``
+    is checked at both points and nothing else about the loop's behaviour
+    moves (KOM-1240 U3, inference.py module docstring hazards).
 
     Args:
         slots_map: Worker id -> that worker's attached :class:`Slots`.
@@ -3594,6 +4468,11 @@ def serve_pipelined(
         config: Supplies ``max_batch``, ``batch_timeout_ms`` and the transport
             mode (``sparse_policy``).
         stop_event: Orchestrator-owned; set once, at shutdown.
+        swap: When given, :meth:`_SwapPoint.apply_pending` is called at
+            exactly two points: the top of the idle/launch branch (covering
+            every idle pass and the steady-state publish-then-launch), and
+            between C4's ``_publish(N)`` and its ``launch(N+1)``. Never in
+            the drain, and never between a launch and its own forward.
     """
     # The effective ceiling, in ROWS (design D2/F16 restated per row).
     ceiling_rows = _row_ceiling(config, len(slots_map))
@@ -3615,39 +4494,54 @@ def serve_pipelined(
     handle: ForwardHandle | None = None
 
     while not stop_event.is_set():
-        if not pending:
-            # Idle state: nothing was collected while the last forward ran.
-            _scan_pending(slots_map, pending, exclude=frozenset(poisoned))
+        if handle is None:
+            # KOM-1240 U3's first swap point: nothing is in flight here,
+            # whether because nothing has launched yet, because the last
+            # trip's steady-state branch just published and cleared `handle`,
+            # or because this is just another idle pass -- every one of those
+            # is "after a publish (if any) and before the next launch".
+            if swap is not None:
+                swap.apply_pending()
+            # Phase A runs only when nothing is in flight. When the previous
+            # trip launched a prepared cohort (the C4' branch below), this
+            # iteration skips straight to phase B for that handle.
             if not pending:
+                # Idle state: nothing was collected while the last forward ran.
+                _scan_pending(slots_map, pending, exclude=frozenset(poisoned))
+                if not pending:
+                    time.sleep(_SERVER_IDLE_POLL_S)
+                    continue
+                # The window opens at the FIRST pending discovery, as it
+                # always has, and closes on collected ROWS.
+                deadline = time.monotonic() + config.batch_timeout_ms / 1000.0
+                while _collected_rows(slots_map, pending, config) < ceiling_rows:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
+                        break
+                    time.sleep(min(remaining, _SERVER_IDLE_POLL_S))
+                    _scan_pending(slots_map, pending, exclude=frozenset(poisoned))
+
+            # Anything above the ceiling -- or skipped whole by the no-split
+            # rule -- stays in `pending` and rides into the next batch. It is
+            # already collected, so it never sees an idle sleep, and its
+            # fairness rank rises while it waits (see _admit's starvation
+            # bound).
+            in_flight, newly_poisoned = _admit(
+                slots_map, pending, ceiling_rows, config, by_age=True
+            )
+            poisoned.update(newly_poisoned)
+            for worker_id in newly_poisoned:
+                del pending[worker_id]
+            for admission in in_flight:
+                del pending[admission.worker_id]
+            if not in_flight:
+                # Everything collected was poison. Nothing to launch; fall
+                # back to the idle sleep rather than spinning on an empty
+                # batch.
                 time.sleep(_SERVER_IDLE_POLL_S)
                 continue
-            # The window opens at the FIRST pending discovery, as it always
-            # has, and closes on collected ROWS.
-            deadline = time.monotonic() + config.batch_timeout_ms / 1000.0
-            while _collected_rows(slots_map, pending, config) < ceiling_rows:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    break
-                time.sleep(min(remaining, _SERVER_IDLE_POLL_S))
-                _scan_pending(slots_map, pending, exclude=frozenset(poisoned))
-
-        # Anything above the ceiling -- or skipped whole by the no-split rule --
-        # stays in `pending` and rides into the next batch. It is already
-        # collected, so it never sees an idle sleep, and its fairness rank rises
-        # while it waits (see _admit's starvation bound).
-        in_flight, newly_poisoned = _admit(slots_map, pending, ceiling_rows, config)
-        poisoned.update(newly_poisoned)
-        for worker_id in newly_poisoned:
-            del pending[worker_id]
-        for admission in in_flight:
-            del pending[admission.worker_id]
-        if not in_flight:
-            # Everything collected was poison. Nothing to launch; fall back to
-            # the idle sleep rather than spinning on an empty batch.
-            time.sleep(_SERVER_IDLE_POLL_S)
-            continue
-        in_flight_obs, in_flight_legal = _gather(slots_map, in_flight)
-        handle = launcher.launch(in_flight_obs, in_flight_legal)
+            in_flight_obs, in_flight_legal = _gather_for(launcher, slots_map, in_flight)
+            handle = launcher.launch(in_flight_obs, in_flight_legal)
 
         # I1: these ids are unanswerable until the scatter below, so the scan
         # must not see them. This is the blocker from the design review.
@@ -3671,8 +4565,40 @@ def serve_pipelined(
             # Leave both cohorts to the drain, which owns them in one place.
             break
 
-        _publish(slots_map, handle, in_flight_legal, in_flight, config)
-        handle = None
+        if not handle.query() and pending:
+            # C4' (KOM-1239 U2): N is still on the GPU and the next batch is
+            # already collected. Prepare N+1 -- admit and gather -- in the
+            # window that would otherwise block GPU-idle on N's sync, publish
+            # N first (N's workers are answered exactly as today), and only
+            # then launch N+1. No scan and no stop check run between this
+            # admit and that launch (see the docstring's "In flight" section).
+            prepared, newly_poisoned = _admit(
+                slots_map, pending, ceiling_rows, config, by_age=True
+            )
+            poisoned.update(newly_poisoned)
+            for worker_id in newly_poisoned:
+                del pending[worker_id]
+            for admission in prepared:
+                del pending[admission.worker_id]
+            if prepared:
+                prepared_obs, prepared_legal = _gather_for(launcher, slots_map, prepared)
+            _publish(slots_map, handle, in_flight_legal, in_flight, config)
+            # KOM-1240 U3's second swap point: N's rows are already synced
+            # out and nothing is admitted for N+1 yet, so this is the one
+            # place in the C4' branch a swap may run without a top-of-loop
+            # pass to carry it.
+            if swap is not None:
+                swap.apply_pending()
+            if prepared:
+                handle = launcher.launch(prepared_obs, prepared_legal)
+                in_flight = prepared
+                in_flight_legal = prepared_legal
+            else:
+                # _admit returned only poison: nothing to launch.
+                handle = None
+        else:
+            _publish(slots_map, handle, in_flight_legal, in_flight, config)
+            handle = None
 
     # I4, window (a): the launched batch. `_publish` blocks -- the forward is
     # already running and its rows are owed to workers that are blocked on them.
@@ -3696,7 +4622,9 @@ def serve_pipelined(
     # admits at least the rank-1 ticket, so `pending` strictly shrinks and this
     # terminates.
     while pending:
-        served, drain_poisoned = _admit(slots_map, pending, ceiling_rows, config)
+        served, drain_poisoned = _admit(
+            slots_map, pending, ceiling_rows, config, by_age=True
+        )
         for worker_id in drain_poisoned:
             del pending[worker_id]
         for admission in served:
@@ -3707,7 +4635,7 @@ def serve_pipelined(
             # deleted. `break` rather than `continue` so a future regression is
             # a dropped drain, not a spin.
             break
-        drain_obs, drain_legal = _gather(slots_map, served)
+        drain_obs, drain_legal = _gather_for(launcher, slots_map, served)
         _publish(
             slots_map, launcher.launch(drain_obs, drain_legal), drain_legal,
             served, config,
@@ -3719,11 +4647,13 @@ def serve_shard(
     config: InferenceConfig,
     clients: Sequence[SlotHandle],
     stop_event: synchronize.Event,
+    *,
+    swap: SwapSpec | None = None,
 ) -> None:
     """Module-level entry point for a spawned shard process.
 
     A spawned process can only target something importable by name (design D2),
     so the server's process boundary is this function rather than a bound
-    method.
+    method. `swap` is forwarded to :meth:`ShardServer.serve` (KOM-1240 U3).
     """
-    ShardServer(model_factory, config, clients).serve(stop_event)
+    ShardServer(model_factory, config, clients).serve(stop_event, swap=swap)

@@ -206,7 +206,8 @@ def _close_a_planted_boundary(
     def no_probe(*args: object, **kwargs: object) -> tuple[None, str]:
         return (None, "")
 
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
     monkeypatch.setattr(campaign_loop, "reconcile_ema", already_published)
     monkeypatch.setattr(campaign_loop, "_probe_set", no_probe)
 
@@ -428,10 +429,17 @@ def test_run_campaign_wires_window_floor_into_the_window_construction(
     real_campaign_window_refs = campaign_loop.campaign_window_refs
 
     def recording(
-        root_arg: Path, through: int, config: WindowConfig, *, floor: int | None = None
+        root_arg: Path,
+        through: int,
+        config: WindowConfig,
+        *,
+        floor: int | None = None,
+        cache: campaign_loop.WindowSourceCache | None = None,
     ) -> tuple[IterationRef, ...]:
         seen.append(floor)
-        return real_campaign_window_refs(root_arg, through, config, floor=floor)
+        return real_campaign_window_refs(
+            root_arg, through, config, floor=floor, cache=cache
+        )
 
     monkeypatch.setattr(campaign_loop, "campaign_window_refs", recording)
     monkeypatch.setattr(campaign_loop, "run_selfplay", _fake_run_selfplay)
@@ -439,7 +447,8 @@ def test_run_campaign_wires_window_floor_into_the_window_construction(
     monkeypatch.setattr(
         campaign_loop, "_probe_set", lambda root, campaign: (None, "")
     )
-    monkeypatch.delenv(CHECKPOINT_ENV, raising=False)
+    monkeypatch.setenv(CHECKPOINT_ENV, "")  # registers the key: teardown undoes publish_to_server's write
+    monkeypatch.delenv(CHECKPOINT_ENV)
 
     campaign = _campaign(root, window_floor=0)
     selfplay = SelfPlayConfig(workers=1, process_batch_size=1, games_in_flight=1)

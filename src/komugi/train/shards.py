@@ -816,6 +816,7 @@ class ShardReader:
         *,
         schema: Schema | None = None,
         retain_arrays: bool = True,
+        warn_skipped: bool = True,
     ) -> None:
         """Scan and validate every shard in `directory`.
 
@@ -823,6 +824,13 @@ class ShardReader:
         are kept as the scan produces them, so no shard is ever read,
         decompressed or digested twice. Validation is unchanged either way:
         it happens exactly once per shard, here.
+
+        `warn_skipped` (default `True`) controls whether a corrupt shard
+        raises :class:`ShardWarning` as it is skipped. `False` still records
+        the skip in :attr:`skipped`, only without the `warnings.warn` call --
+        for a threaded build (KOM-1234, U2) whose caller discards the result
+        and redoes it serially on any skip, so the warning should come from
+        that serial rebuild, in its usual order and location, not twice.
         """
         self._directory = Path(directory)
         expected = schema
@@ -836,11 +844,12 @@ class ShardReader:
                 shard_schema, count, fields = _validated_arrays(arrays, expected)
             except _CORRUPTION_ERRORS as exc:
                 skipped.append(SkippedShard(path=path, reason=str(exc)))
-                warnings.warn(
-                    f"skipping unreadable shard {path.name}: {exc}",
-                    ShardWarning,
-                    stacklevel=2,
-                )
+                if warn_skipped:
+                    warnings.warn(
+                        f"skipping unreadable shard {path.name}: {exc}",
+                        ShardWarning,
+                        stacklevel=2,
+                    )
                 continue
             if expected is None:
                 expected = shard_schema
@@ -909,6 +918,13 @@ class ShardReader:
     def retains_arrays(self) -> bool:
         """Return whether decoded shards are held in memory for the reader's life."""
         return self._retained is not None
+
+    @property
+    def retained_arrays(self) -> tuple[Mapping[str, npt.NDArray[Any]], ...] | None:
+        """Return the retained, validated field arrays per accepted shard, in
+        shard order (the same objects the reader serves rows from), or None when
+        the reader does not retain."""
+        return self._retained
 
     def _arrays_for(self, slot: int) -> dict[str, npt.NDArray[Any]]:
         """Return shard `slot`'s field arrays: retained, cached, or re-read.

@@ -114,6 +114,15 @@ _RUN_SEED: Final[int] = 140140
 _KILL_RUN_SEED: Final[int] = 140141
 _SINGLE_RUN_SEED: Final[int] = 140142
 _GATE_RUN_SEED: Final[int] = 140143
+_MANY_LANES_RUN_SEED: Final[int] = 140144
+
+_MANY_LANES: Final[int] = 8
+"""KOM-1238's measured cap: ``games_in_flight`` goes no higher than this."""
+
+_MANY_LANES_GAMES_PER_WORKER: Final[int] = 9
+"""Odd relative to ``_MANY_LANES``, same reason as ``_GAMES_PER_WORKER``:
+9 games over 8 lanes cannot be split evenly, so a lane that can only split an
+even budget fails here rather than in production."""
 
 _POLL_S: Final[float] = 0.05
 """How often the killer thread looks at the run.  Fast: it is racing a worker
@@ -432,6 +441,19 @@ def killed(tmp_path_factory: pytest.TempPathFactory) -> Run:
         wall_s=rig.RESTART_WALL_S,
         label="interleaved-killed",
         killer=_WorkerKiller(),
+    )
+
+
+@pytest.fixture(scope="module")
+def many_lanes(tmp_path_factory: pytest.TempPathFactory) -> Run:
+    """KOM-1238: the measured cap, 8 lanes, with an uneven budget split."""
+    return _play(
+        Path(tmp_path_factory.mktemp("lanes-many")) / "shards",
+        lanes=_MANY_LANES,
+        games_per_worker=_MANY_LANES_GAMES_PER_WORKER,
+        run_seed=_MANY_LANES_RUN_SEED,
+        wall_s=rig.E2E_WALL_S,
+        label="many-lanes",
     )
 
 
@@ -758,6 +780,77 @@ def test_one_lane_in_flight_is_the_run_the_old_suite_pins(single: Run) -> None:
     } == set(range(_WORKERS))
     assert not single.shm_leaked, sorted(single.shm_leaked)
     assert not single.children_leaked, single.children_leaked
+
+
+def test_eight_lanes_completed_exactly_the_uneven_budget(many_lanes: Run) -> None:
+    """KOM-1238: the measured cap, run end to end with a budget 8 cannot split evenly.
+
+    Same claim as the 2-lane accounting test above, at the cap: nothing
+    restarted, and the worker's budget -- not ``games_per_worker * lanes`` --
+    is what ``games_completed`` and the distinct ``game_id`` count both equal.
+    """
+    assert many_lanes.summary.restarts == 0, (
+        f"nothing was killed or wedged, so nothing should have restarted "
+        f"(restarts={many_lanes.summary.restarts})"
+    )
+    assert many_lanes.summary.games_completed == _WORKERS * _MANY_LANES_GAMES_PER_WORKER, (
+        f"asked for {_WORKERS} workers x {_MANY_LANES_GAMES_PER_WORKER} games "
+        f"with {_MANY_LANES} lanes each; summary reports "
+        f"{many_lanes.summary.games_completed} completed"
+    )
+    assert len(many_lanes.per_game_rows) == _WORKERS * _MANY_LANES_GAMES_PER_WORKER, (
+        f"the run's rows decode to {len(many_lanes.per_game_rows)} distinct "
+        f"game_ids, want {_WORKERS * _MANY_LANES_GAMES_PER_WORKER}: the lanes "
+        f"must SPLIT the budget, not each play it"
+    )
+
+
+def test_every_one_of_the_eight_lanes_wrote_rows_and_was_counted(
+    many_lanes: Run,
+) -> None:
+    """Every lane of the 8 produced a writer directory with rows in it."""
+    assert len(many_lanes.lanes) >= _WORKERS * _MANY_LANES, (
+        f"the summary reports {len(many_lanes.lanes)} productive writer "
+        f"directories: {rig.describe([lane.directory for lane in many_lanes.lanes])}. "
+        f"With {_WORKERS} workers x {_MANY_LANES} lanes every lane owns its own "
+        f"directory, so fewer means at least one lane never played"
+    )
+    empty = [lane.directory.name for lane in many_lanes.lanes if lane.rows == 0]
+    assert not empty, f"lane directories reported but holding no rows: {empty}"
+    damaged = {
+        lane.directory.name: lane.skipped for lane in many_lanes.lanes if lane.skipped
+    }
+    assert not damaged, f"nothing was killed, so every shard must be readable: {damaged}"
+    assert many_lanes.rows_on_disk == many_lanes.summary.rows_written, (
+        f"summary claims {many_lanes.summary.rows_written} rows, the shards "
+        f"hold {many_lanes.rows_on_disk}"
+    )
+
+
+def test_the_eight_lanes_of_a_worker_played_disjoint_games(many_lanes: Run) -> None:
+    """Pairwise disjoint ``game_id`` sets, same claim as the 2-lane test, at 8."""
+    lanes = many_lanes.lanes
+    assert len(lanes) >= _WORKERS * _MANY_LANES, "the run did not produce lane dirs"
+    for i, first in enumerate(lanes):
+        for second in lanes[i + 1 :]:
+            shared = first.game_ids & second.game_ids
+            assert not shared, (
+                f"{first.directory.name} and {second.directory.name} both hold "
+                f"game_id(s) {sorted(shared)}: two lanes played the same game, so "
+                f"their seed streams are not disjoint"
+            )
+            assert first.digest != second.digest, (
+                f"{first.directory.name} and {second.directory.name} are "
+                f"identical row for row ({first.digest[:16]}...): the two lanes "
+                f"replayed one game"
+            )
+    workers_seen = {
+        rig.worker_of(game) for lane in lanes for game in lane.game_ids
+    }
+    assert len(workers_seen) >= _WORKERS, (
+        f"game_id decodes to worker ids {sorted(workers_seen)}; want at least "
+        f"{_WORKERS} distinct workers to have played"
+    )
 
 
 _LANE_TAG_RE: Final[str] = r"_l(\d+)$"

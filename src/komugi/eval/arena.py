@@ -92,6 +92,7 @@ from komugi.campaign import factory
 from komugi.config import SelfPlayConfig
 from komugi.engine.game import Game
 from komugi.engine.repetition import RepetitionRule
+from komugi.engine.rules import RulesProfile
 from komugi.eval.records import (
     BLACK_WIN,
     DRAW,
@@ -318,9 +319,16 @@ class ArenaPlayer:
             byte, and is the default so that every existing call site keeps the
             player it already had.
         discovery_mode: Which discovery layer runs before halving. ``off`` never
-            constructs a tactical provider at all; ``root_marshal_v1`` makes
-            :func:`_wire` build one per match, and requires
-            ``proof_mode != "off"`` (validated here, at construction).
+            constructs a tactical provider at all; ``root_marshal_v1``,
+            ``root_win_v1`` and ``root_win_v2`` make :func:`_wire` build one per
+            match, and require ``proof_mode != "off"`` (validated here, at
+            construction). ``root_win_v2`` is ``root_win_v1`` plus the KOM-1321
+            reply refutation: after halving, the move about to be played is
+            checked against every legal reply (stack, drop and quiet mates
+            included), and a refuted move is struck before it is played. That
+            pass spends no network rows; it is bounded by
+            :data:`~komugi.search.gumbel.REFUTATION_TRANSITION_CAP` engine
+            transitions per move.
 
             **Discovery is UNRATED and uncounted here.** The rows the layer
             spends do not pass through §D3.3's counted evaluator, and the
@@ -431,13 +439,20 @@ class ArenaConfig:
             other :class:`ArenaConfig` construction site in this repo passes
             it, and ``tests/engine/test_repetition_rule_default.py`` is what
             keeps that true.
+        engine_rules: Which legality/terminal rules (KOM-1129's
+            :class:`~komugi.engine.rules.RulesProfile`) :func:`new_arena_game`
+            referees this match's ``Game`` under (KOM-1136). Default
+            ``"legacy"``, every arena match this project has run so far --
+            a caller that wants a match refereed under the campaign's own
+            rules passes ``engine_rules="ligungi"`` explicitly.
 
     Raises:
         ValueError: On a negative or odd `games`, a `draw_score` outside
             ``[-1, 1]``, a blank `book_id`, a `pair_namespace` containing
             ``":"`` or ``"/"``, a `book` this config does not declare
-            (``book_id != book.epoch_book_id``), or a `book` with fewer entries
-            than the match has pairs.
+            (``book_id != book.epoch_book_id``), an `engine_rules` that is
+            not a known :class:`~komugi.engine.rules.RulesProfile` name, or a
+            `book` with fewer entries than the match has pairs.
     """
 
     games: int
@@ -447,6 +462,9 @@ class ArenaConfig:
     pair_namespace: str = ""
     book: PoolBook | None = None
     repetition_rule: RepetitionRule = RepetitionRule.FULL
+    # Appended LAST (KOM-1136), after every field an existing construction
+    # site already names positionally or by keyword.
+    engine_rules: str = "legacy"
 
     def __post_init__(self) -> None:
         """Reject a match that could not be a whole number of paired books."""
@@ -494,6 +512,11 @@ class ArenaConfig:
                 f"wider than K would either repeat an opening inside itself or "
                 f"run out of book mid-match. Mint an epoch book at a larger K"
             )
+        # Validated against the enum itself rather than a copy of its values:
+        # the one dispatch point for "what names a rules profile" is
+        # RulesProfile, and a caller that passed a profile this build cannot
+        # referee must fail here, before any game is paid for.
+        RulesProfile(self.engine_rules)
 
     @property
     def pairs(self) -> int:
@@ -894,12 +917,16 @@ def new_arena_game(config: ArenaConfig) -> Game:
     remembered.
 
     Everything about the returned game except :attr:`ArenaConfig.repetition_rule`
-    is the engine's default: the start position, the engine's ply cap, and every
-    adjudication predicate. In particular this adds no cap, no contempt and no
-    book; the contempt lives on the :class:`~komugi.selfplay.adapter.GameState`
-    the caller wraps this in, and the book is replayed onto it afterwards.
+    and :attr:`ArenaConfig.engine_rules` is the engine's default: the start
+    position, the engine's ply cap, and every adjudication predicate. In
+    particular this adds no cap, no contempt and no book; the contempt lives on
+    the :class:`~komugi.selfplay.adapter.GameState` the caller wraps this in,
+    and the book is replayed onto it afterwards.
     """
-    return Game(repetition_rule=config.repetition_rule)
+    return Game(
+        repetition_rule=config.repetition_rule,
+        rules=RulesProfile(config.engine_rules),
+    )
 
 
 def _play_wired_game(

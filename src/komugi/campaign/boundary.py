@@ -49,10 +49,11 @@ from __future__ import annotations
 import math
 import os
 import statistics
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 import torch
 
@@ -64,6 +65,7 @@ from komugi.campaign.pause import (
     TRIPWIRE_CLASS,
     write_pause,
 )
+from komugi.selfplay.asyncloop import SwapAck, read_swap_acks
 from komugi.telemetry.journal import read_records, write_record
 from komugi.telemetry.liveness import (
     LivenessVerdict,
@@ -684,3 +686,308 @@ def enforce(
         f"campaign paused at iteration {iteration} on {outcome.tripwire}: "
         f"{outcome.detail}",
     )
+
+
+# --------------------------------------------------------------------------- #
+# The swap-ack gate (KOM-1240 U4a)
+# --------------------------------------------------------------------------- #
+
+_SWAP_RECOVERY: Final[str] = "stop, rm PAUSED, relaunch"
+"""The checkpoint is sound; only the servers failed to load it (U6a)."""
+
+
+class SelfPlayHealth(NamedTuple):
+    """A non-blocking snapshot of whether self-play is still around to ack.
+
+    A deliberately thin mirror of the fields
+    :class:`~komugi.selfplay.orchestrate.SupervisorStatus` carries that the
+    swap gate actually needs -- this module must not import ``orchestrate``
+    (U4a hazard), so the caller (U5b's ``make_swap_gate``) does the mapping.
+    """
+
+    fatal: str | None
+    finished: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SwapEvidence:
+    """What was published, and what every shard said about it, as collected.
+
+    `acks` is exactly :func:`~komugi.selfplay.asyncloop.read_swap_acks`'s
+    return value: every shard's acks in append order, keyed by shard index.
+    """
+
+    iteration: int
+    publish: int
+    """The cell count this publish was. 0 means nothing has been published."""
+    path: str
+    published_at: float
+    expected_sha256: str
+    shards: int
+    bound_s: float
+    acks: Mapping[int, tuple[SwapAck, ...]]
+    collected_at: float
+    health: SelfPlayHealth
+
+
+def _newest_relevant(acks: Sequence[SwapAck], publish: int) -> SwapAck | None:
+    """Return `acks`' chronologically newest entry relevant to `publish`, if any.
+
+    Relevance is *publish count only* (U4c, review R6): ``a.publish >= publish``.
+    U4a also required ``applied_at`` to be within a second of ``published_at``,
+    to guard against an older incarnation's acks reusing this incarnation's
+    publish numbers (``start()`` never clears ``swap_acks/``). That guard is
+    gone because U5c's startup ``archive_swap_acks`` now empties the directory
+    before every ``start()``, so every ack in it is this incarnation's -- and a
+    wall-clock comparison has no safe reading under an NTP step: backward, it
+    silently drops real acks past the 1 s slack; forward, it stops excluding
+    anything at all. Either mode produces a false, unmutable ``SWAP_STALLED``
+    on a perfectly healthy fleet, which a relevance rule has no business doing.
+    """
+    relevant = [a for a in acks if a.publish >= publish]
+    if not relevant:
+        return None
+    return max(relevant, key=lambda a: a.applied_at)
+
+
+def _first_ok_relevant(acks: Sequence[SwapAck], publish: int) -> SwapAck | None:
+    """Return `acks`' chronologically first *ok* entry relevant to `publish`, if any."""
+    relevant = [a for a in acks if a.ok and a.publish >= publish]
+    if not relevant:
+        return None
+    return min(relevant, key=lambda a: a.applied_at)
+
+
+def _settled(acks: Mapping[int, tuple[SwapAck, ...]], publish: int, shards: int) -> bool:
+    """Return whether every shard ``0..shards-1`` has settled `publish`.
+
+    Settled means *any* relevant ack, ok or not: a refusal is itself a verdict
+    (U4a §1.1 step 2 fires on it at once), so waiting past it would hang on a
+    publish ``_HotSwap`` will never retry.
+    """
+    return all(
+        _newest_relevant(acks.get(shard, ()), publish) is not None for shard in range(shards)
+    )
+
+
+def collect_swap_evidence(
+    ack_dir: str | os.PathLike[str],
+    *,
+    iteration: int,
+    publish: int,
+    path: str,
+    published_at: float,
+    expected_sha256: str,
+    shards: int,
+    bound_s: float,
+    health: Callable[[], SelfPlayHealth],
+    clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
+    poll_s: float = 0.25,
+    published_mono: float | None = None,
+    mono_clock: Callable[[], float] = time.monotonic,
+) -> SwapEvidence:
+    """Poll ``<ack_dir>`` until this publish's evidence is ready to evaluate.
+
+    Returns as soon as any of: nothing was published (`publish` is 0);
+    `health` reports fatal or finished; every shard has settled (see
+    :func:`_settled`); or the bound has elapsed since `published_at`.
+    Otherwise sleeps `poll_s` and polls again.
+
+    The elapsed time is `bound_s`'s only consumer, and it is measured two
+    ways (U4c, review R6):
+
+    - `published_mono` given: elapsed is ``mono_clock() - published_mono`` --
+      the monotonic clock, immune to an NTP step either direction. The
+      returned evidence's ``collected_at`` is then `published_at` plus that
+      elapsed time, so ``collected_at - published_at`` (what
+      :func:`evaluate_swap_acks` actually reads) still recovers it exactly.
+      `clock` is not called at all in this mode.
+    - `published_mono` is ``None`` (the default): today's wall-clock
+      behaviour -- elapsed is ``clock() - published_at``, and `clock`'s value
+      is `collected_at` directly.
+    """
+    while True:
+        acks = read_swap_acks(ack_dir)
+        current_health = health()
+        if published_mono is not None:
+            elapsed = mono_clock() - published_mono
+            collected_at = published_at + elapsed
+        else:
+            collected_at = clock()
+            elapsed = collected_at - published_at
+        done = (
+            publish == 0
+            or current_health.fatal is not None
+            or current_health.finished
+            or _settled(acks, publish, shards)
+            or elapsed >= bound_s
+        )
+        if done:
+            return SwapEvidence(
+                iteration=iteration,
+                publish=publish,
+                path=path,
+                published_at=published_at,
+                expected_sha256=expected_sha256,
+                shards=shards,
+                bound_s=bound_s,
+                acks=acks,
+                collected_at=collected_at,
+                health=current_health,
+            )
+        sleep(poll_s)
+
+
+def evaluate_swap_acks(
+    evidence: SwapEvidence, outcome: BoundaryOutcome, mutes: Mapping[str, Mute]
+) -> None:
+    """Fire :data:`~komugi.campaign.pinned.SWAP_STALLED`/``CROSS_ROLE`` from `evidence`.
+
+    Steps, in order (U4a §1.1 -- decision 2's ordering: every refusal and
+    stall check runs before any digest comparison, so a dead loader thread is
+    always :data:`~komugi.campaign.pinned.SWAP_STALLED`, never ``CROSS_ROLE``):
+
+    1. Nothing published: pass.
+    2. **Refusal** -- a shard's newest relevant ack is ``ok=False``: fire
+       ``SWAP_STALLED`` at once (never waits; ``_HotSwap`` never retries a
+       failed publish).
+    3. **Self-play gone** -- `evidence.health` is fatal or finished: skip,
+       recording why.
+    4. **Stall** -- a shard has no relevant ok ack and the bound has passed:
+       fire ``SWAP_STALLED``, naming the age and the newest ok ack ever seen.
+       If the bound has not passed (only reachable from hand-built evidence,
+       since :func:`collect_swap_evidence` would still be polling): pass,
+       "pending".
+    5. **Digest**, only when `evidence.expected_sha256` is non-empty: an ack
+       for a publish newer than this one, or for the wrong digest, is
+       ``CROSS_ROLE``.
+    6. Every shard acked: record ``swap_publish`` and ``swap_ack_lag_s``.
+    """
+    p = evidence.publish
+    if p == 0:
+        outcome.verdicts.append(LivenessVerdict(ok=True, reason="nothing published"))
+        return
+
+    newest_per_shard = [
+        _newest_relevant(evidence.acks.get(shard, ()), p) for shard in range(evidence.shards)
+    ]
+
+    for shard, newest in enumerate(newest_per_shard):
+        if newest is not None and not newest.ok:
+            outcome.fire(
+                pinned.SWAP_STALLED,
+                f"shard {shard} refused publish {p} ({evidence.path!r}): "
+                f"{newest.error} (data_ptr_stable={newest.data_ptr_stable}); "
+                f"{_SWAP_RECOVERY}",
+                mutes,
+            )
+            return
+
+    if evidence.health.fatal is not None or evidence.health.finished:
+        outcome.extras["swap_gate_skipped"] = 1.0
+        reason = (
+            f"self-play is fatal ({evidence.health.fatal}): skipping the "
+            f"swap-ack gate"
+            if evidence.health.fatal is not None
+            else "self-play has finished: no server is left to ack, and this "
+            "is the campaign tail"
+        )
+        outcome.verdicts.append(LivenessVerdict(ok=True, reason=reason))
+        return
+
+    age = evidence.collected_at - evidence.published_at
+    for shard, newest in enumerate(newest_per_shard):
+        if newest is not None:
+            continue
+        if age < evidence.bound_s:
+            outcome.verdicts.append(
+                LivenessVerdict(
+                    ok=True,
+                    reason=f"shard {shard} swap pending "
+                    f"({age:.1f}s of {evidence.bound_s:.1f}s)",
+                )
+            )
+            return
+        ever_ok = [a for a in evidence.acks.get(shard, ()) if a.ok]
+        newest_ever_ok = max(ever_ok, key=lambda a: a.applied_at, default=None)
+        newest_desc = (
+            f"the newest ok ack was for publish {newest_ever_ok.publish} at "
+            f"{newest_ever_ok.applied_at:.3f}"
+            if newest_ever_ok is not None
+            else "no ok ack has ever arrived"
+        )
+        outcome.fire(
+            pinned.SWAP_STALLED,
+            f"shard {shard} has not acked publish {p} ({evidence.path!r}) "
+            f"after {age:.1f}s (bound {evidence.bound_s:.1f}s); {newest_desc}; "
+            f"a dead hot-swap loader thread looks exactly like this; "
+            f"{_SWAP_RECOVERY}",
+            mutes,
+        )
+        return
+
+    if evidence.expected_sha256:
+        for shard, newest in enumerate(newest_per_shard):
+            assert newest is not None and newest.ok
+            if newest.publish > p:
+                outcome.fire(
+                    pinned.CROSS_ROLE,
+                    f"shard {shard} acked publish {newest.publish}, which "
+                    f"this trainer never made (it published {p})",
+                    mutes,
+                )
+                return
+            if newest.sha256 != evidence.expected_sha256:
+                outcome.fire(
+                    pinned.CROSS_ROLE,
+                    f"shard {shard} loaded sha {newest.sha256} but iteration "
+                    f"{evidence.iteration} served sha {evidence.expected_sha256}",
+                    mutes,
+                )
+                return
+
+    first_oks = [
+        _first_ok_relevant(evidence.acks.get(shard, ()), p) for shard in range(evidence.shards)
+    ]
+    lag = max(
+        (ack.applied_at - evidence.published_at for ack in first_oks if ack is not None),
+        default=0.0,
+    )
+    outcome.extras["swap_publish"] = float(p)
+    outcome.extras["swap_ack_lag_s"] = lag
+    outcome.verdicts.append(
+        LivenessVerdict(ok=True, reason=f"every shard acked publish {p}")
+    )
+
+
+def served_sha256(fingerprints: Fingerprints) -> str:
+    """Return the ``SELF_PLAY`` record's sha256 among `fingerprints`, or ``""``.
+
+    ``""`` at iteration 0, where :func:`record_fingerprints` writes no
+    ``SELF_PLAY`` record at all (nothing was served).
+    """
+    for record in fingerprints.records:
+        if record.role == SELF_PLAY:
+            return record.sha256
+    return ""
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryHooks:
+    """The bucket loop's optional additions to ``_close_iteration`` (U4b).
+
+    ``None`` (the default field values, and the hooks object itself being
+    ``None``) is today's sync path exactly: no swap gate is consulted and
+    ``_run_gauntlet`` gets no ``shard_threads``.
+    """
+
+    swap_gate: Callable[[int, str], SwapEvidence] | None = None
+    gauntlet_threads: int | None = None
+
+    def __post_init__(self) -> None:
+        """Reject a `gauntlet_threads` that is neither ``None`` nor ``>= 1``."""
+        if self.gauntlet_threads is not None and self.gauntlet_threads < 1:
+            raise ValueError(
+                f"gauntlet_threads must be None or >= 1, got {self.gauntlet_threads}"
+            )

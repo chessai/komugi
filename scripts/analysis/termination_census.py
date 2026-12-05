@@ -416,11 +416,11 @@ def census(
 ) -> dict[str, Any]:
     """Return the census report for `outcomes`.
 
-    Keys are exactly :data:`REPORT_KEYS`. ``by_reason`` carries **all seven**
+    Keys are exactly :data:`REPORT_KEYS`. ``by_reason`` carries **all eight**
     reasons, zeros included, so a reader never has to know whether a missing
     key means zero or means the census predates that reason; it sums to
     ``games`` by construction, because :func:`classify_outcome` returns one of
-    the seven or raises.
+    the eight or raises.
 
     ``draw_share`` is read off the arena's own ``result`` and is deliberately
     NOT derived from the reasons: agreeing that the draw rate and the drawing

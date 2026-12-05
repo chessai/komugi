@@ -287,6 +287,27 @@ deleted, :func:`~komugi.train.ema.reconcile_ema` raises ``EMA is ahead of the
 trainer``, an error whose text blames two campaigns sharing one root.
 """
 
+SWAP_STALLED: Final[str] = "swap_stalled"
+"""A server shard did not load the EMA the trainer published.
+
+Either no ok ack arrived within :data:`SWAP_ACK_BOUND_S` or the shard refused
+it (:func:`~komugi.campaign.boundary.evaluate_swap_acks`).
+
+Unmutable for :data:`HASH_GATE`'s reason: a served net that stops advancing
+has no false-alarm mode.
+"""
+
+SWAP_ACK_BOUND_S: Final[float] = 120.0
+"""How long the swap-ack gate waits for every shard to settle a publish.
+
+A supervisor bound, like :data:`GAUNTLET_SHARD_DEADLINE_S` -- deliberately
+absent from :data:`CONSTANTS_KEYS` and :func:`pinned_constants`, so a
+correction here cannot make a running campaign's :func:`check_against_root`
+refuse. A swap normally takes the 0.25 s loader poll, plus a ``torch.load`` of
+seconds, plus one forward; the boundary that checks it runs at least about
+100 s after the publish.
+"""
+
 
 MUTE_DEFAULTS: Final[Mapping[str, int]] = {
     LOSS_SPIKE: 2,
@@ -318,6 +339,7 @@ UNMUTABLE: Final[frozenset[str]] = frozenset(
         FINGERPRINT_SERIES,
         EMA_PUBLISH_STALLED,
         UNFINISHED_BOUNDARY,
+        SWAP_STALLED,
     }
 )
 """Tripwires no ``ACK`` may mute at any length.

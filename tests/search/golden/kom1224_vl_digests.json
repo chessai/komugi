@@ -1,0 +1,293 @@
+{
+  "cases": {
+    "betrayal_legal__full__b4": {
+      "action": 34331,
+      "collision_count": 10,
+      "policy_target_sha256": "d064e627bca40701f7243c2ea9ad252014786bb9176501971bda15064bf3ae1a",
+      "root_child_visits_sha256": "6e90e6d5d53bfec5103e2db2ff4733e78a4aafb7e78f16b4129587dfc4b7574d",
+      "sims_used": 256,
+      "wave_count": 25
+    },
+    "betrayal_legal__full__b8": {
+      "action": 34331,
+      "collision_count": 10,
+      "policy_target_sha256": "266dba5d6d16c60c65e254f268dbbf503c831e17913ba93e5efed5a8c18dfa78",
+      "root_child_visits_sha256": "deccfea85db46f09bd73c0380612e11f0391ee12bf7f145923cc4efa0aeaf99b",
+      "sims_used": 256,
+      "wave_count": 15
+    },
+    "betrayal_legal__full_campaign__b4": {
+      "action": 2041,
+      "collision_count": 3,
+      "policy_target_sha256": "36672692a30bae4e18915172cdafea250a9155850129bcba24b163df7267f953",
+      "root_child_visits_sha256": "bbf330bd5193dc49180f90151887289e17fe4c55f0523e12cfd309bca9a3cdca",
+      "sims_used": 257,
+      "wave_count": 14
+    },
+    "betrayal_legal__full_campaign__b8": {
+      "action": 2041,
+      "collision_count": 3,
+      "policy_target_sha256": "36672692a30bae4e18915172cdafea250a9155850129bcba24b163df7267f953",
+      "root_child_visits_sha256": "b0708b8e2db2050125170c2d928158dc507feb6198186f31a181b3e4cf907567",
+      "sims_used": 257,
+      "wave_count": 10
+    },
+    "draft_legacy__full__b4": {
+      "action": 32875,
+      "collision_count": 15,
+      "policy_target_sha256": "0ca787a9942dfa334ed8cc3eda3af5101d8e95d019c49fe507ac4bad6dc8954d",
+      "root_child_visits_sha256": "d35606c431499199f556700d0cf96947462a02e372af901efbac9a0be21001f0",
+      "sims_used": 256,
+      "wave_count": 25
+    },
+    "draft_legacy__full__b8": {
+      "action": 32859,
+      "collision_count": 15,
+      "policy_target_sha256": "642684abb4aea00a0f0af111fc75a0fadf10d2ffc2857a53ff7fa088f7d8d0be",
+      "root_child_visits_sha256": "a7152d3cfb777550f2f9cedd0f48f761e9ef7190342708d00a002a0fd5d262ed",
+      "sims_used": 256,
+      "wave_count": 15
+    },
+    "draft_legacy__full_campaign__b4": {
+      "action": 32859,
+      "collision_count": 0,
+      "policy_target_sha256": "19b48dae335333f8c6ca29a3f363bd4182067f2f3dbd9a866f2e440e1260340e",
+      "root_child_visits_sha256": "3eee96bd26440ff60507712bbbf8023f0dd26c0a76049064b3daac9a096db225",
+      "sims_used": 283,
+      "wave_count": 25
+    },
+    "draft_legacy__full_campaign__b8": {
+      "action": 32859,
+      "collision_count": 0,
+      "policy_target_sha256": "e2a3692f8111bc1ae58161de181250ae814a81324d1b9d0f776fb07d772a9f03",
+      "root_child_visits_sha256": "6c4c4e753a8ce192d38e5540f5f14e6292322f07880a58d2d47e9ea2de6d55e9",
+      "sims_used": 283,
+      "wave_count": 15
+    },
+    "draft_ligungi__full__b4": {
+      "action": 32859,
+      "collision_count": 15,
+      "policy_target_sha256": "237a236ddd1550bd34d2570cf59d5760ced40e563da2238e5b72e4586dbf2dab",
+      "root_child_visits_sha256": "e306d6b271e03df0b674bd35e7dfe21d20e838602df2c3409080d47f78662f2c",
+      "sims_used": 256,
+      "wave_count": 25
+    },
+    "draft_ligungi__full__b8": {
+      "action": 32859,
+      "collision_count": 15,
+      "policy_target_sha256": "eb184044c6547871b404608176a2e16806136bae8256bc85d04cd959c765c120",
+      "root_child_visits_sha256": "a7152d3cfb777550f2f9cedd0f48f761e9ef7190342708d00a002a0fd5d262ed",
+      "sims_used": 256,
+      "wave_count": 15
+    },
+    "draft_ligungi__full_campaign__b4": {
+      "action": 32859,
+      "collision_count": 0,
+      "policy_target_sha256": "720f1b7ca315e527c85e3ff62a26b86da1837b5caadf76dcbab8674a5b5844f0",
+      "root_child_visits_sha256": "3eee96bd26440ff60507712bbbf8023f0dd26c0a76049064b3daac9a096db225",
+      "sims_used": 283,
+      "wave_count": 25
+    },
+    "draft_ligungi__full_campaign__b8": {
+      "action": 32859,
+      "collision_count": 0,
+      "policy_target_sha256": "756c1c549bfcdb4b5d97b0aad116dceb0c9f2da87c77a8e60bfa7e6b45039350",
+      "root_child_visits_sha256": "4cdd286ecd41f45476ac3965b91c7718bcb2928a6e09fbd99381d54d735a80ab",
+      "sims_used": 283,
+      "wave_count": 15
+    },
+    "ligungi_mate_in_1__full__b4": {
+      "action": 14678,
+      "collision_count": 9,
+      "policy_target_sha256": "fafd8526e45dde38ea69b1d5db55bb10a3267a599f527f24b8bc7389591b7f94",
+      "root_child_visits_sha256": "1591e027b78baa6767fc9222c0f65e18b0be5a6eda64a68d46a50a387645e0b7",
+      "sims_used": 256,
+      "wave_count": 14
+    },
+    "ligungi_mate_in_1__full__b8": {
+      "action": 14678,
+      "collision_count": 9,
+      "policy_target_sha256": "fafd8526e45dde38ea69b1d5db55bb10a3267a599f527f24b8bc7389591b7f94",
+      "root_child_visits_sha256": "e910e8d5f80dc62cbd0ad4ccc3610b0d3f37d97da1a133dfc3fd33642776ecf8",
+      "sims_used": 256,
+      "wave_count": 9
+    },
+    "ligungi_mate_in_1__full_campaign__b4": {
+      "action": 14678,
+      "collision_count": 9,
+      "policy_target_sha256": "1304deea503b923176faf5167da1a79145367249405e4806feb2556d30cd51b5",
+      "root_child_visits_sha256": "cc61c747d26993bb7f31b698e1f8c68de4eb53f672d688d3b5f6a6b457f27dfc",
+      "sims_used": 257,
+      "wave_count": 14
+    },
+    "ligungi_mate_in_1__full_campaign__b8": {
+      "action": 14678,
+      "collision_count": 9,
+      "policy_target_sha256": "1304deea503b923176faf5167da1a79145367249405e4806feb2556d30cd51b5",
+      "root_child_visits_sha256": "7e479dd0f2116baeafccc6f75af7a357743518b4a325b5483bdc15d8e3a29133",
+      "sims_used": 257,
+      "wave_count": 9
+    },
+    "max_turns_minus_1_legacy__full__b4": {
+      "action": 33180,
+      "collision_count": 0,
+      "policy_target_sha256": "2641df2bbbba43ae5a27f1c591b1cf60b1b060e311290cbe6c963ea13ac7c780",
+      "root_child_visits_sha256": "16269d2af4d8b430a7bd829c1ec856591fe137f8eaad1e044104aa26e0dbdad3",
+      "sims_used": 256,
+      "wave_count": 0
+    },
+    "max_turns_minus_1_legacy__full__b8": {
+      "action": 33180,
+      "collision_count": 0,
+      "policy_target_sha256": "2641df2bbbba43ae5a27f1c591b1cf60b1b060e311290cbe6c963ea13ac7c780",
+      "root_child_visits_sha256": "16269d2af4d8b430a7bd829c1ec856591fe137f8eaad1e044104aa26e0dbdad3",
+      "sims_used": 256,
+      "wave_count": 0
+    },
+    "max_turns_minus_1_legacy__full_campaign__b4": {
+      "action": 33180,
+      "collision_count": 0,
+      "policy_target_sha256": "8aadb838e7ac5682359308aa2ed279bba502020f02d9d968659d1b894d955f25",
+      "root_child_visits_sha256": "63c321058520ea77bfffe742e44e7e516625a16d1602cf6539567e8cc61bf697",
+      "sims_used": 288,
+      "wave_count": 0
+    },
+    "max_turns_minus_1_legacy__full_campaign__b8": {
+      "action": 33180,
+      "collision_count": 0,
+      "policy_target_sha256": "8aadb838e7ac5682359308aa2ed279bba502020f02d9d968659d1b894d955f25",
+      "root_child_visits_sha256": "63c321058520ea77bfffe742e44e7e516625a16d1602cf6539567e8cc61bf697",
+      "sims_used": 288,
+      "wave_count": 0
+    },
+    "post_draft_legacy__full__b4": {
+      "action": 34138,
+      "collision_count": 10,
+      "policy_target_sha256": "f563ecc7898629062e95dcd3ef50b8f1dc62e5548d5c878c75977d503234ad16",
+      "root_child_visits_sha256": "fae3b6b43667912b944aade0348fef96448f8932bcfe23314a46dbcdd5f20634",
+      "sims_used": 256,
+      "wave_count": 25
+    },
+    "post_draft_legacy__full__b8": {
+      "action": 34138,
+      "collision_count": 10,
+      "policy_target_sha256": "a7f773b53659318296cf008330419f8af33fd26657bffcdffaf64c64f8f83aa9",
+      "root_child_visits_sha256": "e55126ad3bb522d1165ff9997e09620c597a47787864cdabf05d248d2aa1c29f",
+      "sims_used": 256,
+      "wave_count": 15
+    },
+    "post_draft_legacy__full_campaign__b4": {
+      "action": 33155,
+      "collision_count": 3,
+      "policy_target_sha256": "7fe599532d9a41964a04c37252b5d6560faf3a017972a3da9930acc0d649b4fa",
+      "root_child_visits_sha256": "638e56d75f7cf59941c0c1283c2b72e7cffe92f0c1c30d573688cce100833f32",
+      "sims_used": 257,
+      "wave_count": 14
+    },
+    "post_draft_legacy__full_campaign__b8": {
+      "action": 33155,
+      "collision_count": 3,
+      "policy_target_sha256": "7fe599532d9a41964a04c37252b5d6560faf3a017972a3da9930acc0d649b4fa",
+      "root_child_visits_sha256": "a747d29d1ec4b7ed42100207aa0aff7ae9e5d3f347cc85083f3d56521f16027d",
+      "sims_used": 257,
+      "wave_count": 10
+    },
+    "post_draft_ligungi__full__b4": {
+      "action": 34647,
+      "collision_count": 10,
+      "policy_target_sha256": "57a25549300c11b8d292bdb6c3b86c212a286ee5f2db100a681f4c1b795b0a92",
+      "root_child_visits_sha256": "5914b659132960f6cda3593070ad999f794cbffa45ac74a3637188811914d2f5",
+      "sims_used": 256,
+      "wave_count": 25
+    },
+    "post_draft_ligungi__full__b8": {
+      "action": 34138,
+      "collision_count": 10,
+      "policy_target_sha256": "79ec1466ae5c7d6e53cd6299bd227155fbd8579829f095f945e0d5aec30861a8",
+      "root_child_visits_sha256": "b754d72da5a1eaf45e88914694837d01264b9fbce710f830bbc6b3b3e9f1a43d",
+      "sims_used": 256,
+      "wave_count": 15
+    },
+    "post_draft_ligungi__full_campaign__b4": {
+      "action": 33155,
+      "collision_count": 3,
+      "policy_target_sha256": "7fe599532d9a41964a04c37252b5d6560faf3a017972a3da9930acc0d649b4fa",
+      "root_child_visits_sha256": "297d75ef0aa0ffbd0fae7486dbd669a587eb88aa6b6d225b108b3281422473dd",
+      "sims_used": 257,
+      "wave_count": 14
+    },
+    "post_draft_ligungi__full_campaign__b8": {
+      "action": 33155,
+      "collision_count": 3,
+      "policy_target_sha256": "7fe599532d9a41964a04c37252b5d6560faf3a017972a3da9930acc0d649b4fa",
+      "root_child_visits_sha256": "9a202117033adc5af1dcbe4c4b4875d37c82745ebccc14073b5c7d52a8440d05",
+      "sims_used": 257,
+      "wave_count": 10
+    },
+    "proof_resolved__full__b4": {
+      "action": 2608,
+      "collision_count": 10,
+      "policy_target_sha256": "2eac69e373d2dcfc1dfd9ba1191445294ccddc006d94a3789ed734f070b21102",
+      "root_child_visits_sha256": "68534e1a668a9bef37a5de14e8a2946ba18b5c0c20872cb9b195c67a7935afa9",
+      "sims_used": 256,
+      "wave_count": 25
+    },
+    "proof_resolved__full__b8": {
+      "action": 1796,
+      "collision_count": 10,
+      "policy_target_sha256": "c8278852800210f981628d9a89fd404ee2fa4f2eec705477ad8bef0dd9890faf",
+      "root_child_visits_sha256": "54d9babd549e7437d65765f98fc5cf6b65338057343a6b33cc3f17cf3ae71c43",
+      "sims_used": 256,
+      "wave_count": 15
+    },
+    "proof_resolved__full_campaign__b4": {
+      "action": 5411,
+      "collision_count": 3,
+      "policy_target_sha256": "9ceb945a91bbd8407e30b95963d4fd7740eb38db2704fb19397e5152f53f153f",
+      "root_child_visits_sha256": "8bdf8a2559e4746af82f2a10da8bdeb62ca6dffad34b948a34587b1299188712",
+      "sims_used": 257,
+      "wave_count": 14
+    },
+    "proof_resolved__full_campaign__b8": {
+      "action": 5411,
+      "collision_count": 3,
+      "policy_target_sha256": "9ceb945a91bbd8407e30b95963d4fd7740eb38db2704fb19397e5152f53f153f",
+      "root_child_visits_sha256": "2df068de8b0dd79da55211f17533e331034177b09d225a50454c1af87373bb1a",
+      "sims_used": 257,
+      "wave_count": 9
+    },
+    "repetition_draw__full__b4": {
+      "action": 6223,
+      "collision_count": 8,
+      "policy_target_sha256": "3d14ad859916406fbcbe0a3241cc7542d0bc4fd0ae43311c15493793bebc5f6c",
+      "root_child_visits_sha256": "06a747cef0721f2882e66b8b1e8eff32ffb2a683d15df2fb87dd0522d0edcafa",
+      "sims_used": 256,
+      "wave_count": 31
+    },
+    "repetition_draw__full__b8": {
+      "action": 3617,
+      "collision_count": 8,
+      "policy_target_sha256": "0b22cb3c36c26c0a3ffcc0417c2b6fc2b1ba7424f136f6aabf3e14817b5f34dc",
+      "root_child_visits_sha256": "c5023657e33e083bbccabbf98590cdb476f292aa6a5c3602924a962f63c8c414",
+      "sims_used": 256,
+      "wave_count": 16
+    },
+    "repetition_draw__full_campaign__b4": {
+      "action": 6223,
+      "collision_count": 0,
+      "policy_target_sha256": "9cda68ef2d002c326a5dc03d09439cebd70b07bf2dafc52c342b629a5e4de28f",
+      "root_child_visits_sha256": "f99860b2312e13089ee463678ab9dee1d248f03d65ac1835160bb9c34188915a",
+      "sims_used": 264,
+      "wave_count": 31
+    },
+    "repetition_draw__full_campaign__b8": {
+      "action": 3599,
+      "collision_count": 0,
+      "policy_target_sha256": "fd76aab4815ec8ed3064f94201277d6c2190c1843387623265bcb28b812f5ffb",
+      "root_child_visits_sha256": "b4944187054acdf04251a445a530258f296484e03430f446aa6d5d39a4dbdbb9",
+      "sims_used": 264,
+      "wave_count": 16
+    }
+  },
+  "rule_version": "vl1"
+}

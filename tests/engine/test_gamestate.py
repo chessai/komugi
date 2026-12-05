@@ -529,8 +529,11 @@ def test_an_old_arity_pickle_is_refused():
     game.play_action(int(np.nonzero(game.valid_moves())[0][0]))
 
     _, components = game.__reduce__()
-    assert len(components) == 9, (
-        "board, history, player, turns, action, counts, last move, progress, rule"
+    # KOM-1129 appended a TENTH component, the rules profile (its refusal of a
+    # 9-tuple is pinned in tests/engine/test_pickle.py).
+    assert len(components) == 10, (
+        "board, history, player, turns, action, counts, last move, progress, "
+        "rule, rules profile"
     )
 
     for arity in (6, 5):

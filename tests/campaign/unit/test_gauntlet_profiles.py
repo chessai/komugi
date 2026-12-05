@@ -107,7 +107,7 @@ def legacy_state() -> tuple[object, ...]:
 
 
 def current_request(**overrides: Any) -> ShardRequest:
-    """Build a request with today's 17 fields, legacy modes unless overridden."""
+    """Build a request with today's 18 fields, legacy modes/rules unless overridden."""
     fields: dict[str, Any] = {
         "challenger_path": "/runs/c6/challenger.pt",
         "challenger_id": "ema-000000900",
@@ -295,15 +295,15 @@ def test_legacy_thirteen_field_payload_restores_as_legacy_search(
     assert restored.net_env == ""
 
 
-@pytest.mark.parametrize("length", [14, 16, 18])
+@pytest.mark.parametrize("length", [14, 16, 19])
 def test_payload_of_an_uninterpretable_length_is_refused(length: int) -> None:
-    """Not 13 and not 17: refused rather than padded or truncated.
+    """Not 13, 17 or 18: refused rather than padded or truncated.
 
-    A 14- or 16-field payload would pad to a request whose modes nothing chose,
-    and an 18-field one comes from a build this one cannot read.
+    A 14- or 16-field payload would pad to a request whose modes nothing
+    chose, and a 19-field one comes from a build this one cannot read.
     """
-    base = (*legacy_state(), "off", "off", "off", "off")
-    state = base[:length] if length <= len(base) else (*base, "off")
+    base = (*legacy_state(), "off", "off", "off", "off", "legacy")
+    state = base[:length] if length <= len(base) else (*base, "legacy")
 
     with pytest.raises(ValueError):
         restore(state)
@@ -346,9 +346,9 @@ def test_getstate_is_every_field_in_order() -> None:
 
     state = request.__getstate__()
 
-    assert len(state) == 17
+    assert len(state) == 18
     assert state[:13] == legacy_state()
-    assert state[13:] == (PROOF, DISCOVERY, "off", "off")
+    assert state[13:] == (PROOF, DISCOVERY, "off", "off", "legacy")
 
 
 # ---------------------------------------------------------------------------

@@ -144,7 +144,7 @@ def test_parse_entrant_refuses_what_it_cannot_play(spec: str) -> None:
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_classify_outcome_names_a_real_reason(seed: int) -> None:
-    """A replayed game reports one of the seven reasons, never ``"none"``."""
+    """A replayed game reports one of the eight reasons, never ``"none"``."""
     moves = random_playout(seed)
     reason: str = census_script.classify_outcome(moves)
     assert reason in TERMINATION_REASONS
@@ -190,7 +190,7 @@ def test_classify_outcome_refuses_an_illegal_move_list() -> None:
 
 
 def test_census_reports_every_reason_and_sums_to_games() -> None:
-    """All seven reasons appear, zeros included, and they sum to ``games``."""
+    """All eight reasons appear, zeros included, and they sum to ``games``."""
     outcomes = (outcome_of(11), outcome_of(12, result=WHITE_WIN), outcome_of(13))
     report: dict[str, Any] = census_script.census(
         outcomes, seed=99, entrant="random"

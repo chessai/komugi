@@ -8,9 +8,11 @@ client, writer and game-index range.
 
 What a unit test can prove about that, and therefore what is here:
 
-* the knob validates (only 1 or 2), and 1 -- the default -- provably builds no
-  thread at all, which is how "the single-game path is not restructured" stops
-  being a promise and starts being a check;
+* the knob validates (an integer in ``[1, MAX_GAMES_IN_FLIGHT]`` -- 8, the
+  measured knee/flat point of the lanes/throughput curve, KOM-1238), and 1 --
+  the default -- provably builds no thread at all, which is how "the
+  single-game path is not restructured" stops being a promise and starts being
+  a check;
 * the budget split, the slot ids and the lane directory names, including that
   the campaign's reader glob really does find both lanes' rows (the whole
   choice of a *suffixed* directory rather than a new naming scheme rests on
@@ -31,7 +33,6 @@ from __future__ import annotations
 import fnmatch
 import threading
 import time
-from multiprocessing import synchronize
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import Any, Final, cast
@@ -49,6 +50,7 @@ from komugi.selfplay.inference import InferenceConfig, create_slots
 from komugi.selfplay.orchestrate import (
     OrchestratorConfig,
     RunSummary,
+    StopFlag,
     _Incarnation,
     count_rows,
     lane_game_budget,
@@ -137,15 +139,22 @@ def test_games_in_flight_accepts_the_interleaved_setting() -> None:
     assert _selfplay(games_in_flight=2).games_in_flight == 2
 
 
-@pytest.mark.parametrize("lanes", [0, -1, 3, 16])
+@pytest.mark.parametrize("lanes", list(range(1, 9)))
+def test_games_in_flight_accepts_every_measured_lane_count(lanes: int) -> None:
+    """KOM-1238: every count up to the measured cap of 8 ran cleanly."""
+    assert _selfplay(games_in_flight=lanes).games_in_flight == lanes
+
+
+@pytest.mark.parametrize("lanes", [0, -1, 9, 16])
 def test_games_in_flight_rejects_anything_it_has_not_measured(lanes: int) -> None:
     """Loudly, at construction: a silently-clamped knob is a lie about the run.
 
-    Three lanes per process is not "more of the same" -- it is a different
-    point on a latency/memory curve nobody has measured -- and zero lanes is a
-    worker that plays nothing while reporting success.
+    9 lanes per process is not "more of the same" -- it is a different point on
+    a latency/memory curve nobody has measured (KOM-1238's bench stops at 8) --
+    and zero or negative lanes is a worker that plays nothing while reporting
+    success.
     """
-    with pytest.raises(ValueError, match="games_in_flight must be 1 or 2"):
+    with pytest.raises(ValueError, match=r"games_in_flight must be in \[1, 8\]"):
         _selfplay(games_in_flight=lanes)
 
 
@@ -521,21 +530,29 @@ def test_worker_main_refuses_a_lane_count_the_config_did_not_ask_for(
 
 
 class _FakeProcess:
-    """A child that has already exited cleanly, for the monitor to read."""
+    """A child process stand-in: alive exactly while its exitcode is unset.
+
+    `exitcode=None` models a worker that finished playing its games but whose
+    server has not yet been told to stop (what ``run_selfplay``'s monitor loop
+    sees right before it calls ``_teardown``); `exitcode=0` models a child
+    that has already exited cleanly, for the monitor to read directly.
+    """
 
     def __init__(self, name: str, exitcode: int | None) -> None:
         self.name = name
         self.exitcode = exitcode
 
     def is_alive(self) -> bool:
-        """Always dead: this stands in for a process that has been reaped."""
-        return False
+        """Alive iff no exit code has been recorded, exactly like a real Process."""
+        return self.exitcode is None
 
     def join(self, timeout: float | None = None) -> None:
         """Reaping a process that is already gone costs nothing."""
 
     def kill(self) -> None:
-        """SIGKILL against a corpse, which is what ``_teardown`` sends."""
+        """SIGKILL: the process (if still alive) exits, by convention on -9."""
+        if self.exitcode is None:
+            self.exitcode = -9
 
 
 class _FakeEvent:
@@ -581,12 +598,12 @@ def test_run_summary_sums_the_lanes_of_every_worker(
             index=0,
             dirs=dirs,
             segments=[],
-            server=cast(BaseProcess, _FakeProcess("server", None)),
+            servers=(cast(BaseProcess, _FakeProcess("server", None)),),
             workers=[
                 cast(BaseProcess, _FakeProcess("worker-0", 0)),
                 cast(BaseProcess, _FakeProcess("worker-1", 0)),
             ],
-            stop_event=cast(synchronize.Event, _FakeEvent()),
+            stop_event=cast(StopFlag, _FakeEvent()),
             started_at=time.monotonic(),
         )
 

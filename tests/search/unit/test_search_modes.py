@@ -17,6 +17,7 @@ from komugi.search.modes import (
     SearchAlgorithmIdentity,
     search_algorithm_identity,
     validate_search_modes,
+    validate_virtual_loss_batch,
 )
 
 
@@ -30,6 +31,7 @@ from komugi.search.modes import (
         ("interval_v1", "off"),
         ("interval_v1", "root_marshal_v1"),
         ("interval_v1", "root_win_v1"),
+        ("interval_v1", "root_win_v2"),
     ],
 )
 def test_allowed_combinations_validate(proof_mode: str, discovery_mode: str) -> None:
@@ -40,10 +42,12 @@ def test_allowed_combinations_validate(proof_mode: str, discovery_mode: str) -> 
 
 def test_mode_tuples_are_the_published_vocabulary() -> None:
     assert PROOF_MODES == ("off", "interval_v1")
-    assert DISCOVERY_MODES == ("off", "root_marshal_v1", "root_win_v1")
+    assert DISCOVERY_MODES == ("off", "root_marshal_v1", "root_win_v1", "root_win_v2")
 
 
-@pytest.mark.parametrize("discovery_mode", ["root_marshal_v1", "root_win_v1"])
+@pytest.mark.parametrize(
+    "discovery_mode", ["root_marshal_v1", "root_win_v1", "root_win_v2"]
+)
 def test_discovery_requires_the_proof_layer(discovery_mode: str) -> None:
     with pytest.raises(ValueError, match="requires the proof layer"):
         validate_search_modes("off", discovery_mode)
@@ -92,7 +96,9 @@ def test_legacy_identity_is_the_off_off_search() -> None:
     assert LEGACY_IDENTITY == identity
 
 
-@pytest.mark.parametrize("discovery_mode", ["off", "root_marshal_v1", "root_win_v1"])
+@pytest.mark.parametrize(
+    "discovery_mode", ["off", "root_marshal_v1", "root_win_v1", "root_win_v2"]
+)
 def test_proof_identity_is_independent_of_discovery(discovery_mode: str) -> None:
     identity = search_algorithm_identity("interval_v1", discovery_mode)
     assert identity.decision_id == "gumbel_sh_interval_v1"
@@ -106,6 +112,7 @@ def test_proof_identity_is_independent_of_discovery(discovery_mode: str) -> None
         ("interval_v1", "off"),
         ("interval_v1", "root_marshal_v1"),
         ("interval_v1", "root_win_v1"),
+        ("interval_v1", "root_win_v2"),
     ],
 )
 def test_identity_carries_the_modes_it_was_derived_from(
@@ -126,6 +133,22 @@ def test_the_two_discovery_modes_are_distinguishable_identities() -> None:
     assert len({marshal, win}) == 2
 
 
+def test_root_win_v2_is_distinct_and_keeps_the_interval_ids() -> None:
+    """KOM-1321 D6: v2 adds sound evidence, not a new rule, so its decision and
+    target ids are ``root_win_v1``'s; ``discovery_mode`` alone tells them apart."""
+    v1 = search_algorithm_identity("interval_v1", "root_win_v1")
+    v2 = search_algorithm_identity("interval_v1", "root_win_v2")
+    assert (v2.decision_id, v2.target_id) == (
+        "gumbel_sh_interval_v1",
+        "completed_q_proof_support_v1",
+    )
+    assert (v1.decision_id, v1.target_id) == (v2.decision_id, v2.target_id)
+    assert v2.discovery_mode == "root_win_v2"
+    assert v1 != v2
+    assert hash(v1) != hash(v2)
+    assert len({v1, v2}) == 2
+
+
 def test_identity_is_frozen_hashable_and_compares_by_value() -> None:
     identity = search_algorithm_identity("interval_v1", "root_marshal_v1")
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -141,6 +164,50 @@ def test_identity_is_frozen_hashable_and_compares_by_value() -> None:
     )
     assert identity != LEGACY_IDENTITY
     assert len({identity, search_algorithm_identity("interval_v1", "root_marshal_v1")}) == 1
+
+
+# --- T2b: virtual-loss identity tokens (KOM-1224) --------------------------
+
+
+def test_batch_zero_is_the_legacy_identity_under_either_spelling() -> None:
+    """``B = 0`` means "no overlay", whatever ``virtual_loss_scope`` was passed."""
+    assert search_algorithm_identity("off", "off") == LEGACY_IDENTITY
+    assert search_algorithm_identity("off", "off", 0) == LEGACY_IDENTITY
+    assert search_algorithm_identity("off", "off", 0, "full_moves") == LEGACY_IDENTITY
+    assert LEGACY_IDENTITY.virtual_loss_batch == 0
+    assert LEGACY_IDENTITY.virtual_loss_scope == "none"
+
+
+def test_a_nonzero_batch_appends_a_versioned_token_to_both_ids() -> None:
+    """``vl1`` names the rule version; the token differs by scope only."""
+    per_search = search_algorithm_identity("off", "off", 8)
+    assert per_search.decision_id == "gumbel_sh_survivor_v1_vl1b8"
+    assert per_search.target_id == "completed_q_full_legal_v1_vl1b8"
+    assert per_search.virtual_loss_batch == 8
+    assert per_search.virtual_loss_scope == "search"
+
+    run_level = search_algorithm_identity("off", "off", 8, "full_moves")
+    assert run_level.decision_id == "gumbel_sh_survivor_v1_vl1full8"
+    assert run_level.target_id == "completed_q_full_legal_v1_vl1full8"
+
+    proof_on = search_algorithm_identity("interval_v1", "off", 8)
+    assert proof_on.decision_id == "gumbel_sh_interval_v1_vl1b8"
+    assert proof_on.target_id == "completed_q_proof_support_v1_vl1b8"
+
+
+@pytest.mark.parametrize("bad", [1, -2, 2.5, True, "8"])
+def test_an_invalid_virtual_loss_batch_is_refused(bad: Any) -> None:
+    """``1`` is refused too: a batch of one leaf is not a second algorithm."""
+    with pytest.raises(ValueError, match="virtual_loss_batch"):
+        validate_virtual_loss_batch(bad)
+    with pytest.raises(ValueError, match="virtual_loss_batch"):
+        search_algorithm_identity("off", "off", bad)
+
+
+@pytest.mark.parametrize("good", [0, 2, 8, 64])
+def test_a_valid_virtual_loss_batch_constructs(good: int) -> None:
+    validate_virtual_loss_batch(good)
+    search_algorithm_identity("off", "off", good)
 
 
 # --- T3: purity -----------------------------------------------------------

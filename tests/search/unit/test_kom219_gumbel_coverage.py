@@ -247,9 +247,10 @@ class _RootCapture:
 
 def _edge_q(node: gumbel._Node, action: int) -> float:
     """Return the mean backed-up value of `node`'s edge `action`, in its frame."""
-    visits = int(node.child_visits[action])
+    local = node._local[action]
+    visits = int(node.child_visits_c[local])
     assert visits > 0, f"edge {action} was never visited, so it has no Q"
-    return float(node.child_value_sums[action]) / visits
+    return float(node.child_value_sums_c[local]) / visits
 
 
 def _search(
@@ -364,7 +365,7 @@ def test_misleading_interior_capture_is_unvisited(
     )
 
     child = capture.node.children[0]
-    assert int(child.child_visits[_INTERIOR_WIN]) == 0, (
+    assert int(child.child_visits_c[child._local[_INTERIOR_WIN]]) == 0, (
         "the opponent's winning reply was visited; the C2 baseline was written "
         "when it was not"
     )
@@ -395,7 +396,7 @@ def test_late_discovery_keeps_the_losing_survivor(
 
     root = capture.node
     assert result.action == 0
-    assert [int(root.child_visits[a]) for a in (0, 1)] == [192, 64]
+    assert [int(root.child_visits_c[root._local[a]]) for a in (0, 1)] == [192, 64]
     assert _edge_q(root, 0) < _edge_q(root, 1)
     assert float(result.policy_target[1]) == 1.0
     assert result.sims_used == n

@@ -10,6 +10,7 @@ time and mutation is an ``AttributeError`` (both for free from ``dataclasses``
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
@@ -61,6 +62,30 @@ validated against a set literal inline, so the refusal names the whole set an
 operator may choose from.
 """
 
+_ENGINE_RULES_VALUES: Final[tuple[str, ...]] = ("legacy", "ligungi")
+"""The values :attr:`SelfPlayConfig.engine_rules` may take (KOM-1130).
+
+Duplicated from :class:`komugi.engine.rules.RulesProfile` rather than
+imported: that module imports numpy, which this leaf config module does not
+(see the module docstring on the one komugi import it allows), so a config
+that only *names* a rules profile must not pull in anything the profile's own
+module needs to apply it. A caller that actually plays a game converts this
+string with ``RulesProfile(value)``, which raises on anything outside the
+enum -- the two sets drifting apart would be caught there, at the first
+``Game(rules=...)`` construction, not silently accepted here.
+"""
+
+MAX_GAMES_IN_FLIGHT: Final[int] = 8
+"""Ceiling on :attr:`SelfPlayConfig.games_in_flight` (KOM-1238).
+
+The measured knee of the lanes/throughput curve: a GPU self-play bench over 28
+workers at production configs read 109.6/130.2/141.6-143.6/154.5/154.0 rows/s at
+``games_in_flight`` 2/3/4/6/8, with 0 restarts and under 1% drift at every
+point. 6 is where the curve bends and 8 is where it goes flat, and every count
+up to 8 ran cleanly -- so 8 is the measured cap, not a guess, exactly as 2 was
+when KOM-040 b1 first bounded this knob.
+"""
+
 _MAX_SEED_OPENINGS_PROB: Final[float] = 0.5
 """Ceiling on :attr:`SelfPlayConfig.seed_openings_prob` (KOM-254 D2).
 
@@ -95,9 +120,10 @@ class SelfPlayConfig:
             engine compute -- by giving each game its own thread, its own
             segment and its own client, so every doorbell invariant
             (one request in flight per slot, single writer, payload before
-            counter) holds exactly as it does with one game. Only ``1`` or
-            ``2``: three lanes per process is a measurement, not a guess, and
-            nothing has measured it. Ignored (forced to one) by
+            counter) holds exactly as it does with one game. Bounded above by
+            :data:`MAX_GAMES_IN_FLIGHT` (``8``, KOM-1238): a lane count is a
+            measurement, not a guess, and that bound is where the measured
+            rows/s curve goes flat. Ignored (forced to one) by
             :func:`~komugi.selfplay.orchestrate.serial_debug`, whose whole
             claim is one game in one thread.
         book_path: The draft book this run's workers start ~
@@ -306,9 +332,51 @@ class SelfPlayConfig:
             which starts from harvested plateaus is a curriculum rather than
             self-play. A seeded game is never also booked -- the seed draw
             happens first and a seeded game skips the book consult entirely.
+        engine_rules: Which legality/terminal rules (KOM-1129's
+            :class:`~komugi.engine.rules.RulesProfile`) every ``Game`` this
+            run's worker, seed replay and book builder construct is refereed
+            under, named by value (``"legacy"`` or ``"ligungi"``) rather than
+            by the enum itself -- see :data:`_ENGINE_RULES_VALUES` on why.
+            Default ``"legacy"``, which is every campaign this project has
+            trained so far (design PHASE 1, KOM-1130).
+        random_opening_prob: Probability that one unseeded, unbooked game
+            starts with a short random draft prefix (KOM-1292 Phase 2b, wired
+            by KOM-1296), drawn per game on its own stream
+            (:data:`~komugi.selfplay.random_openings.RANDOM_OPENING_DOMAIN`).
+            Prefix plies are not training rows. Finite, in ``[0, 0.5]``;
+            default ``0.0``, so the mechanism lands **inert** and every
+            sub-knob below is accepted and ignored at ``0``.
+        random_opening_uniform_share: Share of random openings whose prefix
+            is uniform block-B placements rather than the raw policy sampled
+            at ``random_opening_temperature``. Finite, in ``[0, 1]``.
+        random_opening_mean_plies: Mean of the exponential the planned prefix
+            length is drawn from. Finite, in ``[1, 50]``.
+        random_opening_max_plies: Cap on the planned prefix length; an
+            ``int`` (not a ``bool``) in ``[1, 60]``.
+        random_opening_temperature: Temperature of a policy prefix's softmax
+            over the network's raw logits. Finite, in ``(0, 10]``.
+        play_temp_draft: Played-move temperature while the mover is drafting
+            (KOM-1298; :class:`~komugi.selfplay.play_temperature.TemperatureSchedule`
+            ``draft``). Finite, in ``[0, 2.0]``; default ``0.0``.
+        play_temp_opening: Played-move temperature at the first post-draft
+            ply (the schedule's ``opening``). Finite, in ``[0, 2.0]``.
+        play_temp_opening_plies: Post-draft plies tempered (the schedule's
+            ``opening_plies``); an ``int`` (not a ``bool``) in ``[0, 400]``.
+        play_temp_halflife: Decay half-life over those plies (the schedule's
+            ``halflife``; ``0`` is constant); an ``int`` (not a ``bool``) in
+            ``[0, 400]``.
+        play_temp_floor: Lower bound of the decay (the schedule's ``floor``).
+            Finite, in ``[0, 2.0]`` and at most ``play_temp_opening``. All five
+            at zero is the off schedule; a schedule that is not off needs
+            ``proof_mode == "interval_v1"``.
+        early_finish_prob: Share of eligible games (unseeded, unbooked, no
+            policy-kind random plan) in which one seat plays a scripted early
+            終 (KOM-1322; :mod:`komugi.selfplay.early_finish`). Finite, in
+            ``[0, 0.25]``; default ``0.0`` (off).
 
     Raises:
-        ValueError: If ``games_in_flight`` is neither 1 nor 2, if
+        ValueError: If ``games_in_flight`` is outside ``[1, MAX_GAMES_IN_FLIGHT]``
+            (``[1, 8]``), if
             ``book_fraction`` is outside ``[0, 1]``, if a positive
             ``book_fraction`` is paired with an empty ``book_path``, if either
             Gumbel scale falls outside ``[1e-6, 1e6]``, if ``min_placements``
@@ -326,7 +394,15 @@ class SelfPlayConfig:
             the mask's own off switch, refused here rather than at the first
             game that would draw from it -- if ``seed_openings_prob`` falls
             outside ``[0, 0.5]``, or if a positive ``seed_openings_prob`` is
-            paired with an empty ``seed_openings_path``.
+            paired with an empty ``seed_openings_path``, or if ``engine_rules``
+            is not one of :data:`_ENGINE_RULES_VALUES`, or if any
+            ``random_opening_*`` knob falls outside its range (checked
+            whatever ``random_opening_prob`` is), or if any ``play_temp_*`` knob
+            falls outside its range, if ``play_temp_floor`` exceeds
+            ``play_temp_opening``, or if a played-move temperature schedule
+            that is not off is paired with a ``proof_mode`` other than
+            ``"interval_v1"`` (checked always), or if ``early_finish_prob``
+            is not finite in ``[0, 0.25]`` (checked always).
     """
 
     workers: int
@@ -374,15 +450,44 @@ class SelfPlayConfig:
     # below exactly as it refuses `book_fraction` without a `book_path`.
     seed_openings_path: str = ""
     seed_openings_prob: float = 0.0
+    # KOM-1130, appended for the same reason every other lever here is: which
+    # legality/terminal rules this run's games are refereed under is a value
+    # every construction before this field existed implicitly chose ("legacy"),
+    # so the field has to land after every caller that already chose it.
+    engine_rules: str = "legacy"
+    # KOM-1224, appended for the same reason every field above it was: the
+    # per-search leaf-batching width is a lever every construction before this
+    # field existed implicitly chose (0, the flag off), so it has to land
+    # after every caller that already made that choice. It names only the
+    # FULL search's width -- fast searches always run B = 0, whatever this
+    # says (see `komugi.selfplay.worker.SelfPlayWorker._gumbel_config`).
+    virtual_loss_batch_full: int = 0
+    # KOM-1296's five, appended for the same reason, and together: one lever
+    # (a share, the prefix's kind mix, its length law, and the policy kind's
+    # temperature). The default share 0.0 makes every sub-knob inert.
+    random_opening_prob: float = 0.0
+    random_opening_uniform_share: float = 0.0
+    random_opening_mean_plies: float = 8.0
+    random_opening_max_plies: int = 40
+    random_opening_temperature: float = 1.0
+    # KOM-1298's five: one TemperatureSchedule, field for field; all zero is off.
+    play_temp_draft: float = 0.0
+    play_temp_opening: float = 0.0
+    play_temp_opening_plies: int = 0
+    play_temp_halflife: int = 0
+    play_temp_floor: float = 0.0
+    # KOM-1322: share of eligible games in which one seat plays a scripted early 終
+    early_finish_prob: float = 0.0
 
     def __post_init__(self) -> None:
         """Reject a lane count nobody has measured, and a book nobody has."""
-        if self.games_in_flight not in (1, 2):
+        if not 1 <= self.games_in_flight <= MAX_GAMES_IN_FLIGHT:
             raise ValueError(
-                f"games_in_flight must be 1 or 2, got {self.games_in_flight!r}: "
-                f"one game per worker is the default, two is the interleaved "
-                f"lane of KOM-040 b1, and more lanes than that would need the "
-                f"measurement that sized this knob in the first place"
+                f"games_in_flight must be in [1, {MAX_GAMES_IN_FLIGHT}], got "
+                f"{self.games_in_flight!r}: more lanes than measured -- the GPU "
+                f"self-play bench (KOM-1238) read {MAX_GAMES_IN_FLIGHT} as the "
+                f"knee/flat point of the rows/s curve, and anything past it is a "
+                f"different point on that curve nobody has measured"
             )
         if not 0.0 <= self.book_fraction <= 1.0:
             # `not <=` rather than `<`/`>` so a NaN fraction is refused here
@@ -529,25 +634,135 @@ class SelfPlayConfig:
                 f"its reason). Give a seed_openings_path, or set "
                 f"seed_openings_prob=0.0"
             )
+        if self.engine_rules not in _ENGINE_RULES_VALUES:
+            raise ValueError(
+                f"engine_rules must be one of {list(_ENGINE_RULES_VALUES)}, got "
+                f"{self.engine_rules!r}: the value names which legality and "
+                f"terminal rules every Game this run's worker, seed replay and "
+                f"book builder construct is refereed under (KOM-1130), and an "
+                f"unknown name is a run whose games nobody can attribute to a "
+                f"rule set"
+            )
+        # KOM-1296: always validated, whatever the share, so a run that flips
+        # the share on later cannot discover a bad sub-knob at its first
+        # random game. The ranges are random_openings.py's own
+        # (draw_random_opening / play_random_opening).
+        for field, value, lo, hi in (
+            ("random_opening_prob", self.random_opening_prob, 0.0, 0.5),
+            (
+                "random_opening_uniform_share",
+                self.random_opening_uniform_share,
+                0.0,
+                1.0,
+            ),
+            ("random_opening_mean_plies", self.random_opening_mean_plies, 1.0, 50.0),
+        ):
+            if not (math.isfinite(value) and lo <= value <= hi):
+                raise ValueError(
+                    f"{field} must be finite and in [{lo}, {hi}], got {value!r}"
+                )
+        max_plies = self.random_opening_max_plies
+        if (
+            isinstance(max_plies, bool)
+            or not isinstance(max_plies, int)
+            or not 1 <= max_plies <= 60
+        ):
+            raise ValueError(
+                f"random_opening_max_plies must be an int in [1, 60], got "
+                f"{max_plies!r}"
+            )
+        temperature = self.random_opening_temperature
+        if not (math.isfinite(temperature) and 0.0 < temperature <= 10.0):
+            raise ValueError(
+                f"random_opening_temperature must be finite and in (0, 10], got "
+                f"{temperature!r}"
+            )
+        # KOM-1298: always validated, whatever the schedule. The bounds are
+        # play_temperature.py's own (MAX_TEMPERATURE, MAX_PLIES), restated
+        # rather than imported: importing that module pulls torch and the
+        # engine in through komugi.selfplay.records.
+        for field, fvalue in (
+            ("play_temp_draft", self.play_temp_draft),
+            ("play_temp_opening", self.play_temp_opening),
+            ("play_temp_floor", self.play_temp_floor),
+        ):
+            if not (math.isfinite(fvalue) and 0.0 <= fvalue <= 2.0):
+                raise ValueError(
+                    f"{field} must be finite and in [0, 2.0], got {fvalue!r}"
+                )
+        for field, ivalue in (
+            ("play_temp_opening_plies", self.play_temp_opening_plies),
+            ("play_temp_halflife", self.play_temp_halflife),
+        ):
+            if (
+                isinstance(ivalue, bool)
+                or not isinstance(ivalue, int)
+                or not 0 <= ivalue <= 400
+            ):
+                raise ValueError(
+                    f"{field} must be an int (not bool) in [0, 400], got "
+                    f"{ivalue!r}"
+                )
+        if self.play_temp_floor > self.play_temp_opening:
+            raise ValueError(
+                f"play_temp_floor ({self.play_temp_floor}) must not exceed "
+                f"play_temp_opening ({self.play_temp_opening})"
+            )
+        # TemperatureSchedule.is_off's rule. Refused here, so it fires at
+        # launch and on unpickle alike (as discovery-needs-interval_v1 does).
+        play_temp_off = self.play_temp_draft == 0.0 and (
+            self.play_temp_opening == 0.0 or self.play_temp_opening_plies == 0
+        )
+        if not play_temp_off and self.proof_mode != "interval_v1":
+            raise ValueError(
+                f"a played-move temperature schedule that is not off needs "
+                f"proof_mode 'interval_v1', got {self.proof_mode!r}: only "
+                f"interval_v1's admissible set keeps a tempered draw off an "
+                f"in-tree proven win (KOM-1297, review S2)"
+            )
+        # KOM-1322. The bound restates MAX_EARLY_FINISH_PROB rather than
+        # importing it: this leaf module imports no numpy-backed module.
+        v = self.early_finish_prob
+        if not (math.isfinite(v) and 0.0 <= v <= 0.25):
+            raise ValueError(
+                f"early_finish_prob must be finite and in [0, 0.25], got {v!r}"
+            )
         # Last, and by the search's own validator rather than a copy of its
         # rules: an unknown mode, or a discovery layer with no proof layer to
         # consume what it backs up, is refused where the run is configured
         # rather than at the first move of a launched campaign.
-        from komugi.search.modes import validate_search_modes
+        from komugi.search.modes import (
+            validate_search_modes,
+            validate_virtual_loss_batch,
+        )
 
         validate_search_modes(self.proof_mode, self.discovery_mode)
+        # Same rule, same validator, as `GumbelConfig.__post_init__` and
+        # `search_algorithm_identity` (KOM-1224 design §5, F15): a batch of
+        # one is not a second algorithm, and a bool/float/str value is
+        # refused rather than silently coerced.
+        validate_virtual_loss_batch(self.virtual_loss_batch_full)
 
     @property
     def search_identity(self) -> SearchAlgorithmIdentity:
         """Return the provenance identity of the search these modes select.
 
         **Derived, never a knob**: the decision rule and the training target are
-        a function of ``(proof_mode, discovery_mode)`` and of nothing else, so a
-        manifest that records this pair always names exactly one algorithm.
+        a function of ``(proof_mode, discovery_mode, virtual_loss_batch_full)``
+        and of nothing else, so a manifest that records this triple always names
+        exactly one algorithm. ``virtual_loss_scope="full_moves"`` (KOM-1224) is
+        what makes this the RUN-level identity -- fast searches always run
+        ``virtual_loss_batch=0``, so a nonzero ``virtual_loss_batch_full`` here
+        names a run whose full moves batch leaves and whose fast moves do not.
         """
         from komugi.search.modes import search_algorithm_identity
 
-        return search_algorithm_identity(self.proof_mode, self.discovery_mode)
+        return search_algorithm_identity(
+            self.proof_mode,
+            self.discovery_mode,
+            self.virtual_loss_batch_full,
+            "full_moves",
+        )
 
     def __getstate__(self) -> tuple[object, ...]:
         """Return every field value, in field order, as a plain tuple.
@@ -561,7 +776,8 @@ class SelfPlayConfig:
         return _config_getstate(self)
 
     def __setstate__(self, state: object) -> None:
-        """Restore from a current (27-field) or legacy (25-, 21- or 19-field) payload.
+        """Restore from a current (40-field) or legacy (39-, 34-, 29-, 28-,
+        27-, 25-, 21- or 19-field) payload.
 
         ``_LEGACY_STATE_FIELDS`` is the field count as of KOM-159, before the
         two search modes were appended; such a payload predates the modes, so it
@@ -569,16 +785,40 @@ class SelfPlayConfig:
         produced by. ``_KOM223_STATE_FIELDS`` is the count after them and before
         KOM-249's four, which are restored at their defaults for the same
         reason: a payload that predates cap adjudication and the drawn draft
-        threshold was produced by a run that had neither. Any OTHER length is
-        refused rather than padded: it is a payload this build cannot interpret,
-        and a silently-defaulted field would be a run whose recorded
-        configuration is not the one it played.
+        threshold was produced by a run that had neither. ``_KOM254_STATE_FIELDS``
+        is the count after KOM-254's seed-openings pair and before KOM-1130's
+        ``engine_rules``, restored as ``"legacy"`` for the same reason: a payload
+        that predates the field was produced by a run refereed under the
+        engine's historical rules, which is the only rule such a run could have
+        played. ``_KOM1224_PRE_STATE_FIELDS`` is the count after ``engine_rules``
+        and before KOM-1224's ``virtual_loss_batch_full``, restored as ``0`` for
+        the same reason: a payload that predates the field was produced by a run
+        that batched no leaves, which ``0`` -- the flag off -- is the honest
+        description of. ``_KOM1296_PRE_STATE_FIELDS`` is the count after
+        ``virtual_loss_batch_full`` and before KOM-1296's five random-opening
+        knobs, restored at their defaults (``0.0, 0.0, 8.0, 40, 1.0``) for the
+        same reason: such a payload was produced by a run with no random
+        openings. Every older arm pads those five too.
+        ``_KOM1298_PRE_STATE_FIELDS`` (34) is the count after the
+        random-opening knobs and before KOM-1298's five ``play_temp_*`` knobs,
+        restored as all zero (``0.0, 0.0, 0, 0, 0.0``, the off schedule) for
+        the same reason: such a payload was produced by a run that played
+        every searched move untempered. Every older arm pads those five too.
+        ``_KOM1322_PRE_STATE_FIELDS`` (39) is the count after the
+        ``play_temp_*`` knobs and before KOM-1322's ``early_finish_prob``,
+        restored as ``0.0`` for the same reason: such a payload was produced
+        by a run with no scripted early finishes. Every older arm pads it too,
+        and the current arm is 40 fields. Any OTHER length is
+        refused rather than padded: it is a
+        payload this build cannot interpret, and a silently-defaulted field
+        would be a run whose recorded configuration is not the one it played.
 
         Raises:
             ValueError: If *state* is not a tuple, or is a tuple of any length
-                other than 27, 25, 21 or 19, or if the restored modes are not a
-                pair the search can run (the same validation ``__post_init__``
-                applies).
+                other than 40, 39, 34, 29, 28, 27, 25, 21 or 19, or if the restored
+                modes are not a pair the search can run, or the restored
+                played-move temperature knobs are refused (the same validation
+                ``__post_init__`` applies).
         """
         _config_setstate(self, state)
 
@@ -611,7 +851,59 @@ payload was produced by a run with no seed openings -- restored as
 actually played.
 """
 
-_CURRENT_STATE_FIELDS: Final[int] = 27
+_KOM254_STATE_FIELDS: Final[int] = 27
+"""Field count as of KOM-254: the seed-openings pair in, ``engine_rules`` not yet.
+
+The fourth frozen literal, by the same rule: a parent running KOM-254-era code
+pickles a 27-field payload into a worker respawned on this code, and that
+payload was produced by a run refereed under the engine's historical rules --
+restored as ``engine_rules="legacy"``, the only rule such a run could have
+played.
+"""
+
+_KOM1224_PRE_STATE_FIELDS: Final[int] = 28
+"""Field count as of pre-KOM-1224: ``engine_rules`` in, ``virtual_loss_batch_full``
+not yet.
+
+The fifth frozen literal, by the same rule: a parent running pre-KOM-1224 code
+pickles a 28-field payload into a worker respawned on this code, and that
+payload was produced by a run that batched no leaves -- restored as
+``virtual_loss_batch_full=0``, the only width such a run could have played.
+"""
+
+_KOM1296_PRE_STATE_FIELDS: Final[int] = 29
+"""Field count as of pre-KOM-1296: the field count after
+``virtual_loss_batch_full``, before the random-opening knobs.
+
+The sixth frozen literal, by the same rule: a parent running pre-KOM-1296 code
+pickles a 29-field payload into a worker respawned on this code, and that
+payload was produced by a run with no random openings -- restored as
+``random_opening_prob=0.0`` with the sub-knobs at their defaults (``0.0, 8.0,
+40, 1.0``), the configuration it actually played.
+"""
+
+_KOM1298_PRE_STATE_FIELDS: Final[int] = 34
+"""Field count as of pre-KOM-1298: the random-opening knobs in, the played-move
+temperature knobs not yet.
+
+The seventh frozen literal, by the same rule: a parent running pre-KOM-1298 code
+pickles a 34-field payload into a worker respawned on this code, and that
+payload was produced by a run that played every searched move untempered --
+restored as ``play_temp_*`` all zero (``0.0, 0.0, 0, 0, 0.0``), the off
+schedule, the configuration it actually played.
+"""
+
+_KOM1322_PRE_STATE_FIELDS: Final[int] = 39
+"""Field count as of pre-KOM-1322: the played-move temperature knobs in,
+``early_finish_prob`` not yet.
+
+The eighth frozen literal, by the same rule: a parent running pre-KOM-1322 code
+pickles a 39-field payload into a worker respawned on this code, and that
+payload was produced by a run with no scripted early finishes -- restored as
+``early_finish_prob=0.0``, the configuration it actually played.
+"""
+
+_CURRENT_STATE_FIELDS: Final[int] = 40
 
 
 def _config_getstate(config: SelfPlayConfig) -> tuple[object, ...]:
@@ -636,18 +928,42 @@ def _config_setstate(config: SelfPlayConfig, state: object) -> None:
     # produced by: a parent that predates a field ran without it.
     if len(state) == _LEGACY_STATE_FIELDS:
         values: tuple[object, ...] = (
-            *state, "off", "off", "off", 0.8, 8, 0, "", 0.0,
+            *state, "off", "off", "off", 0.8, 8, 0, "", 0.0, "legacy", 0,
+            0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0,
         )
     elif len(state) == _KOM223_STATE_FIELDS:
-        values = (*state, "off", 0.8, 8, 0, "", 0.0)
+        values = (
+            *state, "off", 0.8, 8, 0, "", 0.0, "legacy", 0,
+            0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0,
+        )
     elif len(state) == _KOM249_STATE_FIELDS:
-        values = (*state, "", 0.0)
+        values = (
+            *state, "", 0.0, "legacy", 0, 0.0, 0.0, 8.0, 40, 1.0,
+            0.0, 0.0, 0, 0, 0.0, 0.0,
+        )
+    elif len(state) == _KOM254_STATE_FIELDS:
+        values = (
+            *state, "legacy", 0, 0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0,
+            0.0,
+        )
+    elif len(state) == _KOM1224_PRE_STATE_FIELDS:
+        values = (*state, 0, 0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0)
+    elif len(state) == _KOM1296_PRE_STATE_FIELDS:
+        values = (*state, 0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0)
+    elif len(state) == _KOM1298_PRE_STATE_FIELDS:
+        values = (*state, 0.0, 0.0, 0, 0, 0.0, 0.0)
+    elif len(state) == _KOM1322_PRE_STATE_FIELDS:
+        values = (*state, 0.0)
     elif len(state) == _CURRENT_STATE_FIELDS:
         values = state
     else:
         raise ValueError(
             f"SelfPlayConfig.__setstate__ expects {_CURRENT_STATE_FIELDS} "
-            f"field values (or the legacy {_KOM249_STATE_FIELDS}, "
+            f"field values (or the legacy {_KOM1322_PRE_STATE_FIELDS}, "
+            f"{_KOM1298_PRE_STATE_FIELDS}, "
+            f"{_KOM1296_PRE_STATE_FIELDS}, "
+            f"{_KOM1224_PRE_STATE_FIELDS}, "
+            f"{_KOM254_STATE_FIELDS}, {_KOM249_STATE_FIELDS}, "
             f"{_KOM223_STATE_FIELDS} or {_LEGACY_STATE_FIELDS}), got "
             f"{len(state)}"
         )

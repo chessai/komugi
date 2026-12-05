@@ -251,6 +251,41 @@ def exploding_factory() -> TinyNet:
     )
 
 
+EXPLODING_SHARD_ENV: Final[str] = "KOMUGI_TEST_EXPLODING_SHARD_PREFIX"
+"""Env var naming which shard's server :func:`shard_exploding_factory` kills.
+
+A factory takes no arguments (design D2's module-level-callable contract), so
+there is no other way to tell ONE shard among several to die: the value is a
+process-name prefix (e.g. ``"komugi-server-1-"``), and every server reads its
+own :func:`multiprocessing.current_process` name to decide whether it is the
+one. Children inherit the parent's environment at spawn, so setting this
+before the run starts reaches every shard's process (KOM-1233 U3).
+"""
+
+
+def shard_exploding_factory() -> TinyNet:
+    """Die only in the shard server named by :data:`EXPLODING_SHARD_ENV`.
+
+    Every other shard's server builds a normal :class:`TinyNet` and keeps
+    running -- the scenario this exists for is a SINGLE shard's death among
+    several healthy ones, which is the case :func:`exploding_factory` cannot
+    express because it has no shard to be selective about.
+    """
+    import multiprocessing
+
+    prefix = os.environ.get(EXPLODING_SHARD_ENV)
+    if not prefix:
+        raise RuntimeError(f"{EXPLODING_SHARD_ENV} is unset")
+    if multiprocessing.current_process().name.startswith(prefix):
+        raise RuntimeError(
+            "stub model factory refuses to build (KOM-1233: simulated death "
+            "of one inference server shard)"
+        )
+    model = TinyNet()
+    model.eval()
+    return model
+
+
 def always_hanging_factory() -> HangingNet:
     """A factory whose every incarnation wedges -- restarts can never converge."""
     model = HangingNet()
