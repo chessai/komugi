@@ -33,6 +33,7 @@ from __future__ import annotations
 # modules first); tests/test_import_time_environ.py holds that line.
 import importlib.util
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final, cast
@@ -42,13 +43,24 @@ import numpy.typing as npt
 import pytest
 
 from komugi.engine.action_encoding import ACTION_SIZE
-from komugi.engine.cyboard import board_from_fen, board_to_fen, make_code
+from komugi.engine.cyboard import Board, board_to_fen, make_code
 from komugi.engine import fen as fen_module
 from komugi.engine.fen import ADVANCED_POSITION
 from komugi.engine.game import Game
 from komugi.search.tactical import TacticalProvider
 from komugi.selfplay.adapter import GameState
 from komugi.selfplay.tactical import GameMarshalCaptureProvider
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _advanced_start_mode() -> Iterator[None]:
+    """Run this module's tests from the advanced start position, then restore the class-level mode."""
+    previous = Game._START_MODE  # noqa: SLF001
+    Game.set_start_mode("advanced")
+    try:
+        yield
+    finally:
+        Game.set_start_mode(previous)
 
 # ---------------------------------------------------------------------------
 # Borrowed fixtures
@@ -451,3 +463,223 @@ def test_a_buried_enemy_marshal_is_a_candidate(monkeypatch: pytest.MonkeyPatch) 
     for action in candidates:
         assert bool(mask[action]) and 0 <= action < _A0_WIDTH
 
+
+
+# ---------------------------------------------------------------------------
+# T6 -- the KOM-1137 short-circuit (design 6.11, ticket deviation R1)
+# ---------------------------------------------------------------------------
+
+import komugi.selfplay.tactical as _tactical_module  # noqa: E402
+from komugi.engine.cyengine import in_check  # noqa: E402
+from komugi.engine.cymovegen import generate_all_moves  # noqa: E402
+from komugi.engine.action_encoding import encode_cython_move  # noqa: E402
+from komugi.engine.rules import RulesProfile  # noqa: E402
+
+
+import komugi.engine.fen as _fen_module
+from komugi.engine.cyboard import board_from_fen as _checked_board_from_fen
+
+
+def board_from_fen(fen: str) -> Board:
+    """Parse `fen` with the consistency half of ``validate_fen`` switched off.
+
+    The public ``parse_fen`` refuses inconsistent states (two Marshals, a
+    Marshal under another piece, a Marshal in hand after the draft). These
+    tests build such positions on purpose, to pin the engine's own refusals
+    and legality, so the check is bypassed for this parse only and restored
+    afterwards. The syntax checks still run.
+    """
+    original = getattr(_fen_module, "_inconsistent_state")
+    setattr(_fen_module, "_inconsistent_state", lambda *args, **kwargs: {"ok": True})
+    try:
+        return _checked_board_from_fen(fen)
+    finally:
+        setattr(_fen_module, "_inconsistent_state", original)
+
+_T6_SEED: Final[int] = 20261115
+_T6_GAMES: Final[int] = 6
+_T6_MAX_PLIES: Final[int] = 220
+
+
+def _unshortened(
+    state: GameState, legal_mask: npt.NDArray[np.bool_]
+) -> tuple[int, ...]:
+    """The provider body before KOM-1137: one full movegen pass, no pre-check."""
+    candidates: set[int] = set()
+    for record in generate_all_moves(state.game._board):
+        if int(record["move_type"]) != 2:
+            continue
+        if not any(int(ti) == _MARSHAL for ti, _tier in record["captured"]):
+            continue
+        action_id = int(encode_cython_move(record))
+        if 0 <= action_id < _A0_WIDTH and bool(legal_mask[action_id]):
+            candidates.add(action_id)
+    return tuple(sorted(candidates))
+
+
+def _raising_movegen(*_args: object, **_kwargs: object) -> list[Any]:
+    raise AssertionError("generate_all_moves was called on a short-circuit position")
+
+
+def _is_drafting(state: GameState) -> bool:
+    board = state.game._board
+    return bool(board.draft_w or board.draft_b)
+
+
+def test_unattacked_marshal_short_circuits_without_movegen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC1: O's top marshal unattacked -> () and generate_all_moves never runs."""
+    provider = GameMarshalCaptureProvider()
+    # Ply 47 of the KOM-215 anchor game: white to move, black's 帥 a tower top.
+    state = _state(PLY47_FEN)
+    board = state.game._board
+    assert _marshal_count(state, 1 - board.turn) == 1
+    assert not in_check(board, 1 - board.turn), "fixture rot: O is attacked"
+    mask = state.legal_mask()
+    assert _unshortened(state, mask) == ()
+    monkeypatch.setattr(_tactical_module, "generate_all_moves", _raising_movegen)
+    assert provider.candidate_actions(state, mask) == ()
+
+
+def test_existing_fixtures_take_the_full_path_and_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC2: the KOM-215 and buried-marshal fixtures equal the unshortened provider.
+
+    The ply-48 position attacks a top marshal; the buried fixture hides one
+    (R1). Neither may short-circuit, so the raising movegen must NOT be needed
+    for them to be checked -- we count real calls instead.
+    """
+    provider = GameMarshalCaptureProvider()
+    kom215 = _state(PLY47_FEN)
+    kom215.play(HISTORICAL_WHITE_MOVE)
+    buried = GameState(Game(board_from_fen(BURIED_FEN)), 0.0)
+    for state in (kom215, buried):
+        mask = state.legal_mask()
+        expected = _unshortened(state, mask)
+        assert expected, "fixture rot: no marshal capture"
+        calls: list[int] = []
+        real = generate_all_moves
+
+        def counting(board: Any, *a: Any, _calls: list[int] = calls) -> Any:
+            _calls.append(1)
+            return real(board, *a)
+
+        monkeypatch.setattr(_tactical_module, "generate_all_moves", counting)
+        assert provider.candidate_actions(state, mask) == expected
+        assert calls, "the full path was skipped on a capturable position"
+        monkeypatch.setattr(_tactical_module, "generate_all_moves", real)
+
+
+@pytest.mark.parametrize("rules", [RulesProfile.LEGACY, RulesProfile.LIGUNGI])
+def test_first_play_phase_ply_matches_unshortened(rules: RulesProfile) -> None:
+    """AC2 fixture l: the first play-phase ply after a random draft."""
+    provider = GameMarshalCaptureProvider()
+    rng = np.random.default_rng(_T6_SEED)
+    reached = 0
+    for _game in range(_T6_GAMES):
+        state = GameState(Game(rules=rules), 0.0)
+        for _ply in range(_T6_MAX_PLIES):
+            if state.is_terminal():
+                break
+            mask = state.legal_mask()
+            if not _is_drafting(state):
+                assert provider.candidate_actions(state, mask) == _unshortened(
+                    state, mask
+                )
+                reached += 1
+                break
+            state.play(int(rng.choice(np.nonzero(mask)[0])))
+    assert reached > 0, "no playout left the draft"
+
+
+@pytest.mark.parametrize(
+    ("rules", "start_fen"),
+    [
+        (RulesProfile.LEGACY, ADVANCED_POSITION),
+        (RulesProfile.LIGUNGI, ADVANCED_POSITION),
+        (RulesProfile.LEGACY, None),
+        (RulesProfile.LIGUNGI, None),
+    ],
+)
+def test_corpus_output_equals_unshortened(
+    rules: RulesProfile, start_fen: str | None
+) -> None:
+    """AC3: over seeded playouts every answer is byte-identical to the old body.
+
+    Floors on both branches keep it non-vacuous: positions that short-circuit
+    and positions that take the full path (attacked marshal) must both occur
+    under LEGACY, where marshal captures are reachable.
+    """
+    provider = GameMarshalCaptureProvider()
+    rng = np.random.default_rng(_T6_SEED)
+    short = 0
+    full = 0
+    non_empty = 0
+    for _game in range(_T6_GAMES):
+        board = board_from_fen(start_fen) if start_fen is not None else None
+        game = Game(board, rules=rules) if board is not None else Game(rules=rules)
+        state = GameState(game, 0.0)
+        for _ply in range(_T6_MAX_PLIES):
+            if state.is_terminal():
+                break
+            mask = state.legal_mask()
+            legal = np.nonzero(mask)[0]
+            if legal.size == 0:
+                break
+            got = provider.candidate_actions(state, mask)
+            expected = _unshortened(state, mask)
+            assert got == expected
+            assert np.asarray(got, dtype=np.int64).tobytes() == np.asarray(
+                expected, dtype=np.int64
+            ).tobytes()
+            if _tactical_module._enemy_marshal_unattacked_top(state.game._board):
+                short += 1
+            else:
+                full += 1
+            non_empty += bool(expected)
+            state.play(int(rng.choice(legal)))
+    assert short > 0, "no position short-circuited"
+    if rules is RulesProfile.LEGACY:
+        assert full > 0 and non_empty > 0, (
+            f"vacuous corpus: full={full} non_empty={non_empty}"
+        )
+
+
+def test_multiple_enemy_marshals_take_the_full_path() -> None:
+    """R1 extension: two O marshals (FEN-only) -> never short-circuit.
+
+    ``in_check`` reads only the first marshal it meets, so the pre-check must
+    refuse rather than certify the second one unattacked.
+    """
+    fen = "9/9/9/9/4|m:s||F:M|3/9/9/9/9 -/- w 3 - 10"
+    board = board_from_fen(fen)
+    cells = np.asarray(board.cells_arr)
+    # Put a second black marshal on an empty top square, far from everything.
+    cells[0, 0, 0] = make_code(0, 1)
+    assert not _tactical_module._enemy_marshal_unattacked_top(board)
+
+
+# Review finding F1 (docs/reviews/2026-11-15-kom1137-review.md, gungi-io-bot):
+# white to move; a LEGACY-reach archer attack on the black marshal that LIGUNGI
+# reach (rule 2, archer blocking) does not see. The pre-check must use LEGACY
+# reach: a LIGUNGI-reach pre-check would answer () here under the LEGACY profile
+# while the unshortened body returns the archer capture.
+LEGACY_ONLY_ARCHER_ATTACK_FEN: Final[str] = (
+    "2A3a1S/2G6/s3FW1S1/J8/1|G:W|3Am1t/1ak1S1|a:c:k|2/5a2A/3|C:A||g:A|4/5A1iW "
+    "M1G1I1J2W2N3R2S2F2D4C1A2K1T1/m1g1i1j2w2n3r2s2f2d4c1a2k1t1 w 3 - 1"
+)
+
+
+def test_pre_check_uses_legacy_reach() -> None:
+    """F1: a capture only LEGACY archer reach sees still reaches the caller."""
+    board = board_from_fen(LEGACY_ONLY_ARCHER_ATTACK_FEN)
+    assert in_check(board, 1) and not in_check(board, 1, 1), "fixture rot: reach split"
+    state = GameState(Game(board_from_fen(LEGACY_ONLY_ARCHER_ATTACK_FEN)), 0.0)
+    # A fuzz board (the white marshal is still in hand), so Game's legal mask is
+    # empty: the pre-check is exercised against an all-True mask, as in review.
+    mask = np.ones(ACTION_SIZE, dtype=np.bool_)
+    expected = _unshortened(state, mask)
+    assert expected, "fixture rot: no LEGACY marshal capture"
+    assert GameMarshalCaptureProvider().candidate_actions(state, mask) == expected

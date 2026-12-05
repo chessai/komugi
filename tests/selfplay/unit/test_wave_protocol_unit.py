@@ -785,6 +785,31 @@ def test_validate_wave_fit_names_both_configs_when_the_wave_is_too_narrow() -> N
         validate_wave_fit(selfplay, _config(max_wave=16, max_batch=64))
 
 
+def test_validate_wave_fit_enforces_the_virtual_loss_wave_width_bound() -> None:
+    """KOM-1224 unit 3: a flag-on full search needs a wave wide enough to
+    carry its own bound, or the server crashes a worker mid-run (design §6).
+
+    ``max_wave_width(32, 256, 8) == 64`` (design §6 table), so ``B = 8`` needs
+    ``max_wave >= 64``.
+    """
+    selfplay = SelfPlayConfig(
+        workers=1,
+        process_batch_size=1,
+        gumbel_m_full=32,
+        gumbel_n_full=256,
+        gumbel_m_fast=8,
+        virtual_loss_batch_full=8,
+    )
+    # max_wave<=1: waves would silently fall back to the sequential path.
+    with pytest.raises(ValueError, match="virtual_loss_batch_full=8"):
+        validate_wave_fit(selfplay, _config(max_wave=1))
+    # Waves on but narrower than the bound: refused, naming the required value.
+    with pytest.raises(ValueError, match="64"):
+        validate_wave_fit(selfplay, _config(max_wave=32, max_batch=64))
+    # Exactly at the bound: accepted.
+    validate_wave_fit(selfplay, _config(max_wave=64, max_batch=64))
+
+
 def test_admission_counts_rows_not_tickets(  # b2 union review F2 / mutant M5
 ) -> None:
     """W4: the ceiling bounds ROWS admitted, not tickets.

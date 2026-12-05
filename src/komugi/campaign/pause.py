@@ -73,16 +73,31 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from komugi.campaign.pinned import MUTE_DEFAULTS, TRIPWIRES, UNMUTABLE, mute_length
+from komugi.campaign.pinned import (
+    MUTE_DEFAULTS,
+    SWAP_STALLED,
+    TRIPWIRES,
+    UNMUTABLE,
+    mute_length,
+)
 
 PAUSE_NAME: Final[str] = "PAUSED"
 ACK_NAME: Final[str] = "ACK"
 MUTES_DIRNAME: Final[str] = "mutes"
+STOP_NAME: Final[str] = "STOP"
+"""An operator-planted file asking the trainer thread to stop at a safe point.
+
+Not part of the startup-state table above: a ``STOP`` beside a fresh root
+changes nothing about ``RUNNING``/``PAUSED``/``ACKED``, and :func:`stop_requested`
+is read by the bucket loop's own safe-stop point (U6b), never by
+:func:`apply_startup_state`.
+"""
 
 TRIPWIRE_CLASS: Final[str] = "tripwire"
 CRASH_CLASS: Final[str] = "crash"
@@ -151,6 +166,103 @@ class CampaignPaused(RuntimeError):
         super().__init__(reason)
         self.results: tuple[object, ...] = tuple(results)
         self.reason = reason
+
+
+class DeferredPause:
+    """A crash pause offered from any thread, applied only by the owner.
+
+    The bucket loop's monitor thread learns of a self-play crash on its own
+    thread, but only the trainer thread -- this object's *owner*, fixed at
+    construction -- may ever touch the filesystem's single ``PAUSED`` writer
+    (U6b §9.1). ``DeferredPause`` is the queue between the two: any thread may
+    :meth:`offer` a record, and only the owner may :meth:`apply` or
+    :meth:`discard` it.
+
+    First-offer-wins rather than last-offer-wins or most-severe-wins, left
+    open by the contract: the first crash observed is the one whose cause is
+    freshest, and a later offer arriving after the campaign is already
+    stopping tells the operator nothing a second marker would improve.
+    """
+
+    def __init__(self) -> None:
+        self._owner = threading.get_ident()
+        self._lock = threading.Lock()
+        self._pending: PauseRecord | None = None
+
+    @property
+    def pending(self) -> PauseRecord | None:
+        """Return the offer waiting to be applied or discarded, if any."""
+        with self._lock:
+            return self._pending
+
+    def offer(self, record: PauseRecord) -> bool:
+        """Offer `record` for a later :meth:`apply`. Return whether it was taken.
+
+        Callable from any thread. The first offer wins: once one is pending,
+        every later offer returns ``False`` and changes nothing.
+
+        Raises:
+            ValueError: `record.pause_class` is not :data:`CRASH_CLASS`. Only a
+                crash is ever deferred; a tripwire pause is applied at once, at
+                the boundary that found it.
+        """
+        if record.pause_class != CRASH_CLASS:
+            raise ValueError(
+                f"DeferredPause only defers class {CRASH_CLASS!r} records, got "
+                f"{record.pause_class!r}"
+            )
+        with self._lock:
+            if self._pending is not None:
+                return False
+            self._pending = record
+            return True
+
+    def apply(self, root: str | os.PathLike[str], results: Sequence[object]) -> None:
+        """Write and raise the pending offer, if there is one.
+
+        Owner thread only. A no-op when nothing is pending. Otherwise it calls
+        :func:`write_pause` -- so the marker is on disk even if the caller's
+        process dies on the next line -- and only then raises
+        :class:`CampaignPaused`.
+
+        Raises:
+            RuntimeError: Called from any thread but the owner.
+            CampaignPaused: An offer was pending and has now been written.
+        """
+        if threading.get_ident() != self._owner:
+            raise RuntimeError(
+                "DeferredPause.apply must run on the thread that constructed it"
+            )
+        with self._lock:
+            record = self._pending
+            self._pending = None
+        if record is None:
+            return
+        write_pause(root, record)
+        raise CampaignPaused(
+            results,
+            f"campaign paused at iteration {record.paused_at_iteration} on "
+            f"{record.tripwire!r}: {record.detail}",
+        )
+
+    def discard(self) -> PauseRecord | None:
+        """Drop the pending offer, if any, and return it.
+
+        Owner thread only. Used when a tripwire pause at the same boundary
+        already claimed the marker (U6b §9.1): the crash record must not
+        overwrite it, but it must not sit here forever either.
+
+        Raises:
+            RuntimeError: Called from any thread but the owner.
+        """
+        if threading.get_ident() != self._owner:
+            raise RuntimeError(
+                "DeferredPause.discard must run on the thread that constructed it"
+            )
+        with self._lock:
+            record = self._pending
+            self._pending = None
+        return record
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +345,33 @@ def ack_path(root: str | os.PathLike[str]) -> Path:
 def mutes_dir(root: str | os.PathLike[str]) -> Path:
     """Return ``<root>/mutes``, whether or not it exists."""
     return Path(root) / MUTES_DIRNAME
+
+
+def stop_path(root: str | os.PathLike[str]) -> Path:
+    """Return ``<root>/STOP``, whether or not it exists."""
+    return Path(root) / STOP_NAME
+
+
+def stop_requested(root: str | os.PathLike[str]) -> bool:
+    """Return whether an operator has planted ``<root>/STOP``."""
+    return stop_path(root).is_file()
+
+
+def consume_stop(root: str | os.PathLike[str], at_iteration: int) -> Path:
+    """Claim ``<root>/STOP`` for the safe stop at `at_iteration` and return its archive path.
+
+    ``STOP`` -> ``STOP.<at_iteration>.consumed``, then the root is ``fsync``ed so
+    the claim survives a crash right after it, the same durability
+    :func:`apply_startup_state` gives its own archived markers.
+
+    Raises:
+        FileNotFoundError: `at_iteration`'s stop was already consumed, or there
+            never was a ``STOP`` to consume.
+    """
+    consumed = Path(root) / f"{STOP_NAME}.{at_iteration}.consumed"
+    os.replace(stop_path(root), consumed)
+    _fsync_directory(Path(root))
+    return consumed
 
 
 def _fsync_directory(directory: Path) -> None:
@@ -517,6 +656,19 @@ def _unacked_message(root: Path, pause: PauseRecord, ack_file: Path) -> str:
             f'{{"acked_iteration": {pause.paused_at_iteration}, "tripwire": '
             f'"{pause.tripwire}"}} beside the still-present PAUSED file; the '
             f"loop does the rest"
+        )
+    if pause.tripwire == SWAP_STALLED:
+        # Unlike every other unmutable tripwire, nothing here is suspect: the
+        # trained checkpoint and its EMA are sound, only a self-play server
+        # failed to load the publish. So the recovery is not the rollback
+        # recipe below -- it is a bare relaunch, which respawns every server
+        # and lets it load the newest EMA fresh at spawn.
+        return (
+            f"{head} The trained checkpoint is sound: only the self-play "
+            f"servers failed to load the published EMA, so there is nothing "
+            f"to roll back. To resume, stop the campaign, rm {pause_path(root)}, "
+            f"and relaunch -- every server is respawned and loads the newest "
+            f"EMA at spawn, and no rollback is needed"
         )
     step = (
         f"{pause.written_at_step:0{_STEP_DIGITS}d}"

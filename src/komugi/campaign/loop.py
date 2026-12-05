@@ -103,13 +103,17 @@ learning slowly rather than like it was broken.
 from __future__ import annotations
 
 import bisect
+import ctypes
+import ctypes.util
 import dataclasses
 import json
+import math
 import os
 import shutil
 import time
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
@@ -161,6 +165,7 @@ from komugi.campaign.telemetry import (
 )
 from komugi.config import SelfPlayConfig
 from komugi.engine.game import Game
+from komugi.engine.rules import RulesProfile
 from komugi.net import KomugiNet
 from komugi.selfplay.adapter import GameState
 from komugi.selfplay.book import (
@@ -369,6 +374,18 @@ present only when it is interesting is a key whose absence means both "off"
 and "this campaign predates the field".
 """
 
+SEARCH_VLOSS_BATCH_FULL: Final[str] = "search_vloss_batch_full"
+"""KOM-1224's full-search leaf-batching width, emitted only when nonzero.
+
+Unlike :data:`SEARCH_PROOF_ON`/:data:`SEARCH_DISCOVERY_ON` above, this key is
+OMITTED on every flag-off iteration, so a flag-off journal row is
+byte-identical to one written before the field existed. A reader treats
+absence as ``0``, which is what every pre-KOM-1224 iteration actually ran --
+the same "interesting value only" rule :data:`WINDOW_FLOOR` follows, and for
+the same reason: the field's own absence must not collide with the field's
+off value.
+"""
+
 RECIPE_P0B: Final[str] = "p0b"
 RECIPE_MLH: Final[str] = "mlh"
 RECIPE_MLH4: Final[str] = "mlh4"
@@ -504,13 +521,25 @@ class CampaignConfig:
             (:data:`WINDOW_FLOOR`) so a reader can tell which iterations
             trained under it. For excluding iterations that predate a shape or
             schema change from the window without starting a new root.
+        mirror_augment_prob: KOM-1310's (KOM-1292 2a). The per-batch
+            probability that the trainer mirrors a batch (KOM-1294's hook),
+            forwarded to both ``StepConfig`` builders. ``0.0`` -- the default
+            -- is today's behaviour: the trainer never mirrors.
+        surprise_alpha: KOM-1317's (KOM-1292 4h). The policy-surprise
+            weighting strength (per-row weight ``clip(1 + alpha * policy_kl,
+            1, surprise_max_weight)``), forwarded to both ``StepConfig``
+            builders. ``0.0`` -- the default -- is today's behaviour: every
+            row weighs 1.
 
     Raises:
         ValueError: On a non-positive count, a negative seed, an empty root, a
             device outside :data:`DEVICES`, a ``fast_policy_weight``,
             ``cap_row_value_weight`` or ``mlh_cap_row_weight`` outside
             ``[0, 1]``, a ``loss_recipe`` that is not a known recipe name, or a
-            ``window_floor`` that is negative or a ``bool``.
+            ``window_floor`` that is negative or a ``bool``, or a
+            ``mirror_augment_prob`` outside ``[0, 1]`` or a ``bool``, or a
+            ``surprise_alpha`` that is not finite, outside ``[0, 10]`` or a
+            ``bool``.
     """
 
     iterations: int
@@ -537,6 +566,16 @@ class CampaignConfig:
     # at construction time -- so the check lives at the window's construction
     # (`campaign_window_refs`), where both numbers are in hand.
     window_floor: int | None = None
+    # KOM-1310's, appended for the same reason `window_floor` was: every
+    # existing positional construction stays valid. Validated here as well as
+    # in StepConfig, so an out-of-range probability is refused before anything
+    # is spawned.
+    mirror_augment_prob: float = 0.0
+    # KOM-1317's, appended for the same reason `mirror_augment_prob` was:
+    # every existing positional construction stays valid. Validated here as
+    # well as in StepConfig, so a bad strength is refused before anything is
+    # spawned.
+    surprise_alpha: float = 0.0
 
     def __post_init__(self) -> None:
         """Reject a campaign that could not run, before it spawns anything."""
@@ -602,6 +641,31 @@ class CampaignConfig:
             # what a caller who wrote `window_floor=True` meant (KOM-1114b).
             raise ValueError(
                 f"window_floor must be >= 0, got {self.window_floor!r}"
+            )
+        if isinstance(self.mirror_augment_prob, bool):
+            # Refused by type: a bool would pass the range check as 0 or 1,
+            # and the run meta stores the value as passed (KOM-1294 review).
+            raise ValueError(
+                f"mirror_augment_prob must be a float, got "
+                f"{self.mirror_augment_prob!r}"
+            )
+        if not 0.0 <= self.mirror_augment_prob <= 1.0:
+            # Same `not <=` form as the head-weight arms: NaN is refused.
+            raise ValueError(
+                f"mirror_augment_prob must be in [0, 1], got "
+                f"{self.mirror_augment_prob!r}"
+            )
+        if isinstance(self.surprise_alpha, bool):
+            # Refused by type, for the reason `mirror_augment_prob` is.
+            raise ValueError(
+                f"surprise_alpha must be a float, got {self.surprise_alpha!r}"
+            )
+        if not (
+            math.isfinite(self.surprise_alpha) and 0.0 <= self.surprise_alpha <= 10.0
+        ):
+            raise ValueError(
+                f"surprise_alpha must be finite and in [0, 10], got "
+                f"{self.surprise_alpha!r}"
             )
 
 
@@ -940,18 +1004,25 @@ def shard_root(root: str | os.PathLike[str], iteration: int) -> Path:
 
 
 def search_profile_extras(selfplay: SelfPlayConfig) -> dict[str, float]:
-    """Return the two search-layer flags iteration records carry (KOM-225).
+    """Return the search-layer flags iteration records carry (KOM-225, KOM-1224).
 
-    A function rather than two lines inside :func:`_close_iteration` so the
+    A function rather than a few lines inside :func:`_close_iteration` so the
     mapping from modes to floats is testable without standing up an iteration:
     the values are ``1.0``/``0.0``, and a flag inverted here would be a wrong
     answer to every census that filters campaign 6b's iterations out of
     campaign 6a's. See :data:`SEARCH_PROOF_ON`.
+
+    :data:`SEARCH_VLOSS_BATCH_FULL` is omitted entirely at ``B = 0`` (see its
+    own docstring) rather than written as ``0.0``, so every flag-off journal
+    row this function has ever produced stays unchanged.
     """
-    return {
+    extras = {
         SEARCH_PROOF_ON: float(selfplay.proof_mode != MODE_OFF),
         SEARCH_DISCOVERY_ON: float(selfplay.discovery_mode != MODE_OFF),
     }
+    if selfplay.virtual_loss_batch_full != 0:
+        extras[SEARCH_VLOSS_BATCH_FULL] = float(selfplay.virtual_loss_batch_full)
+    return extras
 
 
 def guard_search_profile(
@@ -1089,10 +1160,31 @@ def iteration_seed(run_seed: int, iteration: int) -> int:
     return int(child.generate_state(1, dtype=np.uint32)[0])
 
 
+DECODE_THREADS: Final[int] = 8
+"""Worker-directory decode parallelism for :class:`WindowSourceCache`'s misses
+(KOM-1234 design, 5.2). Measured best (KOM-1234 section 8 bench): warm build
+12.8/15.7 s at 8 threads vs 16.5/19.2 s at 4; cold first build 66 s vs 85 s;
+training byte-identical at both. ``threads=1`` is byte-for-byte today's serial
+code path."""
+
+
 def iteration_source(
-    root: str | os.PathLike[str], iteration: int, *, retain_arrays: bool = True
+    root: str | os.PathLike[str],
+    iteration: int,
+    *,
+    retain_arrays: bool = True,
+    threads: int = 1,
 ) -> ConcatSource:
     """Return one iteration's samples: every worker directory read as one source.
+
+    ``threads`` (default ``1``, today's code path exactly) builds each worker
+    directory's :class:`~komugi.train.shards.ShardReader` on a
+    :class:`~concurrent.futures.ThreadPoolExecutor` instead of on the calling
+    thread, with ``warn_skipped=False`` so a build that gets discarded below
+    never emits a shard's warning twice. If any threaded reader skipped
+    anything, the whole threaded result is discarded and the iteration is
+    rebuilt serially -- today's code path, from today's location, in today's
+    order -- rather than reused or replayed (KOM-1234 design, 5.2, 5.4).
 
     ``retain_arrays`` is passed through to every
     :class:`~komugi.train.shards.ShardReader`: retained readers hold the
@@ -1129,16 +1221,198 @@ def iteration_source(
     whose key sets disagree.
     """
     directory = shard_root(root, iteration)
-    readers: list[SampleSource] = []
     if not directory.is_dir():
+        return ConcatSource([])
+    worker_dirs = [
+        worker_dir
+        for worker_dir in sorted(directory.glob(_WORKER_GLOB))
+        if worker_dir.is_dir() and any(worker_dir.glob(SHARD_GLOB))
+    ]
+
+    def build_serially() -> ConcatSource:
+        readers: list[SampleSource] = []
+        for worker_dir in worker_dirs:
+            reader = ShardReader(worker_dir, retain_arrays=retain_arrays)
+            if len(reader) > 0:
+                readers.append(reader)
         return ConcatSource(readers)
-    for worker_dir in sorted(directory.glob(_WORKER_GLOB)):
-        if not worker_dir.is_dir() or not any(worker_dir.glob(SHARD_GLOB)):
+
+    if threads <= 1 or not worker_dirs:
+        return build_serially()
+
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        futures = [
+            pool.submit(
+                ShardReader,
+                worker_dir,
+                retain_arrays=retain_arrays,
+                warn_skipped=False,
+            )
+            for worker_dir in worker_dirs
+        ]
+        built = [future.result() for future in futures]
+
+    if any(reader.skipped for reader in built):
+        return build_serially()
+
+    threaded_readers: list[SampleSource] = [reader for reader in built if len(reader) > 0]
+    return ConcatSource(threaded_readers)
+
+
+ShardStat = tuple[str, str, int, int, int, int, int]
+"""One shard file's identity: (worker_dir_name, shard_file_name, st_size,
+st_mtime_ns, st_ino, st_ctime_ns, st_dev) from `os.stat` with symlinks
+FOLLOWED (never `lstat`), so the key describes the bytes a decode would
+read."""
+
+
+@dataclass(frozen=True, slots=True)
+class SourceKey:
+    """A cached :class:`ConcatSource`'s provenance: which files it was built
+    from, by identity rather than by content (KOM-1234 design, 4.2)."""
+
+    root: str
+    iteration: int
+    manifest: tuple[ShardStat, ...]
+
+
+def shard_manifest(
+    root: str | os.PathLike[str], iteration: int
+) -> tuple[ShardStat, ...]:
+    """Stat every shard file directly inside every worker directory of
+    iteration `iteration`, sorted by (worker directory name, file name).
+
+    Missing shard root -> ``()``. Non-directories matching the worker glob
+    are ignored, exactly as :func:`iteration_source` ignores them -- this is
+    a superset of the files that function reads (it does not additionally
+    require a worker directory to hold at least one shard, nor a shard name
+    to pass :data:`~komugi.train.shards.SHARD_GLOB`'s stricter sibling
+    ``_SHARD_RE``), so a change outside what gets read can only cause a
+    spurious cache miss, never a stale hit.
+    """
+    directory = shard_root(root, iteration)
+    if not directory.is_dir():
+        return ()
+    entries: list[ShardStat] = []
+    for worker_dir in directory.glob(_WORKER_GLOB):
+        if not worker_dir.is_dir():
             continue
-        reader = ShardReader(worker_dir, retain_arrays=retain_arrays)
-        if len(reader) > 0:
-            readers.append(reader)
-    return ConcatSource(readers)
+        for shard_path in worker_dir.glob(SHARD_GLOB):
+            info = os.stat(shard_path)
+            entries.append(
+                (
+                    worker_dir.name,
+                    shard_path.name,
+                    info.st_size,
+                    info.st_mtime_ns,
+                    info.st_ino,
+                    info.st_ctime_ns,
+                    info.st_dev,
+                )
+            )
+    entries.sort(key=lambda entry: (entry[0], entry[1]))
+    return tuple(entries)
+
+
+def _malloc_trim() -> None:
+    """Best-effort ``malloc_trim(0)`` (glibc): release pool-thread arenas an
+    evicted iteration left resident (KOM-1234 design, 5.2). Touches no data,
+    so the only cost is re-paying first-touch faults on the next build. A
+    no-op, silently, off glibc or if the symbol is unavailable -- this must
+    never raise into :meth:`WindowSourceCache.retain_only`.
+    """
+    try:
+        libc_name = ctypes.util.find_library("c")
+        if libc_name is None:
+            return
+        libc = ctypes.CDLL(libc_name)
+        libc.malloc_trim(0)
+    except (OSError, AttributeError):
+        return
+
+
+class WindowSourceCache:
+    """An in-process cache of each iteration's decoded, retained source.
+
+    Owned by one :func:`run_campaign` call as a local -- never a module
+    global, so two campaigns sharing a process (tests) never share entries,
+    and a fresh process always starts empty (KOM-1234 design, 4.1). Caches
+    only skip-free, retained decodes: an iteration whose decode skipped any
+    shard, or that was built unretained, is never cached, and is re-decoded
+    by :func:`iteration_source` on every call, exactly as without a cache.
+
+    Correctness rests on :meth:`source` never serving a stale object: the key
+    is re-checked by :func:`shard_manifest` before every return, so any
+    change to the files behind an entry (add, remove, truncate, rewrite,
+    replace) is a miss, not a stale hit (section 4.2 of the design).
+    """
+
+    def __init__(self, *, threads: int = 1) -> None:
+        self._entries: dict[int, tuple[SourceKey, ConcatSource]] = {}
+        self.hits: int = 0
+        self.misses: int = 0
+        self.threads = threads
+
+    def source(self, root: str | os.PathLike[str], iteration: int) -> ConcatSource:
+        """Return iteration's retained source, decoding only on a key miss."""
+        resolved_root = os.fspath(Path(root).resolve())
+        before = shard_manifest(root, iteration)
+        cached = self._entries.get(iteration)
+        if (
+            cached is not None
+            and cached[0].root == resolved_root
+            and cached[0].manifest == before
+        ):
+            self.hits += 1
+            return cached[1]
+        self.misses += 1
+        src = iteration_source(root, iteration, retain_arrays=True, threads=self.threads)
+        after = shard_manifest(root, iteration)
+        readers = [member for member in src.sources if isinstance(member, ShardReader)]
+        skip_free = (
+            after == before
+            and len(readers) == len(src.sources)
+            and sum(len(reader.shards) for reader in readers) == len(after)
+        )
+        if skip_free:
+            for reader in readers:
+                retained = reader.retained_arrays
+                if retained is None:
+                    continue
+                for arrays in retained:
+                    for array in arrays.values():
+                        array.setflags(write=False)
+            self._entries[iteration] = (
+                SourceKey(resolved_root, iteration, after),
+                src,
+            )
+        else:
+            self._entries.pop(iteration, None)
+        return src
+
+    def retain_only(self, iterations: Collection[int]) -> None:
+        """Drop every entry whose iteration is not in `iterations`."""
+        evicted = [key for key in self._entries if key not in iterations]
+        for iteration in evicted:
+            del self._entries[iteration]
+        if evicted:
+            _malloc_trim()
+
+    def resident_bytes(self) -> int:
+        """Sum of .nbytes over every retained field array of every entry,
+        read through the public ShardReader.retained_arrays."""
+        total = 0
+        for _, src in self._entries.values():
+            for member in src.sources:
+                if not isinstance(member, ShardReader):
+                    continue
+                retained = member.retained_arrays
+                if retained is None:
+                    continue
+                for arrays in retained:
+                    for array in arrays.values():
+                        total += array.nbytes
+        return total
 
 
 def window_refs(
@@ -1147,6 +1421,7 @@ def window_refs(
     *,
     retain_last: int | None = None,
     stop_after: int | None = None,
+    cache: WindowSourceCache | None = None,
 ) -> tuple[IterationRef, ...]:
     """Return one :class:`IterationRef` per iteration ``0..through`` with data.
 
@@ -1162,8 +1437,17 @@ def window_refs(
     retained arrays (``None`` means :class:`WindowConfig`'s default size, so
     the retained set is exactly what the default window can use). Retaining
     everything would pin the campaign's whole decompressed history -- measured
-    ~1.5-2.2 GB per production iteration, growing without bound -- for
+    ~9 GB per production iteration, growing without bound -- for
     iterations the window provably never samples (KOM-033 review F1).
+
+    ``cache``, when given, is consulted for every *retained* iteration this
+    walk visits: a hit returns an already-decoded source instead of calling
+    :func:`iteration_source` again (KOM-1234 design, 4.1/4.3). ``None`` (the
+    default) is today's behaviour byte for byte -- every call goes straight to
+    :func:`iteration_source`. After the walk, when a cache is given, it is
+    trimmed to exactly the iterations this walk visited
+    (:meth:`WindowSourceCache.retain_only`), so a cache carried across many
+    calls never grows past what the next walk can use.
 
     ``stop_after`` bounds *construction* the way ``retain_last`` bounds
     retention. ``None`` walks every iteration ``through..0`` and builds a
@@ -1200,13 +1484,20 @@ def window_refs(
         raise ValueError(f"stop_after must be >= 1, got {stop_after!r}")
     newest_first: list[IterationRef] = []
     kept = 0
+    walked: list[int] = []
     for iteration in range(through, -1, -1):
         if stop_after is not None and kept == stop_after:
             break
-        source = iteration_source(root, iteration, retain_arrays=kept < retain_last)
+        if cache is not None and kept < retain_last:
+            source = cache.source(root, iteration)
+        else:
+            source = iteration_source(root, iteration, retain_arrays=kept < retain_last)
+        walked.append(iteration)
         if len(source) > 0:
             newest_first.append(IterationRef(iteration=iteration, source=source))
             kept += 1
+    if cache is not None:
+        cache.retain_only(walked)
     return tuple(reversed(newest_first))
 
 
@@ -1216,6 +1507,7 @@ def campaign_window_refs(
     config: WindowConfig,
     *,
     floor: int | None = None,
+    cache: WindowSourceCache | None = None,
 ) -> tuple[IterationRef, ...]:
     """The one call shape :func:`run_campaign` uses: both bounds from `config`.
 
@@ -1249,7 +1541,9 @@ def campaign_window_refs(
             "to be trained: a floor in the future would leave nothing to "
             "train on"
         )
-    refs = window_refs(root, through, retain_last=config.size, stop_after=config.size)
+    refs = window_refs(
+        root, through, retain_last=config.size, stop_after=config.size, cache=cache
+    )
     if floor is None:
         return refs
     return tuple(ref for ref in refs if ref.iteration >= floor)
@@ -1632,12 +1926,31 @@ def _restore_env(name: str, previous: str | None) -> None:
         os.environ[name] = previous
 
 
+BATCH_FIT_LANE_CAP: Final[int] = 2
+"""How many lanes per worker :func:`campaign_batch_fit` counts toward the slot
+product (KOM-1238 sweep 3).
+
+The GPU self-play bench at the production budget (28 workers x
+``games_per_worker=6``, checkpoint 580800) measured 2 lanes at
+``max_batch=56``: 358.7s wall; 6 lanes at ``max_batch=56``: 277.0s (-22.8%);
+6 lanes at ``max_batch=168`` (the un-capped 28 x 6 product): 299.0s, slower
+than the 56-row ceiling despite being the "correctly sized" batch by the old
+rule. So the premise the 1-2 lane check (F8 / D11') was built on -- that a
+``max_batch`` below ``workers * games_in_flight`` "buys queueing rather than
+batch width" -- holds at 1-2 lanes and is false past them: the fastest
+measured config is the one the old rule refused outright
+(``28 * 6 = 168 > 56``). Counting only the first two lanes per worker keeps
+the 1-2 lane behaviour this constant replaces byte-identical while letting a
+6-lane launch run at the batch width that was actually measured fastest.
+"""
+
+
 def campaign_batch_fit(
     campaign: CampaignConfig,
     selfplay: SelfPlayConfig,
     inference: InferenceConfig,
 ) -> None:
-    """Refuse a campaign whose batch ceiling cannot hold its own slots (F8).
+    """Refuse a campaign whose batch ceiling cannot hold its counted slots.
 
     A campaign fans out to ``campaign.workers * selfplay.games_in_flight``
     inference slots -- one per lane, because an interleaved worker gives each
@@ -1645,14 +1958,24 @@ def campaign_batch_fit(
     can hold a ticket at the same instant. An
     :class:`~komugi.selfplay.inference.InferenceConfig` whose ``max_batch``
     sits below that product does not fail: it silently caps *every* forward
-    (:func:`~komugi.selfplay.inference._row_ceiling` takes the min), so the
-    extra lanes buy queueing rather than batch width and the run is slower than
-    the same box managed before interleaving was switched on -- with nothing
-    downstream saying so. The default ``max_batch`` of 16 is already below the
-    product at eight workers with two games in flight, which is production
-    shape, so the quiet miss is the likely case and not the exotic one
-    (KOM-040 b1 review F8, design D11' -- cross-config invariants need an
-    enforcement point). An experiment driving
+    (:func:`~komugi.selfplay.inference._row_ceiling` takes the min). At one or
+    two lanes per worker that is a real loss -- the extra lane buys queueing
+    rather than batch width, and the default ``max_batch`` of 16 is already
+    below the product at eight workers with two games in flight, which is
+    production shape (KOM-040 b1 review F8, design D11').
+
+    Past two lanes the premise flips. KOM-1238 sweep 3's GPU bench (28
+    workers x ``games_per_worker=6``, checkpoint 580800) measured 2 lanes at
+    ``max_batch=56``: 358.7s wall; 6 lanes at ``max_batch=56``: 277.0s
+    (-22.8%); 6 lanes at the "correctly sized" ``max_batch=168``: 299.0s,
+    *slower* than the 56-row ceiling. A ``max_batch`` below
+    ``workers * games_in_flight`` beyond two lanes does not buy queueing at
+    the expense of width -- it is the faster configuration, measured. So this
+    function only counts the first :data:`BATCH_FIT_LANE_CAP` lanes per
+    worker toward the slot product it enforces (see that constant): the 1-2
+    lane case is unchanged in behaviour and message, and a 6-lane launch at
+    ``max_batch=56`` -- the fastest measured config, and the one the old rule
+    refused -- is accepted. An experiment driving
     :func:`~komugi.selfplay.orchestrate.run_selfplay` directly stays free to
     cap deliberately; the campaign is the long unattended run nobody is
     watching, so this is where the invariant is enforced, in the shape
@@ -1661,19 +1984,82 @@ def campaign_batch_fit(
 
     Raises:
         ValueError: Naming all three fields and the slot count they imply, so
-            the reader knows which one to move.
+            the reader knows which one to move. At
+            ``selfplay.games_in_flight <= BATCH_FIT_LANE_CAP`` the message
+            names the uncapped product (``workers x games_in_flight``) and is
+            byte-identical to the message this function raised before sweep
+            3. Above the cap the named slot count is the *counted* product
+            (``workers x min(games_in_flight, BATCH_FIT_LANE_CAP)``), the
+            message says only that many lanes per worker were counted and why
+            (KOM-1238 sweep 3), and the advice drops "or lanes": past the cap,
+            lowering ``games_in_flight`` below the cap is the only lane change
+            that would actually raise the counted slot count's ceiling.
     """
-    slots = campaign.workers * selfplay.games_in_flight
+    slots = campaign.workers * min(selfplay.games_in_flight, BATCH_FIT_LANE_CAP)
     if inference.max_batch < slots:
+        if selfplay.games_in_flight <= BATCH_FIT_LANE_CAP:
+            raise ValueError(
+                f"InferenceConfig.max_batch={inference.max_batch} is below "
+                f"the {slots} inference slots this campaign runs "
+                f"(CampaignConfig.workers={campaign.workers} x "
+                f"SelfPlayConfig.games_in_flight={selfplay.games_in_flight}): "
+                f"every forward would be capped at {inference.max_batch} rows "
+                f"while {slots} slots wait their turn, silently, for the "
+                f"whole campaign. Raise max_batch to at least {slots}, or run "
+                f"fewer workers/lanes (KOM-040 b1 review F8, design D11')"
+            )
+        lane_note = (
+            f" (only the first {BATCH_FIT_LANE_CAP} lanes per worker are "
+            f"counted toward this product -- past {BATCH_FIT_LANE_CAP} lanes a "
+            f"lower max_batch measures faster than matching the full lane "
+            f"count, KOM-1238 sweep 3)"
+        )
         raise ValueError(
             f"InferenceConfig.max_batch={inference.max_batch} is below the "
-            f"{slots} inference slots this campaign runs "
+            f"{slots} counted inference slots of this campaign "
             f"(CampaignConfig.workers={campaign.workers} x "
-            f"SelfPlayConfig.games_in_flight={selfplay.games_in_flight}): every "
+            f"min(SelfPlayConfig.games_in_flight={selfplay.games_in_flight}, "
+            f"BATCH_FIT_LANE_CAP={BATCH_FIT_LANE_CAP})){lane_note}: every "
             f"forward would be capped at {inference.max_batch} rows while "
-            f"{slots} slots wait their turn, silently, for the whole campaign. "
-            f"Raise max_batch to at least {slots}, or run fewer workers/lanes "
-            f"(KOM-040 b1 review F8, design D11')"
+            f"{slots} counted slots wait their turn, silently, for the whole "
+            f"campaign. Raise max_batch to at least {slots}, or run fewer "
+            f"workers (KOM-1238 sweep 3; KOM-040 b1 review F8, design D11')"
+        )
+
+
+def campaign_lane_fit(campaign: CampaignConfig, selfplay: SelfPlayConfig) -> None:
+    """Refuse lanes beyond the worker's own game budget (KOM-1238 review F2).
+
+    :func:`~komugi.selfplay.orchestrate.lane_game_budget` splits
+    ``games_per_worker`` across ``games_in_flight`` lanes, earlier lanes taking
+    the remainder. When ``games_in_flight`` exceeds ``games_per_worker``, the
+    excess lanes get a budget of exactly ``0`` -- but they still spawn, attach
+    their segment, and exit having written nothing: a wasted process and
+    inference client for every iteration of the campaign, invisible until
+    someone counts shard directories against the lane count.
+
+    Equal is accepted: ``games_in_flight == games_per_worker`` gives every lane
+    a budget of exactly ``1``, which is the lane count's intended ceiling.
+
+    This check lives at the campaign layer only -- :class:`SelfPlayConfig`,
+    :class:`~komugi.selfplay.orchestrate.OrchestratorConfig` and
+    :mod:`~komugi.selfplay.orchestrate` are untouched, so an experiment
+    driving :func:`~komugi.selfplay.orchestrate.run_selfplay` directly stays
+    free to run more lanes than games.
+
+    Raises:
+        ValueError: If ``selfplay.games_in_flight > campaign.games_per_worker``,
+            naming both fields and what to change.
+    """
+    if selfplay.games_in_flight > campaign.games_per_worker:
+        raise ValueError(
+            f"SelfPlayConfig.games_in_flight={selfplay.games_in_flight} is "
+            f"above CampaignConfig.games_per_worker={campaign.games_per_worker}: "
+            f"the lanes beyond games_per_worker would get a game budget of 0 "
+            f"(orchestrate.lane_game_budget) yet still spawn, attach and exit "
+            f"having written nothing. Lower games_in_flight to at most "
+            f"games_per_worker, or raise games_per_worker to at least "
+            f"games_in_flight"
         )
 
 
@@ -1743,6 +2129,43 @@ def _probe_set(
     return probe, digest
 
 
+def _boundary_fresh_source(
+    root: str | os.PathLike[str],
+    iteration: int,
+    refs: Sequence[IterationRef],
+) -> SampleSource | None:
+    """Return the window's already-decoded source for `iteration`'s fresh
+    probe, or `None` when it cannot stand in for a fresh decode.
+
+    `refs` is `run_campaign`'s own window build: the member with
+    ``ref.iteration == iteration``, or an empty source when the window holds
+    nothing for it (KOM-1234 design, §4.6) -- the latter reproduces today's
+    `len(fresh_source) == 0` branch inside :func:`_disagreement`. The window
+    member is handed back only when it is skip-free against a fresh
+    :func:`shard_manifest` read: every one of its sources is a
+    :class:`~komugi.train.shards.ShardReader` and their shard counts sum to
+    exactly the manifest's length (the M1 criterion, design §4.1 step 3,
+    applied to one manifest snapshot rather than a before/after pair).
+    Anything else -- a shard the window's decode skipped, or any change to
+    the tree since -- returns `None`, which makes :func:`_disagreement` fall
+    back to today's unretained re-decode.
+    """
+    newest = next((ref for ref in refs if ref.iteration == iteration), None)
+    source: SampleSource = (
+        newest.source if newest is not None else ConcatSource(())
+    )
+    if not isinstance(source, ConcatSource):
+        return None
+    manifest = shard_manifest(root, iteration)
+    readers = [
+        member for member in source.sources if isinstance(member, ShardReader)
+    ]
+    skip_free = len(readers) == len(source.sources) and sum(
+        len(reader.shards) for reader in readers
+    ) == len(manifest)
+    return source if skip_free else None
+
+
 def _disagreement(
     root: Path,
     campaign: CampaignConfig,
@@ -1751,6 +2174,8 @@ def _disagreement(
     trained: torch.nn.Module,
     ema_state: Mapping[str, torch.Tensor],
     previous_state: Mapping[str, torch.Tensor] | None,
+    *,
+    fresh_source: SampleSource | None = None,
 ) -> tuple[dict[str, float], bool]:
     """Measure the EMA/train disagreement, and say whether the EMA is an alias.
 
@@ -1772,6 +2197,13 @@ def _disagreement(
     it; ``D_ref`` below the floor omits ``ood_ratio`` and writes
     ``ood_ratio_undefined`` instead. Omission, not a sentinel: a missing key is
     unambiguous, whereas a ``-1.0`` is a number a plotter will happily average.
+
+    `fresh_source` serves the fresh probe's rows (KOM-1234 §4.6): `None` (the
+    default) decodes them exactly as before,
+    ``iteration_source(root, iteration, retain_arrays=False)``; a caller that
+    already holds a skip-free, retained source for `iteration` -- the newest
+    member of `run_campaign`'s own window build -- hands it in instead, and
+    nothing is decoded a second time.
     """
     extras: dict[str, float] = {}
     ema_net = _loaded_net(ema_state, campaign.device)
@@ -1785,7 +2217,8 @@ def _disagreement(
         if displacement >= pinned.DENOMINATOR_FLOOR:
             extras["displacement_ratio"] = reference / displacement
 
-    fresh_source = iteration_source(root, iteration, retain_arrays=False)
+    if fresh_source is None:
+        fresh_source = iteration_source(root, iteration, retain_arrays=False)
     if len(fresh_source) > 0:
         seed = probe_module.probe_seed(
             campaign.run_seed, probe_module.OOD_DOMAIN, iteration
@@ -1826,6 +2259,20 @@ def _anchor_for(
     every eight -- a rolling anchor at coarser granularity, under which "score
     below floor" means a different thing every generation and no floor could be
     pre-registered at all.
+
+    A **rules change forces a re-pin** (KOM-1136 D4), ignoring both the age
+    floor and saturation: ``current.engine_rules != selfplay.engine_rules``
+    means the existing anchor's score history was measured under a different
+    rule set, so continuing to gauntlet against it would compare scores that
+    are not comparable. The new anchor is the newest EMA, at
+    ``generation + 1``, pinned at `iteration`.
+
+    Raises:
+        ValueError: If a rules change forces a re-pin but there is no EMA
+            checkpoint to pin as the new anchor -- a named refusal rather than
+            the age/saturation path's silent "not yet" (`current`
+            unchanged): that fallback would leave the campaign gauntleting
+            against an anchor pinned under rules this run no longer plays.
     """
     from komugi.campaign import gauntlet as gauntlet_module
 
@@ -1845,6 +2292,7 @@ def _anchor_for(
             games=pinned.GAUNTLET_GAMES,
             floor=pinned.GAUNTLET_FLOOR,
             draw_score=selfplay.draw_score,
+            engine_rules=selfplay.engine_rules,
         )
 
     current = pins[-1]
@@ -1859,10 +2307,22 @@ def _anchor_for(
     saturated = len(scores) >= 2 and all(
         value >= pinned.REPIN_SCORE for value in scores[-2:]
     )
-    if not (old_enough and saturated):
+    rules_changed = current.engine_rules != selfplay.engine_rules
+    if not rules_changed and not (old_enough and saturated):
         return current
     newest_ema = load_checkpoint(ema_dir(root))
     if newest_ema is None:
+        if rules_changed:
+            raise ValueError(
+                f"self-play's engine_rules changed from "
+                f"{current.engine_rules!r} to {selfplay.engine_rules!r} since "
+                f"anchor generation {current.generation} was pinned, which "
+                f"forces a re-pin at iteration {iteration} (ignoring age and "
+                f"saturation) -- but there is no EMA checkpoint at "
+                f"{ema_dir(root)} to pin as the new anchor. Refusing to "
+                f"gauntlet generation {current.generation} under rules it was "
+                f"not pinned with"
+            )
         return current
     return gauntlet_module.pin_anchor(
         root,
@@ -1875,6 +2335,7 @@ def _anchor_for(
         games=current.games,
         floor=current.floor,
         draw_score=current.draw_score,
+        engine_rules=selfplay.engine_rules,
     )
 
 
@@ -1897,6 +2358,8 @@ def _close_iteration(
     pending_mute: Mute | None,
     results: Sequence[object],
     window_oldest: int | None = None,
+    fresh_source: SampleSource | None = None,
+    hooks: boundary_checks.BoundaryHooks | None = None,
 ) -> float:
     """Publish the EMA, record everything, run the gates, and stop if one fired.
 
@@ -1909,7 +2372,8 @@ def _close_iteration(
     3. **measure** the EMA/train disagreement on the frozen probe set and on
        this iteration's fresh rows;
     4. **gauntlet**, on the cadence;
-    5. **gate liveness**: the EMA's own step advance
+    5. **gate liveness**: the EMA's own step advance (bucket loop only) the
+       swap-ack gate
        (:func:`ema_publish_verdict`, the KOM-022 §2 recursion read off the
        numbering, firing :data:`~komugi.campaign.pinned.EMA_PUBLISH_STALLED` --
        its own name, so a publish that did not happen is distinguishable on
@@ -1936,6 +2400,19 @@ def _close_iteration(
     key, which is also what a caller with no window to report (every unit test
     that stands this function up directly over a planted root, rather than
     through `run_campaign`) gets by default.
+
+    `fresh_source`, forwarded to :func:`_disagreement` unchanged, is the
+    window's already-decoded source for `iteration`'s fresh probe (KOM-1234
+    §4.6); ``None`` (the default) is today's fresh unretained decode.
+
+    `hooks`, the bucket loop's optional additions (KOM-1240 U4b): with the
+    default ``None``, this function executes today's statements and calls
+    exactly. When given, ``hooks.gauntlet_threads`` is forwarded to
+    :func:`_run_gauntlet`'s ``shard_threads``, and if ``hooks.swap_gate`` is
+    set it is consulted, between the EMA liveness gate and
+    :func:`~komugi.campaign.boundary.evaluate_liveness`, with the self-play
+    fingerprint's sha256 (``""`` at iteration 0, where none was served).
+    ``run_campaign`` passes no `hooks`.
     """
     checkpoints = checkpoint_dir(root)
     ema_directory = ema_dir(root)
@@ -2020,6 +2497,7 @@ def _close_iteration(
             trained,
             _newest_ema_state(ema_directory),
             resume.model_state if resume is not None else None,
+            fresh_source=fresh_source,
         )
         extras.update(measured)
         if aliased and iteration >= 1:
@@ -2066,6 +2544,7 @@ def _close_iteration(
             records,
             outcome,
             mutes,
+            shard_threads=None if hooks is None else hooks.gauntlet_threads,
         )
 
     # The KOM-022 EMA invariant, on the step numbering, and the run-length
@@ -2095,6 +2574,13 @@ def _close_iteration(
     else:
         extras[pinned.EMA_PUBLISH_STALLED] = 1.0
         outcome.fire(pinned.EMA_PUBLISH_STALLED, advanced.reason, mutes)
+
+    if hooks is not None and hooks.swap_gate is not None:
+        boundary_checks.evaluate_swap_acks(
+            hooks.swap_gate(iteration, boundary_checks.served_sha256(fingerprints)),
+            outcome,
+            mutes,
+        )
 
     boundary_checks.evaluate_liveness(
         read_records(journal, NetFingerprint, missing_ok=True).records,
@@ -2222,8 +2708,14 @@ def _run_gauntlet(
     records: Sequence[IterationMetrics],
     outcome: boundary_checks.BoundaryOutcome,
     mutes: Mapping[str, Mute],
+    *,
+    shard_threads: int | None = None,
 ) -> None:
     """Play the cadence's gauntlet and fold its verdict into `outcome`.
+
+    `shard_threads` (KOM-1240 U4b/U5a), forwarded to
+    :func:`~komugi.campaign.gauntlet.run_gauntlet` only when given: ``None``
+    (the default, `run_campaign`'s path) takes today's unpinned pool exactly.
 
     Every scalar is guarded the way §7 requires: an **aborted** gauntlet (the
     anchor did not verify) and an **uninformative** one (fewer than
@@ -2256,6 +2748,9 @@ def _run_gauntlet(
     challenger = load_checkpoint(ema_dir(root))
     if challenger is None:
         return
+    extra_kwargs: dict[str, Any] = (
+        {} if shard_threads is None else {"shard_threads": shard_threads}
+    )
     try:
         played = gauntlet_module.run_gauntlet(
             root,
@@ -2270,6 +2765,8 @@ def _run_gauntlet(
             device=CPU,
             shards=pinned.GAUNTLET_SHARDS,
             min_decisive=pinned.GAUNTLET_MIN_DECISIVE,
+            engine_rules=selfplay.engine_rules,
+            **extra_kwargs,
         )
     except gauntlet_module.GauntletAborted as exc:
         outcome.extras["gauntlet_aborted"] = 1.0
@@ -2291,7 +2788,11 @@ def _run_gauntlet(
 
 
 def build_next_book(
-    root: Path, campaign: CampaignConfig, iteration: int
+    root: Path,
+    campaign: CampaignConfig,
+    iteration: int,
+    *,
+    rules: RulesProfile = RulesProfile.LEGACY,
 ) -> Path | None:
     """Build ``gen_<iteration+1>.json`` at the **primary** site (KOM-014 §2.1).
 
@@ -2314,6 +2815,14 @@ def build_next_book(
       must not die because a book did not build. The fallback site does the
       opposite, for the reason :func:`book_for_iteration` gives.
 
+    Args:
+        rules: Which rules (KOM-1129's
+            :class:`~komugi.engine.rules.RulesProfile`) this run's
+            self-play plays under -- passed through to :func:`build_book` so
+            its stem replay agrees with the engine that will actually play
+            the booked games (KOM-1130/1136). Default ``LEGACY``, every book
+            this project has built so far.
+
     Returns:
         The path written, or ``None`` when the build was skipped, produced too
         thin a book to write, or failed.
@@ -2321,7 +2830,16 @@ def build_next_book(
     if iteration + 1 >= campaign.iterations:
         return None
     try:
-        return build_book(root, iteration + 1, campaign.run_seed)
+        # Deferred: opening_record imports game_class, which imports this module.
+        from komugi.campaign.opening_record import source_classifier_for
+
+        return build_book(
+            root,
+            iteration + 1,
+            campaign.run_seed,
+            rules=rules,
+            classify=source_classifier_for(root, iteration + 1),
+        )
     except Exception as exc:  # noqa: BLE001 -- reported, and deliberately survived
         warnings.warn(
             f"the draft book for iteration {iteration + 1} did not build at the "
@@ -2334,7 +2852,9 @@ def build_next_book(
         return None
 
 
-def validate_book(path: Path, iteration: int) -> Book:
+def validate_book(
+    path: Path, iteration: int, *, rules: RulesProfile = RulesProfile.LEGACY
+) -> Book:
     """Load and check the book iteration `iteration` is about to play from (§4.1).
 
     **Before any worker is spawned**, exactly once, in the process that built
@@ -2353,6 +2873,16 @@ def validate_book(path: Path, iteration: int) -> Book:
     entry is chosen deterministically, as ``build_seed % len(entries)``, so a
     resumed campaign checks the same one.
 
+    Args:
+        rules: Which rules (KOM-1129's
+            :class:`~komugi.engine.rules.RulesProfile`) the replay below is
+            refereed under (KOM-1136). Default ``LEGACY``, today's behaviour
+            byte for byte -- a run under
+            :attr:`~komugi.engine.rules.RulesProfile.LIGUNGI` passes
+            ``RulesProfile.LIGUNGI`` so this check cannot wave through a book
+            entry that is legal under LEGACY but illegal under the rules this
+            run's workers actually play.
+
     Raises:
         ValueError: Naming the book's path and the offending entry.
     """
@@ -2367,7 +2897,7 @@ def validate_book(path: Path, iteration: int) -> Book:
     if not book.entries:
         raise ValueError(f"book {path} holds no entries")
     entry = book.entries[book.build_seed % len(book.entries)]
-    state = GameState(Game(), 0.0)
+    state = GameState(Game(rules=rules), 0.0)
     for ply, action in enumerate(entry.actions):
         if state.is_terminal() or not bool(state.legal_mask()[action]):
             raise ValueError(
@@ -2381,7 +2911,12 @@ def validate_book(path: Path, iteration: int) -> Book:
 
 
 def book_for_iteration(
-    root: Path, campaign: CampaignConfig, iteration: int, start: int
+    root: Path,
+    campaign: CampaignConfig,
+    iteration: int,
+    start: int,
+    *,
+    rules: RulesProfile = RulesProfile.LEGACY,
 ) -> Path | None:
     """Return the book iteration `iteration` plays from, building it if needed.
 
@@ -2395,6 +2930,13 @@ def book_for_iteration(
     twice over the same data is a defect, and failing here is failing before
     any worker is spawned. So is a book that will not validate (§4.1).
 
+    Args:
+        rules: Which rules (KOM-1129's
+            :class:`~komugi.engine.rules.RulesProfile`) this run's self-play
+            plays under -- passed through to both :func:`build_book` and
+            :func:`validate_book` (KOM-1130/1136). Default ``LEGACY``, every
+            book this project has built so far.
+
     Returns:
         The path workers should read, or ``None`` for a bookless generation --
         iteration 0, a window too thin to clear the entry floor, or the ≤ 5
@@ -2403,11 +2945,20 @@ def book_for_iteration(
     """
     path = book_path_for(root, iteration)
     if iteration == start or not path.exists():
-        built = build_book(root, iteration, campaign.run_seed)
+        # Deferred: opening_record imports game_class, which imports this module.
+        from komugi.campaign.opening_record import source_classifier_for
+
+        built = build_book(
+            root,
+            iteration,
+            campaign.run_seed,
+            rules=rules,
+            classify=source_classifier_for(root, iteration),
+        )
         if built is None:
             return None
         path = built
-    validate_book(path, iteration)
+    validate_book(path, iteration, rules=rules)
     return path
 
 
@@ -2525,12 +3076,21 @@ def run_campaign(
         campaign whose root already holds ``iterations`` completed iterations
         returns an empty list rather than redoing work.
 
-    Before the first iteration the three configs are checked *against each
-    other* once, by :func:`campaign_batch_fit`: a ``max_batch`` below the
-    campaign's ``workers * games_in_flight`` slot count would cap every forward
-    for the whole campaign without ever failing (review F8, design D11'). The
-    check is here rather than in the orchestrator because a bench is entitled
-    to cap on purpose and a campaign is not.
+    Before anything touches the root -- before :func:`apply_startup_state`,
+    before the root directory itself exists -- the three configs are checked
+    *against each other* twice, because both checks are pure functions of
+    them and a refused launch must leave the root exactly as it was
+    (KOM-1238b review F1). :func:`campaign_batch_fit` first: a ``max_batch``
+    below the campaign's ``workers * min(games_in_flight, BATCH_FIT_LANE_CAP)``
+    slot count would cap every forward for the whole campaign without ever
+    failing (review F8, design D11'; only the first :data:`BATCH_FIT_LANE_CAP`
+    lanes per worker count toward that product past two lanes, KOM-1238 sweep
+    3). Then :func:`campaign_lane_fit`: ``games_in_flight`` above
+    ``games_per_worker`` would spawn lanes whose game budget is 0 (KOM-1238
+    review F2). Batch fit runs first, so a launch that fails both checks
+    reports the seam. Both checks are here rather than in the orchestrator
+    because a bench is entitled to cap or overrun on purpose and a campaign is
+    not.
 
     Raises:
         CampaignPaused: If the root holds an unacked pause, or if the newest
@@ -2542,10 +3102,25 @@ def run_campaign(
             nothing, and the window's own ``ValueError`` would name the
             symptom rather than the iteration.
         ValueError: If the seam's ``max_batch`` cannot hold the campaign's
-            inference slots -- see :func:`campaign_batch_fit`. Raised before
-            any iteration runs.
+            counted inference slots -- see :func:`campaign_batch_fit` -- or if
+            ``games_in_flight`` exceeds ``games_per_worker`` -- see
+            :func:`campaign_lane_fit`. Raised before anything touches the
+            root -- before any directory under it is created, read or
+            written.
     """
     root = Path(campaign.root)
+    seam = (
+        inference
+        if inference is not None
+        else InferenceConfig(in_planes=IN_PLANES, num_actions=NUM_ACTIONS)
+    )
+    # Both checks are pure functions of the three configs, so they run before
+    # anything reads or writes the root, and a refused launch leaves the root
+    # -- a pending ACK, PAUSED, mutes, the profile log, telemetry -- exactly
+    # as it was (KOM-1238b review F1). A paused root with an invalid config
+    # now raises the ValueError (no work either way).
+    campaign_batch_fit(campaign, selfplay, seam)
+    campaign_lane_fit(campaign, selfplay)
     # Before anything is created or spawned: a root holding an unacked PAUSED
     # raises here, and a validated ACK is consumed, muted and archived here.
     # Reading the mute directory happens on *every* path out of this call,
@@ -2627,21 +3202,16 @@ def run_campaign(
         decay=EMA_DECAY,
         steps_per_iteration=campaign.steps_per_iteration,
     )
-    seam = (
-        inference
-        if inference is not None
-        else InferenceConfig(in_planes=IN_PLANES, num_actions=NUM_ACTIONS)
-    )
-    # Cross-config, before anything is spawned or read: the alternative is a
-    # campaign that runs for days at a silently capped batch width.
-    campaign_batch_fit(campaign, selfplay, seam)
-
     # `point` was read at the top of this call, by the unfinished-boundary
     # refusal: one read, because a second one would be a second chance for the
     # checkpoint the refusal judged and the checkpoint the loop resumes from to
     # disagree.
     start = point.iteration
     results: list[IterationResult] = []
+    # Local to this call, not a module global: two campaigns sharing one
+    # process (tests) must never share entries, and a fresh process starts
+    # empty (KOM-1234 design, 4.1).
+    cache = WindowSourceCache(threads=DECODE_THREADS)
     previous_ckpt_env = os.environ.get(CHECKPOINT_ENV)
     previous_device_env = os.environ.get(DEVICE_ENV)
     pending_mute = startup.applied
@@ -2709,7 +3279,13 @@ def run_campaign(
             # worker as a `max_shard_restarts` storm with the real error N
             # incarnations deep. `run_campaign` owns the path the way it owns
             # the seed -- the caller's `book_path` never reaches a worker.
-            book_file = book_for_iteration(root, campaign, iteration, start)
+            book_file = book_for_iteration(
+                root,
+                campaign,
+                iteration,
+                start,
+                rules=RulesProfile(selfplay.engine_rules),
+            )
             started = time.monotonic()
             summary = run_selfplay(
                 serving_net,
@@ -2763,7 +3339,11 @@ def run_campaign(
             # narrower window.
             window_config = WindowConfig()
             refs = campaign_window_refs(
-                root, iteration, window_config, floor=campaign.window_floor
+                root,
+                iteration,
+                window_config,
+                floor=campaign.window_floor,
+                cache=cache,
             )
             if not refs:
                 raise RuntimeError(
@@ -2818,6 +3398,10 @@ def run_campaign(
                     # turns the search-side utility on is otherwise recorded
                     # nowhere (design review F10).
                     mlh_utility_lambda=selfplay.mlh_utility_lambda,
+                    # KOM-1310: KOM-1294's per-batch mirror probability.
+                    mirror_augment_prob=campaign.mirror_augment_prob,
+                    # KOM-1317: KataGo-style policy-surprise weighting strength.
+                    surprise_alpha=campaign.surprise_alpha,
                 ),
             )
             if resume is not None:
@@ -2881,7 +3465,9 @@ def run_campaign(
             # Off self-play's critical path, over a shard tree that was just
             # digest-verified by the window build above, and guarded so that a
             # failed book cannot cost a trained iteration.
-            build_next_book(root, campaign, iteration)
+            build_next_book(
+                root, campaign, iteration, rules=RulesProfile(selfplay.engine_rules)
+            )
 
             try:
                 previous_bn = _close_iteration(
@@ -2907,6 +3493,11 @@ def run_campaign(
                     # contract), so the first member is the oldest iteration
                     # this boundary's window actually drew from.
                     window_oldest=refs[0].iteration,
+                    # The window's own source for `iteration`, already
+                    # decoded above -- `None` when it is not skip-free, which
+                    # falls back to today's fresh unretained decode (KOM-1234
+                    # §4.6).
+                    fresh_source=_boundary_fresh_source(root, iteration, refs),
                 )
             except CampaignPaused:
                 # Step 7 of the boundary's own order already ran: `enforce`

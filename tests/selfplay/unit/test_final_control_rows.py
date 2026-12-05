@@ -44,6 +44,7 @@ from komugi.engine.observation import (
     CONTROL_SIZE,
     CONTROL_WHITE,
 )
+from komugi.engine.rules import RulesProfile
 from komugi.selfplay.inference import NetEval
 from komugi.selfplay.records import SCHEMA, num_actions
 from komugi.selfplay.worker import SelfPlayWorker, WorkerConfig, mover_relative_control
@@ -116,10 +117,14 @@ def _play_a_game(
     created: list[Game] = []
 
     def factory(
-        *, repetition_rule: RepetitionRule = RepetitionRule.FULL
+        *,
+        repetition_rule: RepetitionRule = RepetitionRule.FULL,
+        rules: RulesProfile = RulesProfile.LEGACY,
     ) -> Game:
         game = _ShortGame(
-            board_from_fen(INTRO_POSITION), repetition_rule=repetition_rule
+            board_from_fen(INTRO_POSITION),
+            repetition_rule=repetition_rule,
+            rules=rules,
         )
         created.append(game)
         return game

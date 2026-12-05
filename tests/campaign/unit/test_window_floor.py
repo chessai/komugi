@@ -428,10 +428,17 @@ def test_run_campaign_wires_window_floor_into_the_window_construction(
     real_campaign_window_refs = campaign_loop.campaign_window_refs
 
     def recording(
-        root_arg: Path, through: int, config: WindowConfig, *, floor: int | None = None
+        root_arg: Path,
+        through: int,
+        config: WindowConfig,
+        *,
+        floor: int | None = None,
+        cache: campaign_loop.WindowSourceCache | None = None,
     ) -> tuple[IterationRef, ...]:
         seen.append(floor)
-        return real_campaign_window_refs(root_arg, through, config, floor=floor)
+        return real_campaign_window_refs(
+            root_arg, through, config, floor=floor, cache=cache
+        )
 
     monkeypatch.setattr(campaign_loop, "campaign_window_refs", recording)
     monkeypatch.setattr(campaign_loop, "run_selfplay", _fake_run_selfplay)

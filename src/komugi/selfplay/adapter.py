@@ -396,6 +396,21 @@ class GameState:
         """
         return bool(np.asarray(self._game.win_state()).any())
 
+    def is_terminal_after(self, action: int) -> bool:
+        """Return whether playing *action* would end the game -- WITHOUT
+        mutating this state.
+
+        Not on the :class:`EvaluableState` protocol: it is the root-win
+        scan's optional fast-path seam (``search/gumbel.py``'s ``_survey``),
+        reached only via ``getattr`` so the engine-free toy states the
+        root-win unit tests drive keep working through the existing
+        clone-and-:meth:`is_terminal` loop. Delegates to
+        :meth:`komugi.engine.game.Game.terminal_after`, which restores the
+        engine's state byte-for-byte rather than skipping any of
+        :meth:`win_state`'s precedence.
+        """
+        return self._game.terminal_after(int(action))
+
     def to_play(self) -> int:
         """Return ``0`` (white) or ``1`` (black) -- the engine's own frame.
 
@@ -928,13 +943,22 @@ def make_evaluator(
     """
     mlh_live = _require_context(mlh, context)
 
-    def answer(state: SearchState) -> tuple[PolicyVector, float, WdlVector]:
+    def answer(
+        state: SearchState, mask: npt.NDArray[np.bool_] | None = None
+    ) -> tuple[PolicyVector, float, WdlVector]:
         """Evaluate one leaf, blocking on the seam; the shared body.
 
         Almost always non-terminal; the one exception is the search's
         forced-terminal-root prior evaluation (see ``komugi.search.state``'s
         module docstring), which still carries a one-action legal mask, so
         nothing here needs to special-case it.
+
+        `mask`, when given, is the caller's already-computed legal mask for
+        `state` (KOM-1223 unit 3a: `GumbelSearch` has already called
+        `legal_mask()` once to build the leaf's node, so this skips the second
+        call that building the observation's legal row would otherwise cost).
+        `None` -- every caller that does not know about the parameter -- keeps
+        today's behaviour exactly, including calling `legal_mask()` itself.
 
         Always forms the ``wdl`` -- it is the argument the scalar is derived
         from, so there is nothing to skip -- and always hands it back. Which of
@@ -944,7 +968,11 @@ def make_evaluator(
         """
         evaluable = cast(EvaluableState, state)
         obs = np.ascontiguousarray(evaluable.observation(), dtype=np.float32)
-        legal = np.asarray(evaluable.legal_mask(), dtype=np.bool_)
+        legal = (
+            np.asarray(mask, dtype=np.bool_)
+            if mask is not None
+            else np.asarray(evaluable.legal_mask(), dtype=np.bool_)
+        )
         evaluation = _evaluate_one(client, obs, legal)
         # reshape(-1), not an indexed row: it accepts both the batch-of-one
         # shape (1, A) and the SlotClient's already-stripped (A,), and -- the
@@ -962,16 +990,18 @@ def make_evaluator(
             context=context,
         )
 
-    def evaluate(state: SearchState) -> tuple[npt.NDArray[np.float32], float]:
+    def evaluate(
+        state: SearchState, mask: npt.NDArray[np.bool_] | None = None
+    ) -> tuple[npt.NDArray[np.float32], float]:
         """Answer in the legacy two-tuple shape (the arena, the anchor server)."""
-        logits, value, _ = answer(state)
+        logits, value, _ = answer(state, mask)
         return logits, value
 
     def evaluate_with_wdl(
-        state: SearchState,
+        state: SearchState, mask: npt.NDArray[np.bool_] | None = None
     ) -> tuple[npt.NDArray[np.float32], float, WdlAnswer]:
         """Answer in the three-tuple shape (the self-play worker, KOM-173 §4)."""
-        logits, value, leaf_wdl = answer(state)
+        logits, value, leaf_wdl = answer(state, mask)
         return logits, value, leaf_wdl
 
     if with_wdl:
@@ -998,6 +1028,32 @@ arena, the gauntlet and the ladder are typed against, and its wide sibling
 there is :data:`~komugi.search.state.AnyWaveEvaluator`, which this alias is
 structurally equal to. A bare ``WaveEvaluator`` in a diff is therefore
 ambiguous until the import is checked.
+
+Kept as a plain one-argument callable -- not widened for the KOM-1223 unit 3a
+mask seam below -- because :func:`require_shared_context`'s `wave_evaluator`
+parameter is typed against this alias and the self-play worker's own
+attribute holding that argument is typed against
+:data:`~komugi.search.state.AnyWaveEvaluator`, the search's narrow one-argument
+protocol; widening this alias would make that argument's static type
+incompatible with the wider parameter for no benefit, since
+:func:`require_shared_context` never calls its argument. :data:`MaskedWaveEvaluator`,
+below, is the wide type :class:`WaveSeam` and :func:`make_wave_evaluator`'s
+closures actually use.
+"""
+
+
+MaskedWaveEvaluator = Callable[
+    [Sequence[SearchState], Sequence[npt.NDArray[np.bool_] | None] | None],
+    Sequence[EvalAnswer],
+]
+""":data:`WaveEvaluator` plus the KOM-1223 unit 3a precomputed-mask parameter.
+
+Optional and positionally aligned with the first argument, ``None`` (the
+whole sequence, or any entry of it) meaning "not supplied" -- exactly as
+:func:`make_evaluator`'s single-state closures grew their own optional
+``mask`` parameter. Every closure :func:`make_wave_evaluator` builds, and
+:class:`WaveSeam` itself, are typed against this wider alias rather than
+:data:`WaveEvaluator`.
 """
 
 
@@ -1028,18 +1084,26 @@ class WaveSeam:
             when the term is off, which is every wave built at ``lam == 0``.
     """
 
-    evaluate_wave: WaveEvaluator
+    evaluate_wave: MaskedWaveEvaluator
     context: SearchContext | None
 
-    def __call__(self, states: Sequence[SearchState]) -> Sequence[EvalAnswer]:
+    def __call__(
+        self,
+        states: Sequence[SearchState],
+        masks: Sequence[npt.NDArray[np.bool_] | None] | None = None,
+    ) -> Sequence[EvalAnswer]:
         """Evaluate every state in `states` in one blocking round trip.
 
         Typed with the **wide** answer, because one class carries both shapes:
         which one a given seam actually produces is fixed by the ``with_wdl``
         its factory was called with, and the search reads the shape off the
         answer's length anyway (:data:`~komugi.search.state.EvalAnswer`).
+
+        `masks`, when given, is forwarded to `evaluate_wave` unchanged
+        (KOM-1223 unit 3a) -- this seam adds no logic of its own, here or
+        anywhere else.
         """
-        return self.evaluate_wave(states)
+        return self.evaluate_wave(states, masks)
 
 
 def require_shared_context(
@@ -1167,17 +1231,29 @@ def make_wave_evaluator(
 
     def answers(
         states: Sequence[SearchState],
+        masks: Sequence[npt.NDArray[np.bool_] | None] | None = None,
     ) -> list[tuple[PolicyVector, float, WdlVector]]:
         """Evaluate every state in `states` in one round trip; the shared body.
 
         The transport, the perspective rules and the utility arithmetic in their
         entirety -- the two closures below differ only in how much of each row
         they hand on, exactly as :func:`make_evaluator`'s two do.
+
+        `masks`, when given, is positionally aligned with `states` (KOM-1223
+        unit 3a): entry ``i`` is the caller's already-computed legal mask for
+        `states[i]`, used instead of a second `legal_mask()` call for that
+        entry. `None` -- the whole sequence, or any entry of it -- falls back
+        to `legal_mask()`, exactly as before.
         """
         if not states:
             raise ValueError(
                 "a wave must carry at least one state: an empty wave would ring "
                 "the seam's doorbell for an answer nobody could write"
+            )
+        if masks is not None and len(masks) != len(states):
+            raise ValueError(
+                f"masks has {len(masks)} entries for a wave of {len(states)} "
+                f"states; masks must be positionally aligned with states"
             )
         evaluables = [cast(EvaluableState, state) for state in states]
         obs_rows = np.stack(
@@ -1188,8 +1264,14 @@ def make_wave_evaluator(
         )
         legal_rows = np.stack(
             [
-                np.asarray(evaluable.legal_mask(), dtype=np.bool_)
-                for evaluable in evaluables
+                np.asarray(mask, dtype=np.bool_)
+                if mask is not None
+                else np.asarray(evaluable.legal_mask(), dtype=np.bool_)
+                for evaluable, mask in zip(
+                    evaluables,
+                    masks if masks is not None else [None] * len(evaluables),
+                    strict=True,
+                )
             ]
         )
         rows = client.submit_wave(obs_rows, legal_rows)
@@ -1209,15 +1291,17 @@ def make_wave_evaluator(
 
     def evaluate_wave(
         states: Sequence[SearchState],
+        masks: Sequence[npt.NDArray[np.bool_] | None] | None = None,
     ) -> Sequence[tuple[npt.NDArray[np.float32], float]]:
         """Answer every row in the legacy two-tuple shape."""
-        return [(logits, value) for logits, value, _ in answers(states)]
+        return [(logits, value) for logits, value, _ in answers(states, masks)]
 
     def evaluate_wave_with_wdl(
         states: Sequence[SearchState],
+        masks: Sequence[npt.NDArray[np.bool_] | None] | None = None,
     ) -> Sequence[tuple[npt.NDArray[np.float32], float, WdlAnswer]]:
         """Answer every row in the three-tuple shape (KOM-173 §4)."""
-        return answers(states)
+        return answers(states, masks)
 
     # The context travels out with the closure rather than only inside it: the
     # worker has to be able to assert that its two seams hold the SAME object

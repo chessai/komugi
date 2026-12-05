@@ -98,6 +98,12 @@ class Failure:
     elapsed: float
     shm_leaked: set[str]
     children_leaked: dict[int, str]
+    shards: int = 1
+    """How many inference server shards the run under test had.
+
+    Only ``server_death`` varies this (KOM-1233 U3); every other fixture here
+    runs at the P0a default and the tests built against them never read it.
+    """
 
     @property
     def message(self) -> str:
@@ -111,6 +117,7 @@ def _expect_failure(
     *,
     label: str,
     wall_s: float,
+    shards: int = 1,
     **orchestrator_overrides: Any,
 ) -> Failure:
     """Run the orchestrator inside a wall and require that it raised."""
@@ -127,7 +134,7 @@ def _expect_failure(
         factory,
         rig.orchestrator_config(root, **overrides),
         rig.tiny_selfplay_config(workers=int(overrides["workers"])),
-        rig.inference_config(max_batch=1),
+        rig.inference_config(max_batch=1, shards=shards),
         wall_s=wall_s,
         label=label,
     )
@@ -145,17 +152,36 @@ def _expect_failure(
         elapsed=outcome.elapsed,
         shm_leaked=leaked_shm,
         children_leaked=leaked_children,
+        shards=shards,
     )
 
 
-@pytest.fixture(scope="module")
-def server_death(tmp_path_factory: pytest.TempPathFactory) -> Failure:
-    """A model factory that raises where the server builds its model."""
-    root = Path(tmp_path_factory.mktemp("server-death")) / "shards"
+@pytest.fixture(scope="module", params=[1, 2], ids=["shards1", "shards2"])
+def server_death(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Failure:
+    """A model factory that raises in exactly ONE shard's server (KOM-1233 U3).
+
+    ``workers = shards`` (one worker sticky to each shard), and the
+    environment names the *last* shard (``shards - 1``) as the one that dies
+    -- at ``shards=1`` that is still "the" server, so the shards=1 case is
+    unchanged from before U3. At ``shards=2`` the other shard's server builds
+    a real :class:`~orchestrate_rig.TinyNet` and keeps running, which is what
+    makes this a test of naming the RIGHT shard rather than just any server.
+    """
+    shards = request.param
+    root = Path(tmp_path_factory.mktemp(f"server-death-{shards}")) / "shards"
     root.mkdir()
-    return _expect_failure(
-        rig.exploding_factory, root, label="server-death", wall_s=rig.LOUD_WALL_S
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(rig.EXPLODING_SHARD_ENV, f"komugi-server-{shards - 1}-")
+        return _expect_failure(
+            rig.shard_exploding_factory,
+            root,
+            label=f"server-death-{shards}",
+            wall_s=rig.LOUD_WALL_S,
+            workers=shards,
+            shards=shards,
+        )
 
 
 @pytest.fixture(scope="module")
@@ -359,6 +385,14 @@ def test_a_dead_server_fails_the_run_and_names_the_server(
     )
     assert "server" in server_death.message, (
         f"the failure message does not mention the server: {server_death.error}"
+    )
+    dead_shard = server_death.shards - 1
+    assert f"shard {dead_shard}" in server_death.message, (
+        f"the failure message does not name shard {dead_shard} (of "
+        f"{server_death.shards}) as the one that died: {server_death.error}"
+    )
+    assert "code 1" in server_death.message, (
+        f"the failure message does not name the exit code: {server_death.error}"
     )
 
 

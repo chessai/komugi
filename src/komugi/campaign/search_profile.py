@@ -74,13 +74,15 @@ PROFILE_FILENAME: Final[str] = "search_profile.jsonl"
 ITERATION_PROFILE_FILENAME: Final[str] = "search_profile.json"
 """The per-iteration copy: ``<root>/iter_<i>/search_profile.json``."""
 
-PROFILE_SCHEMA: Final[int] = 2
+PROFILE_SCHEMA: Final[int] = 3
 """Version of the object below. First field of every line, so a future reader
 can dispatch on it without guessing from the key set.
 
 Documentation rather than identity: :func:`static_fields` blanks it, so a bump
 alone never refuses a relaunch (KOM-237 A2). Schema 2 appended KOM-249's four
-fields; :data:`_SCHEMA_2_DEFAULTS` is what a schema-1 line is read as.
+fields; :data:`_SCHEMA_2_DEFAULTS` is what a schema-1 line is read as. Schema 3
+appended KOM-1130's ``engine_rules``; :data:`_SCHEMA_3_DEFAULTS` is what a
+schema-1 or schema-2 line is read as.
 """
 
 _SCHEMA_2_DEFAULTS: Final[dict[str, object]] = {
@@ -102,6 +104,19 @@ raises it: the dataclass carries these four with defaults (that is how a
 migrated payload constructs at all), so the constructor would quietly default
 them instead of refusing. That would read a damaged record as an old one --
 attributing a search nobody can name to the values a schema-1 run played.
+"""
+
+_SCHEMA_3_DEFAULTS: Final[dict[str, object]] = {
+    "engine_rules": "legacy",
+}
+"""The key schema 3 added (KOM-1130), and the value a schema-1 or schema-2
+line is read as.
+
+``"legacy"`` is the :class:`~komugi.config.SelfPlayConfig` default, by the same
+transcription argument :data:`_SCHEMA_2_DEFAULTS` makes: a campaign that wrote
+a schema-1 or schema-2 line ran on a build with no rules profile knob at all,
+so every game it played was refereed under the engine's historical rules --
+the only rule such a run could have played.
 """
 
 MODE_OFF: Final[str] = "off"
@@ -167,11 +182,15 @@ class SearchProfile:
         min_placements_max:
             :attr:`~komugi.config.SelfPlayConfig.min_placements_max` -- the high
             edge of the drawn draft threshold (KOM-246), ``0`` for the fixed one.
+        engine_rules: :attr:`~komugi.config.SelfPlayConfig.engine_rules` --
+            which legality/terminal rules this campaign's games are refereed
+            under (KOM-1130).
 
-    The last four carry defaults and the fields above them do not, which is the
-    schema-2 migration (:data:`_SCHEMA_2_DEFAULTS`) expressed in the dataclass:
-    a schema-1 line has none of these keys and is read as the behaviour it was
-    played under. New fields go on the END with a default, for the reason
+    The last five carry defaults and the fields above them do not, which is
+    the schema-2/3 migration (:data:`_SCHEMA_2_DEFAULTS`,
+    :data:`_SCHEMA_3_DEFAULTS`) expressed in the dataclass: a schema-1 line has
+    none of these keys and is read as the behaviour it was played under. New
+    fields go on the END with a default, for the reason
     :class:`~komugi.config.SelfPlayConfig` appends its own.
     """
 
@@ -203,6 +222,7 @@ class SearchProfile:
     cap_adjudication_p_max: float = 0.8
     cap_adjudication_d_full: int = 8
     min_placements_max: int = 0
+    engine_rules: str = "legacy"
 
 
 def profile_of(
@@ -249,6 +269,7 @@ def profile_of(
         cap_adjudication_p_max=float(selfplay.cap_adjudication_p_max),
         cap_adjudication_d_full=int(selfplay.cap_adjudication_d_full),
         min_placements_max=int(selfplay.min_placements_max),
+        engine_rules=str(selfplay.engine_rules),
     )
 
 
@@ -444,17 +465,18 @@ def _migrated(payload: dict[str, Any]) -> dict[str, Any]:
     """Fill the keys a payload from an EARLIER schema could not have carried.
 
     Only the additions of the schemas between the payload's and this build's
-    (today: :data:`_SCHEMA_2_DEFAULTS`), and only where the key is absent. A key
-    the payload's own schema *did* define stays missing, which is the difference
-    between an old line and a damaged one: the first is provenance this build
-    can read, the second is a line whose contents nobody knows. Which of the two
-    refuses it depends on the key -- :class:`SearchProfile`'s constructor raises
-    on a missing field that has no default, and :func:`_decode` raises on one of
-    the four that do (they are exactly the keys this function fills, so a
-    still-missing one belongs to a line whose own schema defined it). Unknown
-    keys are left in place for the constructor to refuse -- a key this build has
-    never heard of is a line written by a LATER build, not an older one, and
-    dropping it would read a search this code cannot describe as one it can.
+    (today: :data:`_SCHEMA_2_DEFAULTS`, :data:`_SCHEMA_3_DEFAULTS`), and only
+    where the key is absent. A key the payload's own schema *did* define stays
+    missing, which is the difference between an old line and a damaged one: the
+    first is provenance this build can read, the second is a line whose contents
+    nobody knows. Which of the two refuses it depends on the key --
+    :class:`SearchProfile`'s constructor raises on a missing field that has no
+    default, and :func:`_decode` raises on one of the five that do (they are
+    exactly the keys this function fills, so a still-missing one belongs to a
+    line whose own schema defined it). Unknown keys are left in place for the
+    constructor to refuse -- a key this build has never heard of is a line
+    written by a LATER build, not an older one, and dropping it would read a
+    search this code cannot describe as one it can.
 
     A payload with no ``schema`` at all counts as older than any schema, the
     conservative reading of a line that cannot say what it is. Nothing reaches a
@@ -467,7 +489,12 @@ def _migrated(payload: dict[str, Any]) -> dict[str, Any]:
     )
     if written_by >= PROFILE_SCHEMA:
         return payload
-    filled = {k: v for k, v in _SCHEMA_2_DEFAULTS.items() if k not in payload}
+    filled: dict[str, Any] = {}
+    if written_by < 2:
+        filled.update(_SCHEMA_2_DEFAULTS)
+    if written_by < 3:
+        filled.update(_SCHEMA_3_DEFAULTS)
+    filled = {k: v for k, v in filled.items() if k not in payload}
     return {**filled, **payload}
 
 
@@ -485,12 +512,16 @@ def _decode(line: str, number: int, path: Path) -> SearchProfile:
             f"{type(payload).__name__}; {_RECOVERY}"
         )
     migrated = _migrated(payload)
-    # The four schema-2 fields carry defaults on the dataclass, so the
+    # The five schema-2/3 fields carry defaults on the dataclass, so the
     # constructor below cannot tell a line that never had them from one that
     # lost them. `_migrated` fills them for every schema under this build's, so
     # a key still absent here belongs to a line whose OWN schema defined it:
     # damaged, not old.
-    missing = [key for key in _SCHEMA_2_DEFAULTS if key not in migrated]
+    missing = [
+        key
+        for key in (*_SCHEMA_2_DEFAULTS, *_SCHEMA_3_DEFAULTS)
+        if key not in migrated
+    ]
     if missing:
         raise ValueError(
             f"{path}: line {number} is not a search profile: a schema "

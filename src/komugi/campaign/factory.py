@@ -48,9 +48,11 @@ because CI has no GPU; the desktop run sets ``KOMUGI_CAMPAIGN_DEVICE=cuda``.
 
 from __future__ import annotations
 
+import json
 import os
+import time
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple, Protocol
 
 import torch
 
@@ -228,3 +230,119 @@ def _finish(net: KomugiNet) -> torch.nn.Module:
     if os.environ.get(DEVICE_ENV, "") == CUDA:
         net.to(CUDA)
     return net
+
+
+class Publisher(Protocol):
+    """Anything that can publish a checkpoint path and count the publish.
+
+    ``SelfPlaySupervisor.publish`` (``komugi.selfplay.orchestrate``) satisfies
+    this; this module never imports it, so a fake is just as good here.
+    """
+
+    def publish(self, path: str) -> int:
+        """Publish `path`; return the new publish count."""
+        ...
+
+
+class PublishRecord(NamedTuple):
+    """One completed call to :func:`publish_to_server`."""
+
+    count: int  # type: ignore[assignment] # shadows tuple.count, by design
+    path: str
+    published_at: float
+    published_mono: float | None = None
+    """``time.monotonic()`` at the same instant as `published_at` (U4c).
+
+    ``None`` when read back from the durable log (:func:`read_publish_log`):
+    a monotonic clock reading is meaningless once the process that took it has
+    exited, so the JSON line never carries one -- it keeps exactly ``{count,
+    path, published_at}``.
+    """
+
+
+PUBLISH_LOG_NAME: Final[str] = "publishes.jsonl"
+"""The durable, append-only log :func:`publish_to_server` writes to."""
+
+
+def publish_to_server(
+    publisher: Publisher, path: str, *, log_dir: str | os.PathLike[str] | None = None
+) -> PublishRecord:
+    """Publish `path` to `publisher`, after first rewriting :data:`CHECKPOINT_ENV`.
+
+    In order:
+
+    1. Refuse an empty `path` before touching anything -- there is nothing to
+       publish, and a restart-reload rule must never be armed on a hole.
+    2. Set ``os.environ[CHECKPOINT_ENV] = path``, so that **a restart reloads
+       the newly published checkpoint even if `publisher.publish` never
+       returns** -- the environment is the one channel :func:`serving_net`
+       reads at child spawn (module docstring), and it must name the new path
+       before anything downstream can observe the bump.
+    3. Call ``publisher.publish(path)``. Exceptions propagate; the environment
+       keeps the new path regardless, by step 2's ordering.
+    4. Record ``published_at = time.time()``, then ``published_mono =
+       time.monotonic()`` (U4c) -- the stall bound's consumer
+       (:func:`~komugi.campaign.boundary.collect_swap_evidence`) reads the
+       monotonic pair when it is given one, so an NTP step can neither hide a
+       real stall nor manufacture a false one.
+    5. If `log_dir` is given, append one durable, sorted-key JSON line to
+       ``<log_dir>/publishes.jsonl``: mkdir, write, flush, fsync. The line
+       keeps exactly ``{count, path, published_at}`` -- `published_mono` is
+       never written, because a monotonic reading means nothing once read
+       back in a different process.
+
+    One calling thread only: this writes a global (the environment) and,
+    optionally, appends to a shared file with no locking beyond the OS's
+    atomic ``write`` of one line.
+
+    Raises:
+        ValueError: If `path` is empty.
+    """
+    if path == "":
+        raise ValueError("path must not be empty: there is nothing to publish")
+    os.environ[CHECKPOINT_ENV] = path
+    count = publisher.publish(path)
+    published_at = time.time()
+    published_mono = time.monotonic()
+    record = PublishRecord(
+        count=count, path=path, published_at=published_at, published_mono=published_mono
+    )
+    if log_dir is not None:
+        directory = Path(log_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        logged = {"count": record.count, "path": record.path, "published_at": record.published_at}
+        line = json.dumps(logged, sort_keys=True) + "\n"
+        with open(directory / PUBLISH_LOG_NAME, "a", encoding="utf-8") as handle:
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
+    return record
+
+
+def read_publish_log(log_dir: str | os.PathLike[str]) -> tuple[PublishRecord, ...]:
+    """Return every record :func:`publish_to_server` appended, in order.
+
+    A final line without its trailing newline is a write torn by a crash and
+    is skipped, exactly as
+    :func:`~komugi.selfplay.asyncloop.read_swap_acks` skips one. A missing
+    directory or file is ``()``.
+    """
+    path = Path(log_dir) / PUBLISH_LOG_NAME
+    if not path.is_file():
+        return ()
+    text = path.read_text(encoding="utf-8")
+    lines = text.split("\n")
+    complete = lines[:-1]  # the last element is "" or a torn tail
+    records = []
+    for line in complete:
+        if not line:
+            continue
+        payload = json.loads(line)
+        records.append(
+            PublishRecord(
+                count=int(payload["count"]),
+                path=str(payload["path"]),
+                published_at=float(payload["published_at"]),
+            )
+        )
+    return tuple(records)

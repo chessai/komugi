@@ -65,6 +65,7 @@ from komugi.train.losses import (
     HEAD_WDL,
     LossAssembler,
 )
+from komugi.train.mirror import mirror_flags, mirror_rng, mirror_rows
 from komugi.train.shards import stack_samples
 from komugi.train.window import SampleSource
 from komugi.train.wiring import (
@@ -223,6 +224,11 @@ class StepConfig:
         seed: Identifies the run. Not consumed by the step itself (see the
             module docstring's determinism section); carried into checkpoint
             metadata.
+        mirror_augment_prob: Fraction of each batch's rows mirrored
+            left-right (KOM-1294, :mod:`komugi.train.mirror`), with flags drawn
+            from their own stream so the batch-index stream is untouched.
+            ``0.0`` is off and bit-identical to the pre-mirror trainer: nothing
+            is constructed or drawn. Validated in ``[0, 1]``.
     """
 
     batch_size: int
@@ -236,6 +242,7 @@ class StepConfig:
     cap_plies: int = DEFAULT_CAP_PLIES
     mlh_utility_lambda: float = 0.0
     seed: int = 0
+    mirror_augment_prob: float = 0.0
 
     def __post_init__(self) -> None:
         """Reject a configuration that cannot describe a training step."""
@@ -300,6 +307,12 @@ class StepConfig:
             )
         if self.seed < 0:
             raise ValueError(f"seed must be >= 0, got {self.seed}")
+        if not 0.0 <= self.mirror_augment_prob <= 1.0:
+            # The chained comparison refuses NaN as well as out-of-range.
+            raise ValueError(
+                f"mirror_augment_prob must be in [0, 1], got "
+                f"{self.mirror_augment_prob}"
+            )
 
 
 class NonFiniteUpdateError(RuntimeError):
@@ -753,6 +766,13 @@ def training_iteration(
           not restated downstream. The last-step scalars, ``steps`` and
           ``batch_size`` keep their exact meanings: this is a key addition,
           never a redefinition.
+        * ``mirror_augment_prob`` and ``mirror_flipped_rows`` (KOM-1294), in
+          the journal extras and the checkpoint meta at EVERY prob, 0.0
+          included. The count is the number of flagged rows over the
+          ``steps x batch_size`` flag draws -- an ITERATION TOTAL, unlike the
+          meta block's last-step-only loss values. "Bit-identical at 0.0"
+          covers the batches, the returned history and the net/optimizer
+          state; the journal and meta still gain these two keys.
 
         The ``checkpoint_dir`` ``meta`` block stays last-step-only on purpose:
         a checkpoint records a moment, the journal records the iteration.
@@ -774,10 +794,23 @@ def training_iteration(
             "weights next to the trained optimizer's moment estimates"
         )
 
+    # Mirror augmentation (KOM-1294): the flags come from their OWN spawn-key
+    # stream, created once per iteration; at 0.0 nothing is built or drawn, and
+    # `rng` (the index stream) is never touched, so prob 1 trains on exactly
+    # the prob-0 rows, mirrored. It runs on the batch as stacked: every
+    # production source yields CPU tensors (ShardReader rows, WindowSource
+    # rows), and `step.run` moves the batch to the net's device afterwards.
     rng = np.random.default_rng(np.random.SeedSequence(rng_seed))
+    prob = step.config.mirror_augment_prob
+    mrng = mirror_rng(rng_seed) if prob > 0.0 else None
+    flipped_rows = 0
     history: list[dict[str, float]] = []
     for _ in range(steps):
         batch = _sample_batch(source, rng, step.config.batch_size)
+        if mrng is not None:
+            flags = mirror_flags(mrng, step.config.batch_size, prob)
+            flipped_rows += int(flags.sum())
+            batch = mirror_rows(batch, torch.from_numpy(flags))
         history.append(step.run(batch))
 
     last = history[-1]
@@ -822,6 +855,9 @@ def training_iteration(
     # straddles a cap bump is two different statistics under one name).
     extras["mlh_cap_row_weight"] = float(step.config.mlh_cap_row_weight)
     extras["cap_plies"] = float(step.config.cap_plies)
+    # KOM-1294's arm and the iteration's flipped-row total, at every prob.
+    extras["mirror_augment_prob"] = float(step.config.mirror_augment_prob)
+    extras["mirror_flipped_rows"] = float(flipped_rows)
     # The search-side lambda is NOT stamped here (KOM-171, KOM-159a finisher
     # review F5): it describes the games, and the campaign boundary -- which is
     # the only place that knows the self-play config was the one those games
@@ -860,6 +896,9 @@ def training_iteration(
             # names the arm that produced it, and this one decides which rows
             # the moves-left head ever saw.
             mlh_cap_row_weight=step.config.mlh_cap_row_weight,
+            # KOM-1294's arm and the iteration's flipped-row total (float, int).
+            mirror_augment_prob=step.config.mirror_augment_prob,
+            mirror_flipped_rows=flipped_rows,
             batch_size=step.config.batch_size,
             # The architecture facts a loader must agree with before it may
             # call load_state_dict (KOM-002 §5.3). A checkpoint carried no

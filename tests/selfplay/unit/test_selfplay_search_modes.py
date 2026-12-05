@@ -396,7 +396,7 @@ def test_a_25_field_payload_reads_as_seed_openings_off(discovery_mode: str) -> N
 
 @pytest.mark.parametrize("discovery_mode", DISCOVERY_MODES)
 def test_a_current_payload_restores_the_modes_it_carries(discovery_mode: str) -> None:
-    """The 27-field payload is positional too, and validated on arrival.
+    """The current (40-field) payload is positional too, and validated on arrival.
 
     Built by ``_config_getstate`` rather than written out as a literal: the
     payload this build *sends* is the one it must be able to read, and a literal
@@ -410,7 +410,7 @@ def test_a_current_payload_restores_the_modes_it_carries(discovery_mode: str) ->
         min_placements_max=0,
     )
     payload = _config_getstate(source)
-    assert len(payload) == 27, "the transport's current shape is the field count"
+    assert len(payload) == 40, "the transport's current shape is the field count"
 
     config = SelfPlayConfig.__new__(SelfPlayConfig)
     config.__setstate__(payload)
@@ -456,7 +456,8 @@ def test_a_payload_of_an_unknown_length_is_refused(state: tuple[object, ...]) ->
     """
     config = SelfPlayConfig.__new__(SelfPlayConfig)
     with pytest.raises(
-        ValueError, match=r"27 field values \(or the legacy 25, 21 or 19\), got \d+"
+        ValueError,
+        match=r"40 field values \(or the legacy 39, 34, 29, 28, 27, 25, 21 or 19\), got \d+",
     ):
         config.__setstate__(state)
 

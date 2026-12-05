@@ -57,7 +57,7 @@ def test_the_four_are_appended_after_the_search_modes() -> None:
     running older code. This is that rule as an assertion.
     """
     names = [f.name for f in dataclasses.fields(SelfPlayConfig)]
-    assert names[-8:] == [
+    assert names[-21:-11] == [
         "proof_mode",
         "discovery_mode",
         "cap_adjudication",
@@ -66,7 +66,24 @@ def test_the_four_are_appended_after_the_search_modes() -> None:
         "min_placements_max",
         "seed_openings_path",
         "seed_openings_prob",
+        "engine_rules",
+        "virtual_loss_batch_full",
     ]
+    assert names[-11:-6] == [
+        "random_opening_prob",
+        "random_opening_uniform_share",
+        "random_opening_mean_plies",
+        "random_opening_max_plies",
+        "random_opening_temperature",
+    ]
+    assert names[-6:-1] == [
+        "play_temp_draft",
+        "play_temp_opening",
+        "play_temp_opening_plies",
+        "play_temp_halflife",
+        "play_temp_floor",
+    ]
+    assert names[-1] == "early_finish_prob"
 
 
 def test_the_material_mode_and_its_ramp_construct() -> None:
