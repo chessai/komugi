@@ -4,9 +4,9 @@
 // import/export names its own `.ts` extension, no bundler-only shorthand)
 // make a regex walk sufficient without pulling in a TS parser dependency.
 
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // This module lives at packages/engine/test/support/, so four directories up
@@ -101,18 +101,12 @@ function stripComments(text: string): string {
 function findRepoRoot(startDir: string): string {
   // An entry inside this repo's own tree always roots at REPO_ROOT, with or
   // without a `.git` above it. An entry outside the tree (e.g. a fixture
-  // planted under os.tmpdir()) keeps the old walk-up-for-.git behaviour, so
-  // its module paths stay relative to wherever it actually lives.
+  // planted under os.tmpdir()) roots at its own startDir instead of walking
+  // up for `.git` (KOM-1391: a stray `.git` above tmpdir rooted fixtures
+  // wrongly, at a directory above where the fixture's files actually live).
   const rel = relative(REPO_ROOT, startDir);
   if (rel === '' || !rel.startsWith('..')) return REPO_ROOT;
-
-  let dir = startDir;
-  for (;;) {
-    if (existsSync(join(dir, '.git'))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) return startDir;
-    dir = parent;
-  }
+  return startDir;
 }
 
 function toRepoRelative(repoRoot: string, absPath: string): string {

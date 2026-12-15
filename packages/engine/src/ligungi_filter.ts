@@ -147,9 +147,9 @@ function stepsToTarget(sy: number, sx: number, dy: number, dx: number, kr: numbe
   return t;
 }
 
-type Ray = { dy: number; dx: number; sy: number; sx: number; length: number };
+export type Ray = { dy: number; dx: number; sy: number; sx: number; length: number };
 
-function geometricAdmit(
+export function geometricAdmit(
   pcTi: number, pcColor: number, pcTier: number, py: number, px: number, kr: number, kf: number,
 ): Ray | null {
   for (let i = 0; i < 8; i++) {
@@ -191,7 +191,7 @@ function geometricAdmit(
 // design doc 4.1): p's own square, the wing square, every reverse-probe
 // square, every ligungi elbow square, and every forward square visited up to
 // the target or the first blocker inclusive.
-function walkForReadset(
+export function walkForReadset(
   board: Board,
   dy: number,
   dx: number,

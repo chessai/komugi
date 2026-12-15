@@ -1,0 +1,3267 @@
+{
+ "rows": [
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/9/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/7|d:s|1/9/9/9/9/9/m8 -/j1 b 1 - 40",
+   "line": [
+    "新小(2-1-1)"
+   ],
+   "nodes": 4,
+   "plies": 1,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "9/9/9/9/9/9/1w7/1|G:D|7/M|G:D|6m -/j1 b 0 - 20",
+   "line": [
+    "新小(8-9-1)"
+   ],
+   "nodes": 6,
+   "plies": 1,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/7|d:s|1/9/9/9/9/9/m8 -/f1 b 3 - 40",
+   "line": [],
+   "nodes": 1,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/9/9/9/9/9/9/m8 -/j1 b 3 - 40",
+   "line": [],
+   "nodes": 3,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "6j1M/6jj1/9/8w/9/9/9/m8/D8 -/- b 0 - 40",
+   "line": [],
+   "nodes": 1,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1|G:D|7/1|d:s|7/9/9/9/9/9/8m -/j1 b 3 - 40",
+   "line": [
+    "新小(2-9-1)"
+   ],
+   "nodes": 4,
+   "plies": 1,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1|G:D|7/9/9/9/9/9/9/8m -/j1 b 3 - 40",
+   "line": [],
+   "nodes": 3,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/9/4|d:a|4/9/2|D:D:D|6/3m1I3/1d7 J1/- w 3 - 40",
+   "line": [
+    "新小(8-7-1)",
+    "帥(8-6-1)(9-6-1)",
+    "小(8-7-1)(9-7-1)"
+   ],
+   "nodes": 65,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1|G:D|7/W8/2|d:g|6/5F3/9/9/9/8m -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-9-1)",
+    "侍(3-9-1)(2-9-2)付",
+    "大(4-7-2)(2-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/9/5f3/2|D:G|6/w8/1|g:d|7/m|g:d|7 D1/- w 3 - 41",
+   "line": [
+    "新兵(8-9-1)",
+    "侍(7-9-1)(8-9-2)付",
+    "大(6-7-2)(8-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/9/3f5/6|D:G|2/8w/7|g:d|1/7|g:d|m D1/- w 3 - 41",
+   "line": [
+    "新兵(8-1-1)",
+    "侍(7-1-1)(8-1-2)付",
+    "大(6-3-2)(8-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/9/4|d:a|4/9/2|D:D:D|2S3/3m1I3/1d7 J1/- w 3 - 40",
+   "line": [
+    "新小(8-7-1)"
+   ],
+   "nodes": 52,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7G1/7DW/6|d:g|2/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7G1/8W/6|d:g|D1/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 15,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|W/9/6|d:g|2/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "大(4-3-2)(2-1-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/9/6|d:g|1W/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "大(4-3-2)(4-1-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/3F5/9/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/2F6/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/4F4/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/9/2F6/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/9/4F4/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7GM/7|G:D:D|1/8W/6|d:g|2/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 9,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D:D|M/7G1/8W/6|d:g|2/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 8,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1G7/WD7/2|d:g|6/9/5F3/9/9/8m -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1G7/W8/1D|d:g|6/9/5F3/9/9/8m -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 14,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/W|G:D|7/9/2|d:g|6/9/5F3/9/9/8m -/d1 b 3 - 40",
+   "line": [
+    "大(4-7-2)(2-9-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1|G:D|7/9/W1|d:g|6/9/5F3/9/9/8m -/d1 b 3 - 40",
+   "line": [
+    "大(4-7-2)(4-9-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1|G:D|7/W8/2|d:g|6/5F3/9/9/9/8m -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-9-1)",
+    "侍(3-9-1)(2-9-2)付",
+    "大(4-7-2)(2-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1|G:D|7/W8/2|d:g|6/9/4F4/9/9/8m -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-9-1)",
+    "侍(3-9-1)(2-9-2)付",
+    "大(4-7-2)(2-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1|G:D|7/W8/2|d:g|6/9/6F2/9/9/8m -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-9-1)",
+    "侍(3-9-1)(2-9-2)付",
+    "大(4-7-2)(2-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1|G:D|7/W8/2|d:g|6/9/9/4F4/9/8m -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-9-1)",
+    "侍(3-9-1)(2-9-2)付",
+    "大(4-7-2)(2-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1|G:D|7/W8/2|d:g|6/9/9/6F2/9/8m -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-9-1)",
+    "侍(3-9-1)(2-9-2)付",
+    "大(4-7-2)(2-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "MG7/1|G:D:D|7/W8/2|d:g|6/9/5F3/9/9/8m -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 7,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D:D|7/1G7/W8/2|d:g|6/9/5F3/9/9/8m -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 7,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7G1/7DW/6|d:g|2/9/3F5/4D4/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7G1/8W/6|d:g|D1/9/3F5/4D4/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 15,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|W/9/6|d:g|2/9/3F5/4D4/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "大(4-3-2)(2-1-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/9/6|d:g|1W/9/3F5/4D4/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "大(4-3-2)(4-1-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/3F5/9/4D4/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/2F6/4D4/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/4F4/4D4/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/9/2F1D4/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/3FD4/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/3F5/9/4D4/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7GM/7|G:D:D|1/8W/6|d:g|2/9/3F5/4D4/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 9,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D:D|M/7G1/8W/6|d:g|2/9/3F5/4D4/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 8,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/9/4|D:F|4/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/4f4/9/9/2|D:G|6/w8/1|g:d|7/m|g:d|7 D1/- w 3 - 41",
+   "line": [
+    "新兵(8-9-1)",
+    "侍(7-9-1)(8-9-2)付",
+    "大(6-7-2)(8-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/6f2/9/9/2|D:G|6/w8/1|g:d|7/m|g:d|7 D1/- w 3 - 41",
+   "line": [
+    "新兵(8-9-1)",
+    "侍(7-9-1)(8-9-2)付",
+    "大(6-7-2)(8-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/4f4/9/2|D:G|6/w8/1|g:d|7/m|g:d|7 D1/- w 3 - 41",
+   "line": [
+    "新兵(8-9-1)",
+    "侍(7-9-1)(8-9-2)付",
+    "大(6-7-2)(8-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/6f2/9/2|D:G|6/w8/1|g:d|7/m|g:d|7 D1/- w 3 - 41",
+   "line": [
+    "新兵(8-9-1)",
+    "侍(7-9-1)(8-9-2)付",
+    "大(6-7-2)(8-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/9/5f3/2|D:G|6/w8/1|g:d|7/m|g:d|7 D1/- w 3 - 41",
+   "line": [
+    "新兵(8-9-1)",
+    "侍(7-9-1)(8-9-2)付",
+    "大(6-7-2)(8-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/5f3/9/w1|D:G|6/9/1|g:d|7/m|g:d|7 D1/- w 3 - 41",
+   "line": [
+    "大(6-7-2)(6-9-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/5f3/9/2|D:G|6/9/w|g:d|7/m|g:d|7 D1/- w 3 - 41",
+   "line": [
+    "大(6-7-2)(8-9-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/5f3/9/1d|D:G|6/w8/1g7/m|g:d|7 D1/- w 3 - 41",
+   "line": [],
+   "nodes": 12,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/5f3/9/2|D:G|6/wd7/1g7/m|g:d|7 D1/- w 3 - 41",
+   "line": [],
+   "nodes": 3,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/5f3/9/2|D:G|6/w8/1g7/m|g:d:d|7 D1/- w 3 - 41",
+   "line": [],
+   "nodes": 11,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/5f3/9/2|D:G|6/w8/1|g:d:d|7/mg7 D1/- w 3 - 41",
+   "line": [],
+   "nodes": 9,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/2f6/9/9/6|D:G|2/8w/7|g:d|1/7|g:d|m D1/- w 3 - 41",
+   "line": [
+    "新兵(8-1-1)",
+    "侍(7-1-1)(8-1-2)付",
+    "大(6-3-2)(8-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/4f4/9/9/6|D:G|2/8w/7|g:d|1/7|g:d|m D1/- w 3 - 41",
+   "line": [
+    "新兵(8-1-1)",
+    "侍(7-1-1)(8-1-2)付",
+    "大(6-3-2)(8-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/2f6/9/6|D:G|2/8w/7|g:d|1/7|g:d|m D1/- w 3 - 41",
+   "line": [
+    "新兵(8-1-1)",
+    "侍(7-1-1)(8-1-2)付",
+    "大(6-3-2)(8-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/4f4/9/6|D:G|2/8w/7|g:d|1/7|g:d|m D1/- w 3 - 41",
+   "line": [
+    "新兵(8-1-1)",
+    "侍(7-1-1)(8-1-2)付",
+    "大(6-3-2)(8-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/9/3f5/6|D:G|2/8w/7|g:d|1/7|g:d|m D1/- w 3 - 41",
+   "line": [
+    "新兵(8-1-1)",
+    "侍(7-1-1)(8-1-2)付",
+    "大(6-3-2)(8-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/3f5/9/6|D:G|1w/9/7|g:d|1/7|g:d|m D1/- w 3 - 41",
+   "line": [
+    "大(6-3-2)(6-1-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/3f5/9/6|D:G|2/9/7|g:d|w/7|g:d|m D1/- w 3 - 41",
+   "line": [
+    "大(6-3-2)(8-1-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/3f5/9/6|D:G|d1/8w/7g1/7|g:d|m D1/- w 3 - 41",
+   "line": [],
+   "nodes": 12,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/3f5/9/6|D:G|2/7dw/7g1/7|g:d|m D1/- w 3 - 41",
+   "line": [],
+   "nodes": 3,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/3f5/9/6|D:G|2/8w/7g1/7|g:d:d|m D1/- w 3 - 41",
+   "line": [],
+   "nodes": 11,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/3f5/9/6|D:G|2/8w/7|g:d:d|1/7gm D1/- w 3 - 41",
+   "line": [],
+   "nodes": 11,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw1M1/3n5/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 292,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw2M/3n5/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [
+    "槍(1-2-1)(2-2-2)付",
+    "帥(3-1-1)(4-1-1)",
+    "大(1-6-2)(1-1-2)付"
+   ],
+   "nodes": 38,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n4M/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 95,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n5/3rt1M1J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 305,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3MJ/3rt4/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 245,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt2J1/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [
+    "砲(2-2-1)(5-2-2)付",
+    "帥(4-2-1)(3-1-1)",
+    "新砦(4-2-1)"
+   ],
+   "nodes": 191,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt4/1Sfd1N2J/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 305,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3S3M1/3rt3J/2fd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 227,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/S2rt3J/2fd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/2Srt3J/2fd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/2fd1N3/S2|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/2fd1N3/2S|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/2fd1N3/3|I:n|4N/2SS1NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n1N1M1/3rt3J/1Sfd5/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 181,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rN3J/1Sfd5/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 205,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rtN2J/1Sfd5/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 189,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt1N1J/1Sfd5/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 188,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd5/3|I:n|1N2N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 203,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N1N1/3|I:n|5/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 209,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N2N/3|I:n|5/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 209,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/SSfd1N3/3|I:n|4N/5NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/1S1|I:n|4N/5NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/5NA1|C:W|/WSR|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|N3N/2S3A1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|1N2N/2S3A1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|2N1N/2S3A1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1NA2/3|I:n|4N/2S2N2|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 206,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N1A1/3|I:n|4N/2S2N2|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 207,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1NW2/3|I:n|4N/2S2NA1C/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 210,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|3WN/2S2NA1C/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1C/W1R|D:G|1F|R:A||F:D|W J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/W1S2NA1|C:W|/2R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/1WS2NA1|C:W|/2R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/WR1|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:G|4N/2S2NA1|C:W|/W1RD1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|1G2N/2S2NA1|C:W|/W1RD1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2SG1NA1|C:W|/W1RD1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S1GNA1|C:W|/W1RD1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1RDGF|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|F1|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1SfdAN3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1FR|F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 206,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1NA2/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1FR|F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 206,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N2A/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1FR|F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 205,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|1A2N/2S2NA1|C:W|/W1R|D:G|1FR|F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|2A1N/2S2NA1|C:W|/W1R|D:G|1FR|F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 210,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|3AN/2S2NA1|C:W|/W1R|D:G|1FR|F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 210,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|3DN/2S2NA1|C:W|/W1R|D:G|1F|R:A|F1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NAD|C:W|/W1R|D:G|1F|R:A|F1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n5/3rt3|J:M|/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 10,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3|n:S|3M1/3rt3J/2fd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 227,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3r|t:N|3J/1Sfd5/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 208,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3|J:N|/1Sfd1N3/3|I:n|5/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 410,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1|N:N|3/3|I:n|4N/2S3A1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S3A1|C:W|/W1R|D:G|1|F:N||R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1|N:A|3/3|I:n|4N/2S2N2|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 214,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4|N:W|/2S2NA1C/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 203,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2|S:R|2NA1|C:W|/W2|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n:G|4N/2S2NA1|C:W|/W1RD1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 205,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2|S:G|2NA1|C:W|/W1RD1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1|R:G|D1F|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1RD1|F:G||R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2|N:F|A1|C:W|/W1R|D:G|2|R:A||F:D|1 J1D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/J2n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/1J1n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/2Jn3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3nJ2M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 181,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n1J1M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 185,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n2JM1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 205,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3MJ/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 180,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/J2rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/1J1rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/2Jrt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rtJ2J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 189,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt1J1J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 194,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt2JJ/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [
+    "砲(2-2-1)(5-2-2)付",
+    "帥(4-2-1)(3-1-1)",
+    "新弓(1-1-2)付"
+   ],
+   "nodes": 195,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3|J:J|/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 416,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/JSfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1|S:J|fd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 203,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1SfdJN3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1|N:J|3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1NJ2/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 207,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N1J1/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 207,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N2J/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 206,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/J2|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/1J1|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/2J|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|J3N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|1J2N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|2J1N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|3JN/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4|N:J|/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 200,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/J1S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/1JS2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2|S:J|2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2SJ1NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S1JNA1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2|N:J|A1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2N|A:J|1|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NAJ|C:W|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W:J|/W1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/|W:J|1R|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/WJR|D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1|R:J||D:G|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G:J|1F|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|JF|R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1|F:J||R:A||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A:J||F:D|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D:J|1 D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|J D2K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/D2n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/1D1n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/2Dn3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3nD2M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 181,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n1D1M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 181,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n2DM1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 196,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3MD/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 177,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/D2rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/1D1rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/2Drt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rtD2J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 189,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt1D1J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 188,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt2DJ/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [
+    "砲(2-2-1)(5-2-2)付",
+    "帥(4-2-1)(3-1-1)",
+    "新弓(1-1-2)付"
+   ],
+   "nodes": 195,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3|J:D|/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 448,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/DSfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1|S:D|fd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1SfdDN3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1|N:D|3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1ND2/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N1D1/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 210,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N2D/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 203,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/D2|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/1D1|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/2D|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|D3N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|1D2N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|2D1N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|3DN/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4|N:D|/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 203,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/D1S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/1DS2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2|S:D|2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2SD1NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S1DNA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2|N:D|A1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2N|A:D|1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NAD|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W:D|/W1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/|W:D|1R|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/WDR|D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1|R:D||D:G|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G:D|1F|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|DF|R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1|F:D||R:A||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A:D||F:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D:D|1 J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|D J1D1K1T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 204,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/K2n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/1K1n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/2Kn3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3nK2M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 181,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n1K1M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 183,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n2KM1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 200,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3MK/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 180,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/K2rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/1K1rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/2Krt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rtK2J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 189,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt1K1J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 185,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt2KJ/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [
+    "砲(2-2-1)(5-2-2)付",
+    "帥(4-2-1)(3-1-1)",
+    "新弓(1-1-2)付"
+   ],
+   "nodes": 195,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3|J:K|/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 452,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/KSfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1|S:K|fd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1SfdKN3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 202,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1|N:K|3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1NK2/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 202,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N1K1/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N2K/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 202,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/K2|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/1K1|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/2K|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|K3N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|1K2N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|2K1N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|3KN/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 207,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4|N:K|/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 202,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/K1S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/1KS2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2|S:K|2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2SK1NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S1KNA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2|N:K|A1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2N|A:K|1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NAK|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W:K|/W1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 203,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/|W:K|1R|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/WKR|D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1|R:K||D:G|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G:K|1F|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|KF|R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1|F:K||R:A||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A:K||F:D|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D:K|1 J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 207,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|K J1D2T1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/T2n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/1T1n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/2Tn3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3nT2M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 181,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n1T1M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 181,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n2TM1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 206,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3MT/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 181,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/T2rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/1T1rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/2Trt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rtT2J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 189,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt1T1J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 185,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt2TJ/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [
+    "砲(2-2-1)(5-2-2)付",
+    "帥(4-2-1)(3-1-1)",
+    "新弓(1-1-2)付"
+   ],
+   "nodes": 195,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3|J:T|/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 404,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/TSfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1|S:T|fd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 203,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1SfdTN3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1|N:T|3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 200,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1NT2/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 208,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N1T1/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N2T/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 207,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/T2|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/1T1|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/2T|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|T3N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|1T2N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|2T1N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|3TN/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4|N:T|/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 200,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/T1S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/1TS2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2|S:T|2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2ST1NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S1TNA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2|N:T|A1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2N|A:T|1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NAT|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W:T|/W1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/|W:T|1R|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/WTR|D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1|R:T||D:G|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G:T|1F|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|TF|R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1|F:T||R:A||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A:T||F:D|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D:T|1 J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|T J1D2K1/f1d1a1 b 3 - 42",
+   "line": [],
+   "nodes": 201,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/9/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M|G:D|7/1|G:D|7/W8/2|d:g|6/5F3/9/9/9/8m -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-9-1)",
+    "侍(3-9-1)(2-9-2)付",
+    "大(4-7-2)(2-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/9/5f3/2|D:G|6/w8/1|g:d|7/m|g:d|7 D1/- w 3 - 41",
+   "line": [
+    "新兵(8-9-1)",
+    "侍(7-9-1)(8-9-2)付",
+    "大(6-7-2)(8-9-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "M8/9/9/9/3f5/6|D:G|2/8w/7|g:d|1/7|g:d|m D1/- w 3 - 41",
+   "line": [
+    "新兵(8-1-1)",
+    "侍(7-1-1)(8-1-2)付",
+    "大(6-3-2)(8-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "8M/9/9/9/4|d:a|4/9/2|D:D:D|6/3m1I3/1d7 J1/- w 3 - 40",
+   "line": [],
+   "nodes": 58,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7G1/7DW/6|d:g|2/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7G1/8W/6|d:g|D1/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 15,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|W/9/6|d:g|2/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "大(4-3-2)(2-1-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/9/6|d:g|1W/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "大(4-3-2)(4-1-2)付"
+   ],
+   "nodes": 4,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/3F5/9/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/2F6/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/4F4/9/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/9/2F6/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/9/4F4/9/m8 -/d1 b 3 - 40",
+   "line": [
+    "新兵(2-1-1)",
+    "侍(3-1-1)(2-1-2)付",
+    "大(4-3-2)(2-1-3)付"
+   ],
+   "nodes": 16,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7GM/7|G:D:D|1/8W/6|d:g|2/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 9,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "7|G:D:D|M/7G1/8W/6|d:g|2/9/3F5/9/9/m8 -/d1 b 3 - 40",
+   "line": [],
+   "nodes": 8,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "|a:n|s4j1c/jw|r:w|1|k:m|1|f:f|2/2|r:i|4d|g:a|/1|N:J|t2d3/5J3/4|W:M|1A2/2N3I2/W|F:S|2|K:S|1N2/A|R:C:G|1F2R2 D4T1/n2s1d2 b 3 - 31",
+   "line": [],
+   "nodes": 12,
+   "plies": 3,
+   "rules": 0,
+   "verdict": "NO_MATE"
+  },
+  {
+   "budget": 500,
+   "fen": "9/2m6/2|d:d:d|6/9/4|D:A|4/9/9/9/8M -/- w 3 - 40",
+   "line": [],
+   "nodes": 1,
+   "plies": 3,
+   "rules": 1,
+   "verdict": "NO_MATE"
+  }
+ ],
+ "schema": "kom1355-tsume-parity/1"
+}

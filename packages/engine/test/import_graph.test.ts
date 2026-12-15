@@ -13,6 +13,7 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { scanText, walkImports } from './support/import_graph.ts';
+import { mkdirSync } from 'node:fs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..', '..', '..');
@@ -161,4 +162,24 @@ test('await import of src/index.ts exposes the worker-host/engine/backend surfac
   assert.equal(typeof mod.probeBackend, 'function');
   assert.equal(typeof mod.BackendError, 'function');
   assert.equal(typeof mod.applyMove, 'function');
+});
+
+// KOM-1391: a stray `.git` above tmpdir must not root an out-of-tree entry
+// at that `.git`'s directory instead of the entry's own directory.
+test('an out-of-tree entry roots at its own directory, even under a stray .git', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kom-1391-import-graph-'));
+  try {
+    mkdirSync(join(dir, '.git'));
+    mkdirSync(join(dir, 'sub'));
+    writeFileSync(join(dir, 'sub', 'entry.ts'), "import './b.ts';\n", 'utf8');
+    writeFileSync(join(dir, 'sub', 'b.ts'), 'export const X = 1;\n', 'utf8');
+
+    const result = walkImports(join(dir, 'sub', 'entry.ts'));
+    assert.deepEqual(result.modules, ['b.ts', 'entry.ts']);
+
+    const findings = scanText(result.modules, join(dir, 'sub'));
+    assert.deepEqual(findings, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
