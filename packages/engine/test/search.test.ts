@@ -39,11 +39,14 @@ type TacticalRecord = {
   candidate_transitions: number;
   skipped_reason: string | null;
   truncated: boolean;
+  drop_mate_refuted: number[];
+  drop_mate_witness: number | null;
 } | null;
 
 type SearchRecord = {
   config: SearchConfig & {
     discovery: boolean;
+    drop_mate: boolean;
     draftmin: number;
     mlh: { lam: number; tau0: number; tau1: number; slope: number };
   };
@@ -120,6 +123,7 @@ test('search() reproduces exact fixture results, production tuple first (4.3 com
     return [
       rec.config.playouts,
       rec.config.discovery,
+      rec.config.drop_mate,
       rec.config.draftmin,
       rec.config.mlh.lam,
       rec.config.mlh.tau0,
@@ -131,6 +135,8 @@ test('search() reproduces exact fixture results, production tuple first (4.3 com
   let checked = 0;
   let mlhGatedSeen = 0;
   let draftSkipSeen = 0;
+  let dropMateCheckedSeen = 0;
+  let dropMateDraftSkipSeen = 0;
   let groupKey: string | null = null;
   let tree: MatchTree | null = null;
   let ctx: MlhContext | null = null;
@@ -157,7 +163,7 @@ test('search() reproduces exact fixture results, production tuple first (4.3 com
     }
 
     const state = rootStateFor(rec);
-    const result = search(tree!, state, rec.config, { discovery: rec.config.discovery });
+    const result = search(tree!, state, rec.config, { discovery: rec.config.discovery, dropMateDefence: rec.config.drop_mate });
 
     const where = `${rec.position.fen} (discovery=${rec.config.discovery}, draftmin=${rec.config.draftmin}, lam=${rec.config.mlh.lam}, sims=${rec.config.playouts})`;
 
@@ -209,6 +215,12 @@ test('search() reproduces exact fixture results, production tuple first (4.3 com
       assert.equal(tactical.skippedReason, want.skipped_reason, `${where}: tactical.skipped_reason`);
       assert.equal(tactical.truncated, want.truncated, `${where}: tactical.truncated`);
       if (tactical.skippedReason === 'draft') draftSkipSeen++;
+      if (rec.config.drop_mate) {
+        assert.deepEqual(tactical.dropMateRefuted, want.drop_mate_refuted, `${where}: tactical.drop_mate_refuted`);
+        assert.equal(tactical.dropMateWitness, want.drop_mate_witness, `${where}: tactical.drop_mate_witness`);
+        if (tactical.dropMateSkipped === null) dropMateCheckedSeen++;
+        if (tactical.dropMateSkipped === 'draft') dropMateDraftSkipSeen++;
+      }
     }
 
     if (ctx!.gated > 0) mlhGatedSeen++;
@@ -221,6 +233,10 @@ test('search() reproduces exact fixture results, production tuple first (4.3 com
   assert.ok(checked > 0, 'no records checked');
   assert.ok(mlhGatedSeen > 0, 'no record exercised the MLH gate: the production tuple should (design 4.3 M4)');
   assert.ok(draftSkipSeen > 0, 'no record hit the draft skip: a masked draft root should (design 4.3 M4)');
+  // KOM-1355 W2: 7 of _build_positions' 9 positions are post-draft, so 14 of the 18 production records
+  // run the drop-mate check under 'komugi' and the 4 drafting records skip it.
+  assert.equal(dropMateCheckedSeen, 14, 'production records that ran the drop-mate check');
+  assert.equal(dropMateDraftSkipSeen, 4, 'production records that skipped the drop-mate check in the draft');
 });
 
 // The three properties adapter.py's own unit test pins for mlh_utility_term

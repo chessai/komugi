@@ -32,6 +32,10 @@ export interface RequestConfig {
   draftmin?: number;
   discovery?: boolean;
   mlh?: MlhRequestConfig;
+  // KOM-1355 (Unit 7b, section 6 R9): overrides PRODUCTION_IDENTITY's
+  // drop-mate defence for this request. Effective only together with
+  // `discovery` (V6): the check runs iff `discovery && dropMateDefence`.
+  dropMateDefence?: boolean;
 }
 
 export interface WorkerRequest {
@@ -161,6 +165,12 @@ export interface WorkerStats {
   sims: number;
   draftmin: number;
   discovery: 'on' | 'off';
+  // KOM-1355 (Unit 7b, section 6): the EFFECTIVE drop-mate flag
+  // (`discovery && dropMateDefence`, V6) -- 'off' whenever discovery is off.
+  // Every 0.3.0 reply carries it; the type marks it optional (KOM-1400) so a
+  // consumer that builds WorkerStats literals is not broken by the new field
+  // (design section 6: not a breaking change to the API shape).
+  dropMate?: 'on' | 'off';
   mlh: string;
   // Present only when the request set `timing: true`.
   phases?: WorkerPhases;
@@ -529,12 +539,16 @@ export interface WorkerPonderAbandonReply {
 // draftmin 0, lam 0, tau0 0.20, tau1 0.40, slope 32 -- the Python match
 // server's and MLH search wrapper's own defaults) stay reachable through a request's
 // `config`, which overrides field by field.
+// KOM-1355 (Unit 7b, section 6 R9): the drop-mate defence ships ON
+// (`dropMateDefence: true`); the bare server's default is off.
 export const PRODUCTION_IDENTITY: {
   discovery: boolean;
   draftmin: number;
   mlh: { lam: number; tau0: number; tau1: number; slope: number };
+  dropMateDefence: boolean;
 } = {
   discovery: true,
   draftmin: 10,
   mlh: { lam: 0.05, tau0: 0.8, tau1: 0.9, slope: 32 },
+  dropMateDefence: true,
 };

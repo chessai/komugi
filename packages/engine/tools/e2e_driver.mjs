@@ -136,7 +136,11 @@ export class FastEngine {
         this.tree.evaluator = singleWdl;
         this.tree.batchEvaluator = batchWdl;
       }
-      const searchOpts = { discovery: PRODUCTION_IDENTITY.discovery, ply: game.turns };
+      const searchOpts = {
+        discovery: PRODUCTION_IDENTITY.discovery,
+        dropMateDefence: PRODUCTION_IDENTITY.dropMateDefence,
+        ply: game.turns,
+      };
       const started = Date.now();
       const result = await searchFastAsync(
         this.tree, state, { ...treeConfig, playouts: request.sims }, searchOpts, batch,

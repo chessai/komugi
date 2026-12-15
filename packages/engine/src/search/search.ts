@@ -34,6 +34,10 @@ import {
   type MaybeAsyncWdlEvaluator,
 } from './tree.ts';
 import type { Overlay } from './virtual.ts';
+import { colorOf, typeIndex, type Board } from '../board.ts';
+import { MARSHAL, WHITE } from '../constants.ts';
+import { inCheck } from '../terminal.ts';
+import { ownMateWitness, verifyOpponentMate } from '../tsume.ts';
 
 const WDL = 3;
 
@@ -77,6 +81,11 @@ export interface MatchTactical {
   // transition cap, or SearchOptions.surveyShouldStop (a deadline, a stop,
   // a ponder search).
   truncated: boolean;
+  // KOM-1355 (Unit 7a): present only when SearchOptions.dropMateDefence is
+  // true, so a reply with the check off stays byte-identical.
+  dropMateRefuted?: number[];
+  dropMateWitness?: number | null;
+  dropMateSkipped?: 'hook' | 'draft' | null;
 }
 
 export interface MatchResult {
@@ -114,6 +123,9 @@ export interface SearchPhases {
   playoutsMs: number; // every playout, evaluator time included
   selectMs: number; // the unfiltered selectAction
   surveyMs: number; // refutation survey + the filtered selectAction (0 when skipped)
+  // KOM-1355: D4 + the drop-mate selection loop. Present iff the check is
+  // effective (dropMateDefence && discovery), so timing with it off is unchanged.
+  dropMateMs?: number;
   resultMs: number; // buildResult (LCB scores, root WDL)
   searchMs: number; // entry to return
   evaluateMs: number; // inside the evaluator, summed over every call
@@ -125,6 +137,9 @@ export interface SearchOptions {
   // no survey at all, es.EngineServer's own "no provider" reading).
   discovery: boolean;
   tacticalTransitionCap?: number;
+  // KOM-1355 (Unit 7a): the drop-mate defence (design section 4). Effective
+  // only together with `discovery` (section 6, V6). Default false.
+  dropMateDefence?: boolean;
   ply?: number;
   // KOM-1081: a monotonic clock (e.g. () => performance.now()). Given, the
   // result carries `phases`; absent, nothing is timed. Instrumentation only:
@@ -162,7 +177,7 @@ function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
   return typeof value === 'object' && value !== null && typeof (value as Promise<T>).then === 'function';
 }
 
-type LapPhase = 'setupMs' | 'rootEvalMs' | 'rootWinMs' | 'playoutsMs' | 'selectMs' | 'surveyMs' | 'resultMs';
+type LapPhase = 'setupMs' | 'rootEvalMs' | 'rootWinMs' | 'playoutsMs' | 'selectMs' | 'surveyMs' | 'dropMateMs' | 'resultMs';
 
 // KOM-1081: accumulates one search's phase times. `lap(name)` charges the
 // time since the previous lap to `name`.
@@ -183,15 +198,16 @@ class PhaseTimer {
     evaluatorCalls: 0,
   };
 
-  constructor(clock: () => number) {
+  constructor(clock: () => number, dropMate = false) {
     this.clock = clock;
+    if (dropMate) this.phases.dropMateMs = 0;
     this.start = clock();
     this.last = this.start;
   }
 
   lap(name: LapPhase): void {
     const now = this.clock();
-    this.phases[name] += now - this.last;
+    this.phases[name] = (this.phases[name] ?? 0) + (now - this.last);
     this.last = now;
   }
 
@@ -320,6 +336,119 @@ function winnerOf(state: MatchState): number | null {
   if (wdl[0] === 1.0) return state.toPlay();
   if (wdl[2] === 1.0) return 1 - state.toPlay();
   return null;
+}
+
+// KOM-1355 section 6 / V6: the defence runs only together with the survey.
+function dropMateEffective(opts: SearchOptions): boolean {
+  return opts.discovery && opts.dropMateDefence === true;
+}
+
+// KOM-1355 (design section 4): the drop-mate defence's budgets, in df-pn
+// nodes (search.py's DROP_MATE_* constants).
+export const DROP_MATE_CANDIDATE_NODE_BUDGET = 500;
+export const DROP_MATE_MOVE_NODE_BUDGET = 2000;
+export const DROP_MATE_OWN_NODE_BUDGET = 500;
+
+type DropMateRecord = { refuted: number[]; witness: number | null; skipped: 'hook' | 'draft' | null };
+export type DropMateVerify = (index: number, nodeBudget: number) => [string, number];
+
+const NO_DROP_MATE: DropMateRecord = { refuted: [], witness: null, skipped: null };
+
+// tsume.ts's marshalMissing (module-private there): a marshal not on the
+// board in exactly one copy per colour.
+function marshalOffBoard(board: Board): boolean {
+  let white = 0;
+  let black = 0;
+  for (const code of board.cells) {
+    if (code === 0 || typeIndex(code) !== MARSHAL) continue;
+    if (colorOf(code) === WHITE) white += 1;
+    else black += 1;
+  }
+  return white !== 1 || black !== 1;
+}
+
+// GameMarshalCaptureProvider.drop_mate_verdict (tactical.py): whether `action`,
+// played from `state`, exposes the mover to a checks-only forced mate.
+// make/undo on the one state, like the KOM-233 survey; `state` is unchanged
+// on return.
+export function dropMateVerdict(state: MatchState, action: number, nodeBudget: number): [string, number] {
+  const mover = state.toPlay();
+  state.play(action);
+  try {
+    if (state.isTerminal()) return ['NO_MATE', 0];
+    const child = state.game.board.copy();
+    if (marshalOffBoard(child)) return ['NO_MATE', 0];
+    const config = state.game.config;
+    // S4 guard 2: a candidate that leaves the mover's own marshal in check
+    // (rules without the self-exposure filter) is lost at 0 nodes.
+    if (inCheck(child, mover, config)) return ['MATE', 0];
+    const result = verifyOpponentMate(child, config, nodeBudget, { withLine: false });
+    return [result.verdict, result.nodes];
+  } finally {
+    state.undo();
+  }
+}
+
+// GameMarshalCaptureProvider.own_mate (tactical.py) / D4: our own
+// checks-only forced mate at the root, or null.
+function dropMateOwn(state: MatchState, nodeBudget: number): number | null {
+  const board = state.game.board;
+  const config = state.game.config;
+  if (marshalOffBoard(board) || inCheck(board, 1 - board.turn, config)) return null;
+  const [witness] = ownMateWitness(board.copy(), config, nodeBudget);
+  if (witness === null) return null;
+  state.play(witness);
+  const terminal = state.isTerminal();
+  state.undo();
+  return terminal ? null : witness;
+}
+
+// search.py's _drop_mate_select (design section 4, U12), verbatim: walk
+// candidates under `base` from `filtered`, striking each proven self-mate,
+// until one survives, the mask runs out, or `moveBudget` is spent. Returns
+// [played index, refuted action ids ascending].
+export function dropMateSelect(
+  root: MatchNode,
+  config: SelectConfig,
+  tree: MatchTree,
+  filtered: number,
+  actions: ArrayLike<number>,
+  base: Uint8Array,
+  verify: DropMateVerify,
+  moveBudget: number,
+): [number, number[]] {
+  let i = filtered;
+  const refuted: number[] = [];
+  const struck = new Uint8Array(root.width);
+  let remaining = moveBudget;
+  const sorted = (): number[] => [...refuted].sort((a, b) => a - b);
+  for (;;) {
+    const [verdict, nodes] = verify(i, Math.min(DROP_MATE_CANDIDATE_NODE_BUDGET, remaining));
+    remaining -= nodes;
+    if (verdict !== 'MATE') return [i, sorted()];
+    refuted.push(actions[i]!);
+    struck[i] = 1;
+    const mask = new Uint8Array(root.width);
+    for (let k = 0; k < root.width; k++) mask[k] = base[k] && !struck[k] ? 1 : 0;
+    if (!anyTrue(mask)) return [filtered, sorted()];
+    i = selectAction(root, config, { bias: tree.bias, allowed: mask });
+    if (remaining <= 0) return [i, sorted()];
+  }
+}
+
+// The section 4 block after KOM-233's filter: `base` is KOM-233's mask when
+// it refuted something and not everything, else all-true (S5).
+function runDropMateLoop(
+  state: MatchState,
+  root: MatchNode,
+  config: SelectConfig,
+  tree: MatchTree,
+  filtered: number,
+  allowed: Uint8Array,
+): [number, number[]] {
+  const base = anyTrue(allowed) && !allTrue(allowed) ? allowed : new Uint8Array(root.width).fill(1);
+  const verify: DropMateVerify = (i, budget) => dropMateVerdict(state, root.actions[i]!, budget);
+  return dropMateSelect(root, config, tree, filtered, root.actions, base, verify, DROP_MATE_MOVE_NODE_BUDGET);
 }
 
 function allTrue(mask: Uint8Array): boolean {
@@ -542,8 +671,9 @@ export class TacticalSurvey {
     rootWitness?: number | null;
     overridden?: number | null;
     skippedReason?: string | null;
+    dropMate?: DropMateRecord | undefined;
   }): MatchTactical {
-    return {
+    const out: MatchTactical = {
       providerId: PROVIDER_ID,
       rootWitness: opts.rootWitness ?? null,
       refuted: this.refuted.slice(),
@@ -553,6 +683,12 @@ export class TacticalSurvey {
       skippedReason: opts.skippedReason ?? null,
       truncated: this.truncated,
     };
+    if (opts.dropMate !== undefined) {
+      out.dropMateRefuted = opts.dropMate.refuted.slice();
+      out.dropMateWitness = opts.dropMate.witness;
+      out.dropMateSkipped = opts.dropMate.skipped;
+    }
+    return out;
   }
 }
 
@@ -650,6 +786,18 @@ function* searchGen(
   // winState), so both scans are guaranteed to find nothing and the scan is
   // the most expensive thing the move would do.
   const drafting = survey !== null && draftIsOpen(state);
+  // KOM-1355: the drop-mate defence runs only with the survey (section 6,
+  // V6), is skipped in the draft (S4) and under a scoreTerminal hook (R13),
+  // and records its fields only when requested (U7).
+  const dropMate = survey !== null && dropMateEffective(opts);
+  const dropMateHook = dropMate && state.game.scoreTerminal !== undefined;
+  const dropMateIdle: DropMateRecord | undefined = !dropMate
+    ? undefined
+    : drafting
+      ? { ...NO_DROP_MATE, skipped: 'draft' }
+      : dropMateHook
+        ? { ...NO_DROP_MATE, skipped: 'hook' }
+        : NO_DROP_MATE;
   if (survey !== null && !drafting) {
     const witness = survey.rootWin(state);
     timer?.lap('rootWinMs');
@@ -662,9 +810,24 @@ function* searchGen(
         playoutsUsed: 0,
         nodesAtEntry,
         evaluationsBefore,
-        tactical: survey.record({ rootWitness: witness }),
+        tactical: survey.record({ rootWitness: witness, dropMate: dropMateIdle }),
         deadlineHit: false,
       }, timer);
+    }
+    if (dropMate && !dropMateHook) {
+      // D4: our own proven mate is played outright, like the 1-ply win.
+      const own = dropMateOwn(state, DROP_MATE_OWN_NODE_BUDGET);
+      timer?.lap('dropMateMs');
+      if (own !== null) {
+        return buildResult(tree, config, root, {
+          action: own,
+          playoutsUsed: 0,
+          nodesAtEntry,
+          evaluationsBefore,
+          tactical: survey.record({ dropMate: { refuted: [], witness: own, skipped: null } }),
+          deadlineHit: false,
+        }, timer);
+      }
     }
   }
 
@@ -683,15 +846,28 @@ function* searchGen(
   timer?.lap('selectMs');
   let tactical: MatchTactical | null = null;
   if (survey !== null && drafting) {
-    tactical = survey.record({ skippedReason: SKIPPED_DRAFT });
+    tactical = survey.record({ skippedReason: SKIPPED_DRAFT, dropMate: dropMateIdle });
   } else if (survey !== null) {
     const unfiltered = index;
     const pick = (allowed: Uint8Array): number => filteredChoice(root, config, tree, unfiltered, allowed);
-    const filtered = pick(survey.refutationMask(state, root, pick));
+    const allowed = survey.refutationMask(state, root, pick);
+    const filtered = pick(allowed);
+    // `overridden` keeps its survey-only meaning (filtered vs unfiltered),
+    // computed before the drop-mate loop runs.
+    let played = filtered;
+    let dropMateRecord = dropMateIdle;
+    if (dropMate && !dropMateHook) {
+      timer?.lap('surveyMs');
+      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed);
+      played = loopIndex;
+      dropMateRecord = { refuted, witness: null, skipped: null };
+      timer?.lap('dropMateMs');
+    }
     tactical = survey.record({
       overridden: filtered !== index ? root.actions[index]! : null,
+      dropMate: dropMateRecord,
     });
-    index = filtered;
+    index = played;
     timer?.lap('surveyMs');
   }
 
@@ -782,6 +958,18 @@ export function* searchBatchedGen(
     ? new TacticalSurvey(opts.tacticalTransitionCap ?? DEFAULT_TRANSITION_CAP, opts.surveyShouldStop)
     : null;
   const drafting = survey !== null && draftIsOpen(state);
+  // KOM-1355: the drop-mate defence runs only with the survey (section 6,
+  // V6), is skipped in the draft (S4) and under a scoreTerminal hook (R13),
+  // and records its fields only when requested (U7).
+  const dropMate = survey !== null && dropMateEffective(opts);
+  const dropMateHook = dropMate && state.game.scoreTerminal !== undefined;
+  const dropMateIdle: DropMateRecord | undefined = !dropMate
+    ? undefined
+    : drafting
+      ? { ...NO_DROP_MATE, skipped: 'draft' }
+      : dropMateHook
+        ? { ...NO_DROP_MATE, skipped: 'hook' }
+        : NO_DROP_MATE;
   if (survey !== null && !drafting) {
     const witness = survey.rootWin(state);
     timer?.lap('rootWinMs');
@@ -791,9 +979,24 @@ export function* searchBatchedGen(
         playoutsUsed: 0,
         nodesAtEntry,
         evaluationsBefore,
-        tactical: survey.record({ rootWitness: witness }),
+        tactical: survey.record({ rootWitness: witness, dropMate: dropMateIdle }),
         deadlineHit: false,
       }, timer);
+    }
+    if (dropMate && !dropMateHook) {
+      // D4: our own proven mate is played outright, like the 1-ply win.
+      const own = dropMateOwn(state, DROP_MATE_OWN_NODE_BUDGET);
+      timer?.lap('dropMateMs');
+      if (own !== null) {
+        return buildResult(tree, config, root, {
+          action: own,
+          playoutsUsed: 0,
+          nodesAtEntry,
+          evaluationsBefore,
+          tactical: survey.record({ dropMate: { refuted: [], witness: own, skipped: null } }),
+          deadlineHit: false,
+        }, timer);
+      }
     }
   }
 
@@ -826,15 +1029,28 @@ export function* searchBatchedGen(
   timer?.lap('selectMs');
   let tactical: MatchTactical | null = null;
   if (survey !== null && drafting) {
-    tactical = survey.record({ skippedReason: SKIPPED_DRAFT });
+    tactical = survey.record({ skippedReason: SKIPPED_DRAFT, dropMate: dropMateIdle });
   } else if (survey !== null) {
     const unfiltered = index;
     const pick = (allowed: Uint8Array): number => filteredChoice(root, config, tree, unfiltered, allowed);
-    const filtered = pick(survey.refutationMask(state, root, pick));
+    const allowed = survey.refutationMask(state, root, pick);
+    const filtered = pick(allowed);
+    // `overridden` keeps its survey-only meaning (filtered vs unfiltered),
+    // computed before the drop-mate loop runs.
+    let played = filtered;
+    let dropMateRecord = dropMateIdle;
+    if (dropMate && !dropMateHook) {
+      timer?.lap('surveyMs');
+      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed);
+      played = loopIndex;
+      dropMateRecord = { refuted, witness: null, skipped: null };
+      timer?.lap('dropMateMs');
+    }
     tactical = survey.record({
       overridden: filtered !== index ? root.actions[index]! : null,
+      dropMate: dropMateRecord,
     });
-    index = filtered;
+    index = played;
     timer?.lap('surveyMs');
   }
 
@@ -852,7 +1068,7 @@ export function* searchBatchedGen(
 // wrapper for the duration of the call and always restored, error or not.
 function startTimer(tree: MatchTree, opts: SearchOptions): { timer: PhaseTimer; inner: MaybeAsyncWdlEvaluator } | null {
   if (opts.clock === undefined) return null;
-  const timer = new PhaseTimer(opts.clock);
+  const timer = new PhaseTimer(opts.clock, dropMateEffective(opts));
   const inner = tree.evaluator;
   tree.evaluator = timer.wrap(inner);
   return { timer, inner };
@@ -871,7 +1087,7 @@ function startBatchTimer(
   opts: SearchOptions,
 ): { timer: PhaseTimer; innerEvaluator: MaybeAsyncWdlEvaluator; innerBatchEvaluator: BatchWdlEvaluator } | null {
   if (opts.clock === undefined) return null;
-  const timer = new PhaseTimer(opts.clock);
+  const timer = new PhaseTimer(opts.clock, dropMateEffective(opts));
   const innerEvaluator = tree.evaluator;
   const innerBatchEvaluator = tree.batchEvaluator;
   tree.evaluator = timer.wrap(innerEvaluator);

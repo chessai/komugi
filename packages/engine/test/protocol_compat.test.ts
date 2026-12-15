@@ -6,14 +6,17 @@
 // JSON.stringify-equal (key order) its golden reply. `fast-predicted-reply`
 // is the one record that went through `handleFast`; every other record went
 // through `handle()` (`record_kom1198_golden.ts`'s own `record`/`recordFast`
-// split).
+// split). KOM-1355 (Unit 7b, U7): re-recorded with the same script once the
+// production identity turned the drop-mate defence on (`stats.dropMate`,
+// `stats.tactical.dropMate*`).
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { WorkerEngine } from '../src/engine.ts';
+import { configIdentityString, WorkerEngine } from '../src/engine.ts';
+import { PRODUCTION_IDENTITY } from '../src/protocol.ts';
 import type { WorkerInitRequest, WorkerReply, WorkerRequest } from '../src/protocol.ts';
 
 const FIXTURE_PATH = fileURLToPath(new URL('./fixtures/kom1198_golden_replies.json', import.meta.url));
@@ -63,6 +66,23 @@ test('protocol_compat: every kom1198 golden reply is byte-identical once descrip
     assert.deepEqual(got, want, golden.name);
     assert.equal(JSON.stringify(got), JSON.stringify(want), golden.name);
   }
+});
+
+// KOM-1355 (Unit 7b, section 6 R9): the production identity ships with the
+// drop-mate defence on, and `configIdentityString` appends the field only
+// when it is true -- with the flag false the string is the pre-KOM-1355 one,
+// byte for byte.
+test('drop_mate_identity', () => {
+  const mlh = { lam: 0.05, tau0: 0.8, tau1: 0.9, slope: 32 };
+  assert.equal(PRODUCTION_IDENTITY.dropMateDefence, true);
+  assert.equal(
+    configIdentityString(true, 10, mlh, false),
+    '{"discovery":true,"draftmin":10,"mlh":{"lam":0.05,"tau0":0.8,"tau1":0.9,"slope":32}}',
+  );
+  assert.equal(
+    configIdentityString(true, 10, mlh, true),
+    '{"discovery":true,"draftmin":10,"mlh":{"lam":0.05,"tau0":0.8,"tau1":0.9,"slope":32},"dropMateDefence":true}',
+  );
 });
 
 // KOM-1226 AC3: a new optional init field must not force every existing

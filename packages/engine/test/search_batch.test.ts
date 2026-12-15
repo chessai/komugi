@@ -38,12 +38,15 @@ type TacticalRecord = {
   candidate_transitions: number;
   skipped_reason: string | null;
   truncated: boolean;
+  drop_mate_refuted: number[];
+  drop_mate_witness: number | null;
 } | null;
 
 type SearchRecord = {
   config: SearchConfig & {
     num_actions: number;
     discovery: boolean;
+    drop_mate: boolean;
     draftmin: number;
     mlh: { lam: number; tau0: number; tau1: number; slope: number };
   };
@@ -82,6 +85,7 @@ function groupKeyOf(rec: SearchRecord): string {
   return [
     rec.config.playouts,
     rec.config.discovery,
+    rec.config.drop_mate,
     rec.config.draftmin,
     rec.config.mlh.lam,
     rec.config.mlh.tau0,
@@ -155,6 +159,10 @@ function assertMatchesFixture(where: string, result: MatchResult, rec: SearchRec
     );
     assert.equal(tactical.skippedReason, want.skipped_reason, `${where}: tactical.skipped_reason`);
     assert.equal(tactical.truncated, want.truncated, `${where}: tactical.truncated`);
+    if (rec.config.drop_mate) {
+      assert.deepEqual(tactical.dropMateRefuted, want.drop_mate_refuted, `${where}: tactical.drop_mate_refuted`);
+      assert.equal(tactical.dropMateWitness, want.drop_mate_witness, `${where}: tactical.drop_mate_witness`);
+    }
   }
 }
 
@@ -170,7 +178,7 @@ test('searchFast(batch=1) equals the fixture on every record (6.1 dispatch ident
   for (const rec of loadRecords()) {
     const tree = runner.next(rec);
     const state = rootStateFor(rec);
-    const opts: SearchOptions = { discovery: rec.config.discovery };
+    const opts: SearchOptions = { discovery: rec.config.discovery, dropMateDefence: rec.config.drop_mate };
     const result = searchFast(tree, state, rec.config, opts, 1);
     assertMatchesFixture(`${rec.position.fen} (searchFast b=1)`, result, rec);
     checked++;
@@ -181,15 +189,21 @@ test('searchFast(batch=1) equals the fixture on every record (6.1 dispatch ident
 test('searchBatchedGen forced directly at batch=1 equals the fixture (1.7 degeneracy, not through dispatch)', () => {
   const runner = new FixtureRunner();
   let checked = 0;
+  let dmChecked = 0;
+  let dmDraft = 0;
   for (const rec of loadRecords()) {
     const tree = runner.next(rec);
     const state = rootStateFor(rec);
-    const opts: SearchOptions = { discovery: rec.config.discovery };
+    const opts: SearchOptions = { discovery: rec.config.discovery, dropMateDefence: rec.config.drop_mate };
     const result = runBatchGenSync(searchBatchedGen(tree, state, rec.config, opts, null, 1));
+    if (rec.config.drop_mate && result.tactical?.dropMateSkipped === null) dmChecked++;
+    if (rec.config.drop_mate && result.tactical?.dropMateSkipped === 'draft') dmDraft++;
     assertMatchesFixture(`${rec.position.fen} (searchBatchedGen b=1 direct)`, result, rec);
     checked++;
   }
   assert.ok(checked > 0, 'no records checked');
+  assert.equal(dmChecked, 14, 'batched body: production records that ran the drop-mate check');
+  assert.equal(dmDraft, 4, 'batched body: production records that skipped it in the draft');
 });
 
 function sumInt32(a: Int32Array): number {
@@ -207,7 +221,7 @@ test('design 6.2 items 5-7 at batch 4/8: filters unchanged where they fire, inva
     for (const rec of loadRecords()) {
       const tree = runner.next(rec);
       const state = rootStateFor(rec);
-      const opts: SearchOptions = { discovery: rec.config.discovery };
+      const opts: SearchOptions = { discovery: rec.config.discovery, dropMateDefence: rec.config.drop_mate };
       const result = searchFast(tree, state, rec.config, opts, batch);
 
       if (rec.result.playouts_used === 0) {
@@ -227,6 +241,14 @@ test('design 6.2 items 5-7 at batch 4/8: filters unchanged where they fire, inva
           result.actions.includes(result.action),
           `${rec.position.fen} B${batch}: action must be one of the root's own actions`,
         );
+        if (rec.config.drop_mate) {
+          const want = rec.result.tactical!.skipped_reason === 'draft' ? 'draft' : null;
+          assert.ok(
+            result.tactical !== null && Array.isArray(result.tactical.dropMateRefuted),
+            `${rec.position.fen} B${batch}: drop-mate fields present`,
+          );
+          assert.equal(result.tactical!.dropMateSkipped, want, `${rec.position.fen} B${batch}: dropMateSkipped`);
+        }
         widePlayoutChecked++;
       }
     }
