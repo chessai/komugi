@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.0
+
+Within the limits below, the engine no longer plays a move that lets the opponent force mate with a check, any reply
+and a mating move, and it plays such a mate itself when it has one. These mates often start with a quiet-looking drop
+that the search gives almost no visits, so it could miss them at any playout count. Upgrade the page and the worker
+together, as always.
+
+- After the search and the existing check for an immediate Marshal capture, the engine tests the move it is about to
+  play: can the opponent give check so that every reply allows mate? If that is proven, the move is dropped, and the
+  search's next choice is tested the same way. The test looks at up to 500 positions per move and starts no new one
+  after 2,000 in a turn; when it runs out, the move stands. If every move allows such a mate, the search's own choice
+  stands.
+- Before the search, the engine looks for the same mate for itself (up to 500 positions) and plays it at once, as it
+  already did with a move that wins immediately. Such a reply has `stats.playouts` 0.
+- Both are on by default, so replies can differ from 0.2.0. Both are skipped during the draft and whenever
+  `config.discovery` is `false`. `config.dropMateDefence: false` (new) turns them off for one request; nothing else
+  about the search changes then.
+- New reply fields, all optional in the types: `stats.dropMate` (`'on'` or `'off'`), and, when it is on and
+  `stats.tactical` is present, `stats.tactical.dropMateRefuted` (the moves dropped), `dropMateWitness` (our own mating
+  move, or `null`) and `dropMateSkipped` (`'draft'`, `'hook'` or `null`). With `timing: true`, `stats.phases` has
+  `dropMateMs`.
+- It adds under 4 ms to a move in five of six test positions on a desktop, and 24 ms in the sixth. It is not cut short
+  by `maxMs`, `moveNow()` or a stop; see "What `capMs` bounds" in the README.
+- A cached ponder result is used only for a request with the same `dropMateDefence`.
+
 ## 0.2.0
 
 Fixes for the issues filed against 0.1.2 (#1 to #6) and the follow-ups from their review, mostly for pages that keep

@@ -577,8 +577,15 @@ round-trip time of a reply. A reply's wall time can exceed `capMs` by:
   checked every 32 positions, so it usually adds one move's replies (a few
   hundred positions) rather than up to 20,000. A ponder search surveys only
   the move it would play, so a request that arrives while one is finishing
-  waits at most for that, and a pondered reply's `stats.tactical` reports
-  that shorter survey.
+  waits at most for that and the forced-mate test below, and a pondered
+  reply's `stats.tactical` reports that shorter survey.
+- *also after the last check:* the forced-mate test (could the opponent
+  answer the chosen move with a check so that every reply allows mate?).
+  Like the survey of the chosen move, it runs past the cap: up to 500
+  positions per move tested, and no new move after 2,000 in all. It usually
+  takes a few milliseconds and can take tens. Outside the draft, the same
+  test also runs once before the search, for the engine's own mate.
+  `config.dropMateDefence: false` turns both off.
 
 A host picking a client-side request timeout should budget `capMs` plus
 those terms, not `capMs` alone.
