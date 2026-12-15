@@ -804,7 +804,9 @@ export function ownMateWitness(
   for (const [actionId, checkingChild] of checks) {
     if (!config.marshalCaptureIsEscape) {
       if (noEscape(checkingChild, config)) return [actionId, used];
-      if (inCheck(checkingChild, 1 - opponent, config)) continue; // our marshal can be captured
+      // A reply can capture our marshal: the loop below would find it too, but
+      // exposedMates is slow on such a board.
+      if (inCheck(checkingChild, 1 - opponent, config)) continue;
       if (exposedMates(checkingChild, config).length > 0) continue;
     }
     let passes = true;

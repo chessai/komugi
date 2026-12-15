@@ -393,16 +393,20 @@ test('gungijs_reaches_the_kernel', () => {
   assert.ok(['MATE', 'NO_MATE', 'UNKNOWN'].includes(result.verdict));
 });
 
-// Two false mates under 'gungijs', where capturing the marshal is no escape:
+// False mates under 'gungijs', where capturing the marshal is no escape:
 // a reply that leaves the defender's own marshal in check still wins if it
 // mates, and an attacker that is mated has no move left to check with.
 test('gungijs_mating_replies_refute', () => {
   for (const fen of [
     't3|n:r|2m1/1|d:n|1d1j|f:n:w|2/2kaj4/1cDJ3|f:W||A:K|/2Nw|R:I|2dW/d2S4S/3JaD2N/1M|D:C|R1|T:G|3/r1|F:D|Asi|N:F|2 -/s1 b 3 - 53',
+    'sf1c1|r:d|s1m/1d4gr1/5nWk1/2Ct2|n:w|G1/2|n:I|6/5M2S/T1|D:R|d|A:N|1A2/|F:D|2K1J3/2JR2F1i N2S1D2/j1f1d1a2 w 3 - 42',
     '|r:m|4n1d1/1d3jt2/|G:D||r:w|2|a:W|f3/N1ak2Ns1/|N:w|8/2|F:i|dd2J1/KD2s|S:c||n:F|1n/M1A1DR3/1J|T:R|DAS2W -/f1 b 3 - 51',
   ]) {
     assert.equal(verifyOpponentMate(boardFromFen(fen), 'gungijs', 500).verdict, 'NO_MATE', fen);
   }
+  // 1548 comes first, but a reply to it mates; 1576 is the mate.
+  const witness = '3|c:f|3ms/1|t:j||j:s|2f1r|d:n|/1|r:w:g|a2i1WR/5|d:N||G:d|W1/M8/2|J:w|d4R/1D1A2FF1/2DN1C1AT/|S:S|DN3K1D -/- b 3 - 54';
+  assert.deepEqual(ownMateWitness(boardFromFen(witness), 'gungijs', 500), [1576, 5]);
 });
 
 // The rules-0 profiles find their replies through the rule-(1) filter. This
