@@ -1,5 +1,6 @@
 // KOM-1355: the drop-mate defence together with the one-reply survey's
-// limits (0.2.0, #3) and with the reply's `topMoves`.
+// limits (0.2.0, #3), with the reply's `topMoves`, and with gungijs's rule
+// that capturing the Marshal is no escape from mate.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -11,6 +12,7 @@ import { Game } from '../src/game.ts';
 import { generateRecords } from '../src/movegen.ts';
 import type { WorkerReplyOk, WorkerRequest } from '../src/protocol.ts';
 import { RepetitionRule } from '../src/repetition.ts';
+import type { RulesProfile } from '../src/rules_config.ts';
 
 // One play on a fresh engine whose policy prefers `order`, best first.
 async function ask(order: readonly number[], req: Partial<WorkerRequest> & { fen: string }): Promise<WorkerReplyOk> {
@@ -28,10 +30,10 @@ async function ask(order: readonly number[], req: Partial<WorkerRequest> & { fen
 }
 
 // Whether some reply to White's `action` wins for Black at once.
-function losesAtOnce(fen: string, action: number): boolean {
-  const game = new Game(boardFromFen(fen), RepetitionRule.FULL, 1, 'ligungi');
+function losesAtOnce(fen: string, action: number, rules: RulesProfile = 'ligungi'): boolean {
+  const game = new Game(boardFromFen(fen), RepetitionRule.FULL, 1, rules);
   game.play(action);
-  return generateRecords(game.board, 'ligungi').some((rec) => {
+  return generateRecords(game.board, rules).some((rec) => {
     const child = game.clone();
     child.play(rec.id);
     return child.winState()[1] === 1;
@@ -52,6 +54,23 @@ test('a drop-mate replacement never loses at once', async () => {
   for (const dropMateDefence of [false, true]) {
     const reply = await ask(ORDER, { fen: THREATS, sims: 1, maxMs: 0, config: { dropMateDefence } });
     assert.equal(losesAtOnce(THREATS, reply.action), false, `dropMateDefence ${dropMateDefence}: plays ${reply.action}`);
+    // With the check on, it must still find the move that avoids the mate:
+    // falling back to 33658 would mean the stopped survey had disabled it.
+    assert.equal(reply.action, dropMateDefence ? 3372 : 33658, `dropMateDefence ${dropMateDefence}`);
+  }
+});
+
+// Under gungijs, a reply that mates wins even when it leaves the replier's own
+// Marshal in check. The engine must not play a "mate" that allows one.
+test('gungijs: our own forced mate never loses to a mating reply', async () => {
+  for (const [fen, falseMate] of [
+    ['sf1c1|r:d|s1m/1|d:t|4gr1/2C2nWk1/6|n:w|G1/2|n:I|6/5M2S/T1|D:R|d|A:N|1A2/|F:D|2K1J3/2JR2F1i N2S1D2/j1f1d1a2 w 3 - 41', 14353],
+    ['1a1a1fc2/r2|d:j||n:d|1r1i/s|j:n||k:g|1f3t/1J2w1mS1/M1n1w4/F4J3/2|F:A|3NTC/3W1RNK1/1W1|I:D:D|4R G1N1S1D2A1/s1d2 w 3 - 31', 33001],
+  ] as const) {
+    assert.equal(losesAtOnce(fen, falseMate, 'gungijs'), true, 'the fixture: the false mate loses to one reply');
+    const reply = await ask([], { fen, rules: 'gungijs', sims: 16 });
+    assert.notEqual(reply.action, falseMate);
+    assert.equal(losesAtOnce(fen, reply.action, 'gungijs'), false, `plays ${reply.action}`);
   }
 });
 

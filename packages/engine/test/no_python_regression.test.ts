@@ -64,7 +64,7 @@ const PINNED_SKIPS = new Map<string, string>([
 // process resolves (support/tsc.ts) as KOM_TSC, since its PATH holds only
 // node; with none found here, those tests skip in the child too, and the pin
 // grows by exactly them. Inside `nix develop .#ci` KOM_TSC is always set; in
-// `.#test`, which has no typescript, the two tests skip.
+// `.#test`, which has no typescript, those tests skip.
 const TSC = resolveTsc();
 const EXPECTED_SKIPS = new Map<string, string>([
   ...PINNED_SKIPS,

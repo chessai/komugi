@@ -5,8 +5,8 @@
 //
 // KOM-1372 (KOM-1355 Unit 5b): below KOM-1384's 13 tests, the Gungi-binding
 // tests -- parity against Python's own logged {verdict, nodes, line} over
-// KOM-1381's fixture (parity_with_python), the four named
-// tests, and own_mate_witness_f_motif (W5).
+// KOM-1381's fixture (parity_with_python), the four named tests, and
+// own_mate_witness_f_motif (W5).
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -14,11 +14,15 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { applyMove } from '../src/apply.ts';
+import { typeIndex } from '../src/board.ts';
+import { MARSHAL } from '../src/constants.ts';
 import { boardFromFen } from '../src/fen.ts';
 import { generateRecords } from '../src/movegen.ts';
 import { fullKey } from '../src/repetition.ts';
 import { RULES_PRESETS } from '../src/rules_config.ts';
 import { rulesConfigKey, toRulesConfig } from '../src/rules_config.ts';
+import { buildSan } from '../src/san.ts';
+import { inCheck, isCheckmate } from '../src/terminal.ts';
 import {
   DfPn,
   GungiTsumeProblem,
@@ -345,12 +349,14 @@ test('own_mate_witness_f_motif', () => {
   assert.deepEqual(ownMateWitness(boardFromFen(F_MOTIF_FEN), 'ligungi', 500), [34280, 13]);
 });
 
+const ENDERS_FEN =
+  '|a:n|s4j1c/jw|r:w|1|k:m|1|f:f|2/2|r:i|4d|g:a|/1Nt2d3/5J3/4|W:M|1A2/2N3I2/W|F:S|2|K:S|1N2/A|R:C:G|1F2R2 D4T1/n2s1d2 b 3 - 31';
+
 test('rules0_reply_order_enders_last', () => {
   // W1's root without the white J (rule 6): the one
   // rules-0 AND node, among the 2,495 scanned, where the in-place reply
   // order (tsume.py:274) and the enders-last split disagree.
-  const fen =
-    '|a:n|s4j1c/jw|r:w|1|k:m|1|f:f|2/2|r:i|4d|g:a|/1Nt2d3/5J3/4|W:M|1A2/2N3I2/W|F:S|2|K:S|1N2/A|R:C:G|1F2R2 D4T1/n2s1d2 b 3 - 31';
+  const fen = ENDERS_FEN;
   const komugi = verifyOpponentMate(boardFromFen(fen), 'komugi', 500);
   assert.deepEqual(komugi, { verdict: 'NO_MATE', line: [], nodes: 30 });
   const ligungi = verifyOpponentMate(boardFromFen(fen), 'ligungi', 500);
@@ -385,6 +391,69 @@ test('gungijs_reaches_the_kernel', () => {
   const board = boardFromFen(F_MOTIF_FEN);
   const result = verifyOpponentMate(board, 'gungijs', 500);
   assert.ok(['MATE', 'NO_MATE', 'UNKNOWN'].includes(result.verdict));
+});
+
+// Two false mates under 'gungijs', where capturing the marshal is no escape:
+// a reply that leaves the defender's own marshal in check still wins if it
+// mates, and an attacker that is mated has no move left to check with.
+test('gungijs_mating_replies_refute', () => {
+  for (const fen of [
+    't3|n:r|2m1/1|d:n|1d1j|f:n:w|2/2kaj4/1cDJ3|f:W||A:K|/2Nw|R:I|2dW/d2S4S/3JaD2N/1M|D:C|R1|T:G|3/r1|F:D|Asi|N:F|2 -/s1 b 3 - 53',
+    '|r:m|4n1d1/1d3jt2/|G:D||r:w|2|a:W|f3/N1ak2Ns1/|N:w|8/2|F:i|dd2J1/KD2s|S:c||n:F|1n/M1A1DR3/1J|T:R|DAS2W -/f1 b 3 - 51',
+  ]) {
+    assert.equal(verifyOpponentMate(boardFromFen(fen), 'gungijs', 500).verdict, 'NO_MATE', fen);
+  }
+});
+
+// The rules-0 profiles find their replies through the rule-(1) filter. This
+// is the plain definition it must reproduce, order included: every move,
+// tried on a board of its own.
+test('rules0_replies_match_the_plain_definition', () => {
+  const corpus = readFileSync(fileURLToPath(new URL('./fixtures/kom1355_checking_corpus.jsonl', import.meta.url)), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => (JSON.parse(line) as { fen: string }).fen);
+  const seen = { nodes: 0, mates: 0, enders: 0, exposedWins: 0 };
+  for (const rules of ['komugi', 'gungijs'] as const) {
+    for (const fen of [ENDERS_FEN, ...corpus.filter((_, i) => i % 30 === 0)]) {
+      const root = boardFromFen(fen);
+      const defender = 1 - root.turn;
+      if (inCheck(root, defender, rules)) continue;
+      const problem = new GungiTsumeProblem(root, rules);
+      for (const [label, node] of problem.children(root).slice(0, fen === ENDERS_FEN ? undefined : 4)) {
+        const escapes: string[] = [];
+        const captures: string[] = [];
+        const exposedWins: string[] = [];
+        let captured = false;
+        for (const rec of generateRecords(node, rules)) {
+          const child = node.copy();
+          applyMove(child, rec.struct);
+          const san = buildSan(node, rec.struct);
+          const ends = child.cells.filter((code) => code !== 0 && typeIndex(code) === MARSHAL).length < 2;
+          captured ||= ends;
+          if (!inCheck(child, defender, rules)) escapes.push(san);
+          else if (ends) captures.push(san);
+          else if (rules === 'gungijs' && isCheckmate(child, rules)) exposedWins.push(san);
+        }
+        const replies = problem.children(node).map(([san]) => san);
+        const where = `${rules} ${fen} ${label}`;
+        seen.nodes += 1;
+        if (isCheckmate(node, rules)) {
+          seen.mates += 1;
+          assert.deepEqual(replies, [], where);
+          continue;
+        }
+        // One winning reply refutes the check, so the exposed mates are left
+        // out when some reply captures the marshal.
+        const wins = captured ? [] : exposedWins;
+        assert.deepEqual(replies, [...escapes, ...captures, ...wins], where);
+        seen.enders += captures.length;
+        seen.exposedWins += wins.length;
+      }
+    }
+  }
+  console.log(`rules0 replies: ${JSON.stringify(seen)}`);
+  assert.ok(seen.nodes > 100 && seen.mates > 0 && seen.enders > 0 && seen.exposedWins > 0, JSON.stringify(seen));
 });
 
 // KOM-1374 (KOM-1355 Unit 6b, U8): per_check_p95 -- the work

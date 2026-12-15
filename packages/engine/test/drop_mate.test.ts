@@ -323,6 +323,28 @@ function buildLoopFixture(): { root: MatchNode; tree: MatchTree; config: SearchC
   return { root: root!, tree, config: CONFIG };
 }
 
+// Both search bodies check a replacement the stopped survey never reached.
+// drop_mate_review.test.ts's position: 33658 and the nine after it allow a
+// forced mate, and 25410, 25104 and 25087 come next.
+test('stopped_survey_still_checks_replacements', () => {
+  const fen =
+    '1|f:d|2dw|s:i|2/2atmw|f:a|2/2|G:r|1|g:k|s1|j:r|1/c7j/4nM3/1W7/2J|F:J||F:I|A2|A:T|/1N3S2|R:D|/C2|S:K|5 ' +
+    'W1N2R1D3/n2d2 w 3 - 31';
+  const logits = new Float32Array(NUM_ACTIONS);
+  [33658, 33496, 33503, 33665, 33827, 34313, 34315, 33829, 33667, 33505, 25410, 25104, 25087].forEach((id, i) => {
+    logits[id] = 20 - i / 2;
+  });
+  const ev = (): WdlEval => ({ policyLogits: logits, wdl: Float64Array.from([1 / 3, 1 / 3, 1 / 3]) });
+  const config = { ...CONFIG, playouts: 1 };
+  const opts: SearchOptions = { discovery: true, dropMateDefence: true, surveyShouldStop: () => true };
+  const one = search(makeTree(ev), makeState(fen, 'ligungi'), config, opts);
+  const two = searchFast(makeTree(ev), makeState(fen, 'ligungi'), config, { ...opts, shouldStop: () => false }, 1);
+  for (const [label, r] of [['search', one], ['searchFast', two]] as const) {
+    assert.equal(tactical(r).truncated, true, `${label}: the survey stopped early`);
+    assert.equal(r.action, 3372, `${label}: action`);
+  }
+});
+
 // The one-reply check of a replacement (search.py's loop has none): it runs on
 // the candidate about to be played, never on `filtered` and never on one the
 // mate search struck.

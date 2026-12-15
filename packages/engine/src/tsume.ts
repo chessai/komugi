@@ -18,14 +18,16 @@
 
 import { Board, colorOf, typeIndex } from './board.ts';
 import { applyMove } from './apply.ts';
-import { generateCheckingMoves } from './check.ts';
+import { generateCheckingMoves, p0Holds } from './check.ts';
 import { MARSHAL, WHITE } from './constants.ts';
-import { generateRecords } from './movegen.ts';
+import { generateRecords, type MoveRecord } from './movegen.ts';
+import { forEachArataMove } from './movegen_arata.ts';
+import { forEachBoardMove } from './movegen_board.ts';
 import { fullKey } from './repetition.ts';
 import { toRulesConfig, rulesConfigKey } from './rules_config.ts';
 import type { RulesConfig, RulesProfile } from './rules_config.ts';
 import { buildSan } from './san.ts';
-import { inCheck, isCheckmate } from './terminal.ts';
+import { inCheck, isCheckmate, isStalemate } from './terminal.ts';
 
 /** The "infinite" proof/disproof number. */
 export const INF = 1 << 30;
@@ -457,6 +459,77 @@ function marshalMissing(board: Board): boolean {
   return white !== 1 || black !== 1;
 }
 
+// `config` with the emitters' own self-exposure filter (ligungi_filter.ts) on:
+// they then yield exactly the moves that leave the mover's marshal out of
+// check or capture the other one, in the same order, without a trial board
+// per move. Under the profiles that play without the filter this is only a
+// faster way to find those moves; it never decides which rules apply.
+const FILTERED = new WeakMap<RulesConfig, RulesConfig>();
+
+function filteredConfig(config: RulesConfig): RulesConfig {
+  if (config.selfExposureFilter) return config;
+  let filtered = FILTERED.get(config);
+  if (filtered === undefined) {
+    filtered = toRulesConfig({ ...config, selfExposureFilter: true, marshalCaptureIsEscape: true });
+    FILTERED.set(config, filtered);
+  }
+  return filtered;
+}
+
+// The side to move's moves that leave its marshal out of check or capture the
+// other one, in generateRecords' order.
+function legalRecords(node: Board, config: RulesConfig): MoveRecord[] {
+  if (config.selfExposureFilter) return generateRecords(node, config);
+  // The filter refuses the boards p0Holds rejects (no real game has one).
+  if (p0Holds(node)) return generateRecords(node, filteredConfig(config));
+  const mover = node.turn;
+  return generateRecords(node, config).filter((rec) => {
+    const child = node.copy();
+    applyMove(child, rec.struct);
+    return !inCheck(child, mover, config) || marshalMissing(child);
+  });
+}
+
+const ESCAPE_FOUND = Symbol('escape-found');
+
+// Whether no move leaves the mover's marshal out of check (or, where that is
+// an escape, captures the other one): mate when it is in check, stalemate
+// when it is not.
+function noEscape(node: Board, config: RulesConfig): boolean {
+  if (config.selfExposureFilter || !p0Holds(node)) return isCheckmate(node, config) || isStalemate(node, config);
+  const filtered = filteredConfig(config);
+  if (isCheckmate(node, filtered) || isStalemate(node, filtered)) return true;
+  // Some move escapes or captures the marshal. Only where a capture is no
+  // escape, and only with a marshal to capture, can the answer still be yes.
+  const mover = node.turn;
+  if (config.marshalCaptureIsEscape || !inCheck(node, 1 - mover, config)) return false;
+  const visit = (_id: number, struct: Int32Array): void => {
+    const child = node.copy();
+    applyMove(child, struct);
+    if (!marshalMissing(child) || !inCheck(child, mover, config)) throw ESCAPE_FOUND;
+  };
+  try {
+    forEachBoardMove(node, visit, filtered);
+    forEachArataMove(node, visit, filtered);
+  } catch (err) {
+    if (err === ESCAPE_FOUND) return false;
+    throw err;
+  }
+  return true;
+}
+
+// Where capturing the marshal is no escape (gungijs), a move that mates wins
+// even if it leaves the mover's own marshal in check: those moves.
+function exposedMates(node: Board, config: RulesConfig): Array<[MoveRecord, Board]> {
+  const out: Array<[MoveRecord, Board]> = [];
+  for (const rec of generateCheckingMoves(node, 1 - node.turn, config)) {
+    const child = node.copy();
+    applyMove(child, rec.struct);
+    if (inCheck(child, node.turn, config) && noEscape(child, config)) out.push([rec, child]);
+  }
+  return out;
+}
+
 // repetition.ts's fullKey is the engine's exact byte identity of a position
 // (cyengine.repetition_key's TS port); hex-encoded the same way
 // worker_host.ts's hexDigest is, so GungiTsumeProblem.digest's transposition
@@ -489,9 +562,8 @@ function hexBytes(bytes: Uint8Array): string {
  *
  * Nodes are {@link Board}s, never mutated -- every child is a fresh
  * `board.copy()`. `digest` is {@link rulesConfigKey} plus the mode tag plus
- * the hex of `fullKey(node)`: exact
- * matters twice over, since it is both the transposition-table key and the
- * repetition test.
+ * the hex of `fullKey(node)`: exact matters twice over, since it is both the
+ * transposition-table key and the repetition test.
  */
 export class GungiTsumeProblem implements TsumeProblem<Board> {
   /** The side to move at the root, for the whole search. */
@@ -511,8 +583,14 @@ export class GungiTsumeProblem implements TsumeProblem<Board> {
     return this.rulesKey + CHECKS_MODE_TAG + hexBytes(fullKey(node));
   }
 
+  // A marshal off the board ends the game, never as a mate. Where capturing
+  // the marshal is no escape, an attacker with no escape of its own has lost
+  // or drawn already, though it may still have moves to generate; under the
+  // other profiles the defender refutes any such move by capturing.
   terminal(node: Board): Outcome | null {
-    return marshalMissing(node) ? 'DISPROVED' : null;
+    if (marshalMissing(node)) return 'DISPROVED';
+    if (this.config.marshalCaptureIsEscape || node.turn !== this.attacker) return null;
+    return noEscape(node, this.config) ? 'DISPROVED' : null;
   }
 
   children(node: Board): ReadonlyArray<readonly [string, Board]> {
@@ -532,9 +610,10 @@ export class GungiTsumeProblem implements TsumeProblem<Board> {
   }
 
   // The defender's replies at an AND node (a port of tsume.py's
-  // `_defender_replies`): built as two separate lists, concatenated once, never interleaved.
+  // `_defender_replies`): the replies that leave their marshal out of check,
+  // then the ones that end the game in their favour although it is attacked.
   private defenderReplies(node: Board): Array<[string, Board]> {
-    const records = generateRecords(node, this.config);
+    const records = legalRecords(node, this.config);
     if (this.config.selfExposureFilter) {
       // The rules-1 path: every generated move is already legal (R11), so
       // every one is a reply; only the marshal-capturing enders move to the
@@ -549,18 +628,26 @@ export class GungiTsumeProblem implements TsumeProblem<Board> {
       }
       return [...withMarshal, ...enders];
     }
-    // The rules-0 path: escapes (not left in check), then -- only when the
-    // profile treats a marshal capture as an escape -- the enders.
+    // The rules-0 path: escapes (not left in check), then the enders.
     const escapes: Array<[string, Board]> = [];
     const enders: Array<[string, Board]> = [];
+    let captures = false;
     for (const rec of records) {
       const child = node.copy();
       applyMove(child, rec.struct);
-      const label = buildSan(node, rec.struct);
-      if (!inCheck(child, this.defender, this.config)) {
-        escapes.push([label, child]);
-      } else if (this.config.marshalCaptureIsEscape && marshalMissing(child)) {
-        enders.push([label, child]);
+      const entry: [string, Board] = [buildSan(node, rec.struct), child];
+      const capture = marshalMissing(child);
+      captures ||= capture;
+      if (capture && inCheck(child, this.defender, this.config)) enders.push(entry);
+      else escapes.push(entry);
+    }
+    if (!this.config.marshalCaptureIsEscape) {
+      // With no escape the check was mate and the game is over, whatever
+      // else the defender could have played.
+      if (escapes.length === 0) return [];
+      // One winning reply is enough to refute the check.
+      if (!captures) {
+        for (const [rec, child] of exposedMates(node, this.config)) enders.push([buildSan(node, rec.struct), child]);
       }
     }
     return [...escapes, ...enders];
@@ -608,7 +695,8 @@ export class LeafDfPn extends DfPn<Board> {
         throw new BudgetExhausted();
       }
       this.nodes += 1;
-      const mate = isCheckmate(node, this.config);
+      // An AND node is always in check, so here no escape is mate.
+      const mate = noEscape(node, this.config);
       const [pn, dn]: [number, number] = mate ? [0, INF] : [INF, 0];
       this.record(key, pn, dn, false);
       return [pn, dn, false];
@@ -629,9 +717,9 @@ export interface VerifyOpponentMateOptions {
  *
  * Throws on the same three roots `verify_opponent_mate` refuses: a marshal
  * off the board, the position still in the draft, or the defender already in
- * check -- tested with the profile's own `inCheck`. `withLine: false` (the default is `true`) is a
- * proof-only solve: `MATE` as soon as df-pn proves it, nodes are df-pn nodes
- * only, and the line is `[]`.
+ * check -- tested with the profile's own `inCheck`. `withLine: false` (the
+ * default is `true`) is a proof-only solve: `MATE` as soon as df-pn proves
+ * it, nodes are df-pn nodes only, and the line is `[]`.
  */
 export function verifyOpponentMate(
   board: Board,
@@ -684,11 +772,11 @@ export function verifyOpponentMate(
  * The S10 algorithm: our own checks-only forced mate at the root, with its
  * node cost (tsume_check.py's `own_mate_witness`).
  *
- * Root-solves `board` (proof-only, since the line is never read -- review-5
- * W5). If `MATE`, walks the root's checking moves in ascending action id; a
+ * Root-solves `board` (proof-only, since the line is never read). If `MATE`, walks the root's checking moves in ascending action id; a
  * move passes iff every defender reply's child is `MATE` at `maxPlies: 1`
  * within the remaining budget. A marshal-capturing reply (a game ender for
- * the defender) fails the candidate. The first move that passes is the
+ * the defender) fails the candidate, and so does, where capturing the marshal
+ * is no escape, a reply that mates us. The first move that passes is the
  * witness; returns `[null, nodes spent]` if none passes within budget or the
  * root itself is not `MATE`.
  */
@@ -714,16 +802,18 @@ export function ownMateWitness(
   checks.sort((a, b) => a[0] - b[0]);
 
   for (const [actionId, checkingChild] of checks) {
+    if (!config.marshalCaptureIsEscape) {
+      if (noEscape(checkingChild, config)) return [actionId, used];
+      if (inCheck(checkingChild, 1 - opponent, config)) continue; // our marshal can be captured
+      if (exposedMates(checkingChild, config).length > 0) continue;
+    }
     let passes = true;
-    for (const reply of generateRecords(checkingChild, config)) {
+    for (const reply of legalRecords(checkingChild, config)) {
       const replyChild = checkingChild.copy();
       applyMove(replyChild, reply.struct);
       if (marshalMissing(replyChild)) {
         passes = false;
         break;
-      }
-      if (!config.selfExposureFilter && inCheck(replyChild, opponent, config)) {
-        continue; // not a reply in D1's reply set under rules 0
       }
       if (used >= nodeBudget) {
         return [null, used];

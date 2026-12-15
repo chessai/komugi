@@ -105,7 +105,7 @@ test('topMoves order matches selectAction directly (discovery off), over parity 
 // ---- the survey-free corollary: topMoves[0] === reply.action when no -------
 // ---- overriding/witnessing tactical fired ----------------------------------
 
-test('topMoves[0].action equals reply.action exactly when tactical is null or has no override, no proven win and no drop-mate refutation', async () => {
+test('topMoves[0].action equals reply.action exactly when tactical is null or has no override, no root win and no drop-mate refutation', async () => {
   const positions = loadFixture()
     .filter((rec) => !rec.terminal)
     .slice(0, 8);
@@ -121,7 +121,6 @@ test('topMoves[0].action equals reply.action exactly when tactical is null or ha
     const expectEqual = tactical === null ||
       (tactical.overridden === null &&
         tactical.rootWitness === null &&
-        (tactical.dropMateWitness ?? null) === null &&
         (tactical.dropMateRefuted ?? []).length === 0);
     if (expectEqual) {
       assert.equal(topMoves[0]!.action, reply.action, `${pos.id}: expected topMoves[0] to equal reply.action`);

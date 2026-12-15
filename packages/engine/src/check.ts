@@ -36,7 +36,7 @@ function sqId(rank: number, file: number): number {
 // (KOM-1389's cymovegen._p0_holds): false exactly where that context would
 // throw -- a marshal below the top of its tower, more than one top marshal
 // of one colour, or a marshal in hand once the draft is over.
-function p0Holds(board: Board): boolean {
+export function p0Holds(board: Board): boolean {
   const marshalTopCount = [0, 0];
   for (let r = 0; r < 9; r++) {
     for (let f = 0; f < 9; f++) {

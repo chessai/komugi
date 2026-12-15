@@ -33,7 +33,7 @@ the compiled engine modules.
 
 From `packages/engine`, inside `nix develop .#ci`, which adds the TypeScript
 compiler (and `KOM_TSC`) and onnxruntime-web to Node and npm. In `.#test`
-there is no `tsc`: the two suites that type-check a fixture project skip,
+there is no `tsc`: the three tests that type-check a fixture project skip,
 and the build and `typecheck:strict` cannot run.
 
 ```sh

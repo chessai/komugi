@@ -357,9 +357,9 @@ export type DropMateVerify = (index: number, nodeBudget: number) => [string, num
 // left to find out.
 export type ReplacementCheck = (index: number) => boolean | null;
 
-// The survey's own budget for drop-mate replacements, in transitions, on top
-// of the refutation pass's: more than any one move has replies.
-export const REPLACEMENT_TRANSITION_CAP = 1000;
+// The survey's budget for the drop-mate replacements of one move, in
+// transitions, on top of the refutation pass's own.
+export const REPLACEMENT_TRANSITION_CAP = 3000;
 
 const NO_DROP_MATE: DropMateRecord = { refuted: [], witness: null, skipped: null };
 
@@ -423,7 +423,7 @@ function dropMateOwn(state: MatchState, nodeBudget: number): number | null {
 // a candidate it had too few nodes for, or none. One that fails is struck
 // like a self-mate; with no budget left to check it, `filtered` stands,
 // which is the move played without this loop. Without `surveyed`, or after
-// a complete survey, this is exactly search.py's loop.
+// a complete survey that left some move standing, this is search.py's loop.
 export function dropMateSelect(
   root: MatchNode,
   config: SelectConfig,

@@ -286,6 +286,31 @@ test('under a passed deadline, every replacement for a refuted pick is surveyed 
   );
 });
 
+test('TacticalSurvey: replacements are checked on a budget of their own, 3,000 positions in all', () => {
+  const { state, root, legal } = surveyFixture(WIDE_FEN);
+  // Once with the whole cap spent by the pass, once with the pass stopped.
+  for (const shouldStop of [undefined, () => true]) {
+    const survey = new TacticalSurvey(DEFAULT_TRANSITION_CAP, shouldStop);
+    survey.refutationMask(state, root, () => 0);
+    assert.equal(survey.record({}).truncated, true);
+    let spent = 0;
+    let checked = 0;
+    for (let index = legal.length - 1; ; index--) {
+      const { cost, refuted } = edgeSurvey(state.game, legal[index]!);
+      const passes = survey.passesReplacement(state, root, index);
+      if (spent + cost > 3000) {
+        assert.equal(passes, null, 'out of budget');
+        break;
+      }
+      assert.equal(passes, !refuted);
+      spent += cost;
+      checked += 1;
+    }
+    assert.ok(checked >= 1, `${checked} replacements checked`);
+    assert.equal(survey.passesReplacement(state, root, 0), true, 'an edge the pass checked costs nothing');
+  }
+});
+
 test('TacticalSurvey: each refutationMask call polls afresh (no threshold left over from an earlier call)', () => {
   const { state, root, legal } = surveyFixture(WIDE_FEN);
   const first = legal.length - 1;

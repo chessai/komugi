@@ -585,12 +585,15 @@ round-trip time of a reply. A reply's wall time can exceed `capMs` by:
   answer the chosen move with a check so that every reply allows mate?).
   Like the survey of the chosen move, it runs past the cap, and at the end
   of a ponder search: up to 500 search nodes per move tested and 2,000 in
-  all, plus up to 1,000 positions to survey a replacement. Outside the
-  draft, the same test also runs once before the search (500 nodes), for the
-  engine's own mate. Together they usually take a few milliseconds. Over
-  38,900 moves in random positions on a desktop, 95% took under 30 ms and
-  the slowest 127 ms; expect a few times that on a slow device.
-  `config.dropMateDefence: false` turns both off.
+  all, plus up to 3,000 positions, shared by every replacement, to survey
+  those for an immediate loss. Outside the draft, the same test also runs
+  once before the search (500 nodes), for the engine's own mate. Together
+  they usually take a few milliseconds. Over 21,000 moves in random
+  positions on a desktop, under the `komugi` and `ligungi` rules, 95% took
+  under 23 ms and the slowest 112 ms; with move scores made up to be as slow
+  as possible, up to 270 ms. Under `gungijs` those were 32, 260 and 720 ms.
+  Expect a few times that on a slow device. `config.dropMateDefence: false`
+  turns both off.
 
 A host picking a client-side request timeout should budget `capMs` plus
 those terms, not `capMs` alone.
