@@ -11,6 +11,9 @@
 //   - the defender has no top marshal on the board;
 //   - the defender is already in check before any move (every move would be
 //     a candidate).
+//
+// The Python generator (cymovegen's generate_checking_moves and _p0_holds)
+// is not in this repository yet.
 
 import { applyMove } from './apply.ts';
 import { Board, cellIndex, colorOf, typeIndex } from './board.ts';

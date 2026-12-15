@@ -10,6 +10,11 @@
 // tsume_check.py's _LeafDfPn, the S7 leaf), verifyOpponentMate and
 // ownMateWitness (tsume_check.py's two entry points) -- is the TypeScript
 // half of that port, over this module's generic df-pn core.
+//
+// The Python reference this is a port of (named below by file and function)
+// is partly outside this repository: tsume_core.py and tsume.py are here;
+// tsume_check.py, tsume.py's rules-profile argument, and cymovegen's
+// generate_checking_moves and _p0_holds are not yet.
 
 import { Board, colorOf, typeIndex } from './board.ts';
 import { applyMove } from './apply.ts';
@@ -484,7 +489,7 @@ function hexBytes(bytes: Uint8Array): string {
  *
  * Nodes are {@link Board}s, never mutated -- every child is a fresh
  * `board.copy()`. `digest` is {@link rulesConfigKey} plus the mode tag plus
- * the hex of `fullKey(node)` (the Advisor contract's digest rule): exact
+ * the hex of `fullKey(node)`: exact
  * matters twice over, since it is both the transposition-table key and the
  * repetition test.
  */
@@ -526,9 +531,8 @@ export class GungiTsumeProblem implements TsumeProblem<Board> {
     return out;
   }
 
-  // The defender's replies at an AND node (the Advisor contract's binding
-  // rule 2, a port of tsume.py's `_defender_replies`): built as two separate
-  // lists, concatenated once, never interleaved.
+  // The defender's replies at an AND node (a port of tsume.py's
+  // `_defender_replies`): built as two separate lists, concatenated once, never interleaved.
   private defenderReplies(node: Board): Array<[string, Board]> {
     const records = generateRecords(node, this.config);
     if (this.config.selfExposureFilter) {
@@ -625,8 +629,7 @@ export interface VerifyOpponentMateOptions {
  *
  * Throws on the same three roots `verify_opponent_mate` refuses: a marshal
  * off the board, the position still in the draft, or the defender already in
- * check -- tested with the profile's own `inCheck` (the Advisor contract's
- * rule 5 / review-5 W6). `withLine: false` (the default is `true`) is a
+ * check -- tested with the profile's own `inCheck`. `withLine: false` (the default is `true`) is a
  * proof-only solve: `MATE` as soon as df-pn proves it, nodes are df-pn nodes
  * only, and the line is `[]`.
  */

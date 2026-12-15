@@ -22,6 +22,7 @@ export const TSC_SKIP_REASON = 'no TypeScript compiler: set KOM_TSC, install typ
 export const TSC_TESTS = [
   'kom1226 AC2: PlayRequest.rules accepts a RulesConfig literal with no cast (strict tsc)',
   'AC3: the three ThinkCap forms compile with no cast; {fen} alone is a type error (strict tsc)',
+  'stats_literal_without_drop_mate_typechecks',
 ] as const;
 
 function isNodeScript(path: string): boolean {

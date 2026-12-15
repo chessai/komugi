@@ -323,6 +323,33 @@ function buildLoopFixture(): { root: MatchNode; tree: MatchTree; config: SearchC
   return { root: root!, tree, config: CONFIG };
 }
 
+// The one-reply check of a replacement (search.py's loop has none): it runs on
+// the candidate about to be played, never on `filtered` and never on one the
+// mate search struck.
+test('selection_loop_surveys_replacements', () => {
+  const { root, tree, config } = buildLoopFixture();
+  const base = new Uint8Array(root.width).fill(1);
+  const FILTERED = 4;
+  const run = (verify: DropMateVerify, answers: ReadonlyMap<number, boolean | null>): [number, number[], number[]] => {
+    const asked: number[] = [];
+    const surveyed = (i: number): boolean | null => {
+      asked.push(root.actions[i]!);
+      return answers.get(root.actions[i]!) ?? (answers.has(root.actions[i]!) ? null : true);
+    };
+    const [played, refuted] = dropMateSelect(root, config, tree, FILTERED, root.actions, base, verify, 2000, surveyed);
+    return [root.actions[played]!, refuted, asked];
+  };
+  const only3927: DropMateVerify = (i) => [root.actions[i] === 3927 ? 'MATE' : 'NO_MATE', 1];
+  assert.deepEqual(run(() => ['NO_MATE', 1], new Map()), [3927, [], []], '(a) the survivor is not surveyed again');
+  assert.deepEqual(run(only3927, new Map()), [1321, [3927], [1321]], '(b) a passed replacement is played');
+  assert.deepEqual(run(only3927, new Map([[1321, false]])), [1330, [1321, 3927], [1321, 1330]], '(c) a failed one is struck');
+  assert.deepEqual(run(only3927, new Map([[1321, null]])), [3927, [3927], [1321]], '(d) no budget: filtered stands');
+  // (e) the node budget ends on the fourth strike; the untested fifth
+  // candidate is surveyed, fails, and the next one passes.
+  const spend: DropMateVerify = (_i, budget) => ['MATE', budget];
+  assert.deepEqual(run(spend, new Map([[2141, false]])), [3935, [1321, 1330, 2123, 2141, 3927], [2141, 3935]], '(e)');
+});
+
 test('selection_loop_budget_and_all_refuted', () => {
   const { root, tree, config } = buildLoopFixture();
   assert.deepEqual(

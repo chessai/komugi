@@ -326,7 +326,9 @@ result early and can watch it while it runs.
   `topMoves`.
 - **`topN`** (on a play or an `analyze()` request) ranks the root's moves
   the way the engine itself chooses between them, without the post-search
-  tactical override. The reply's (and any progress event's) `topMoves`
+  checks: when `stats.tactical.overridden` is set or
+  `stats.tactical.dropMateRefuted` is not empty, the move played can be
+  another one. A win found before the search is listed first. The reply's (and any progress event's) `topMoves`
   holds up to `topN` entries, each with `action`, `san`, `descriptor`,
   `visits`, `wdlMean`, `prior`, `lcbEligible`, and `lcbScore`.
 - **`stop()`** means *abandon*: it settles the pending play or analysis
@@ -581,10 +583,13 @@ round-trip time of a reply. A reply's wall time can exceed `capMs` by:
   reply's `stats.tactical` reports that shorter survey.
 - *also after the last check:* the forced-mate test (could the opponent
   answer the chosen move with a check so that every reply allows mate?).
-  Like the survey of the chosen move, it runs past the cap: up to 500
-  positions per move tested, and no new move after 2,000 in all. It usually
-  takes a few milliseconds and can take tens. Outside the draft, the same
-  test also runs once before the search, for the engine's own mate.
+  Like the survey of the chosen move, it runs past the cap, and at the end
+  of a ponder search: up to 500 search nodes per move tested and 2,000 in
+  all, plus up to 1,000 positions to survey a replacement. Outside the
+  draft, the same test also runs once before the search (500 nodes), for the
+  engine's own mate. Together they usually take a few milliseconds. Over
+  38,900 moves in random positions on a desktop, 95% took under 30 ms and
+  the slowest 127 ms; expect a few times that on a slow device.
   `config.dropMateDefence: false` turns both off.
 
 A host picking a client-side request timeout should budget `capMs` plus

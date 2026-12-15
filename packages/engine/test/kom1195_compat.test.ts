@@ -113,6 +113,21 @@ function stripDropMate(record: GoldenRecord): GoldenRecord {
   return { ...record, reply: { ...reply, stats } as unknown as WorkerReply };
 }
 
+// With the check off, the engine still gives the replies recorded before it
+// existed (every eighth record: a full replay takes as long as AC1's).
+test('pre1355 goldens replay with dropMateDefence off', async () => {
+  let replayed = 0;
+  for (let i = 0; i < PRE1355.length; i += 8) {
+    const pre = PRE1355[i]!;
+    const request = { ...pre.request, config: { ...pre.request.config, dropMateDefence: false } };
+    const reply = await runGolden(pre.engine, request);
+    assert.ok(!('err' in reply) && reply.stats.dropMate === 'off', `${pre.name}: stats.dropMate`);
+    assert.equal(JSON.stringify(stripDropMate({ ...pre, reply }).reply), JSON.stringify(pre.reply), pre.name);
+    replayed += 1;
+  }
+  assert.ok(replayed >= 25, `only ${replayed} records replayed`);
+});
+
 // U7: pre1355 vs the re-recorded goldens. Every record may differ in
 // `stats.dropMate` and `stats.tactical.dropMate*`; a record whose new
 // `dropMateRefuted` is non-empty or whose `dropMateWitness` is non-null may

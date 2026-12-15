@@ -130,7 +130,7 @@ function predictedHistory(engine: WorkerEngine, history: string[], reply: Worker
   return [...history, reply.san, buildSan(board, decodeAction(board, predicted).struct)];
 }
 
-// ponder.test.ts's `statsOf`: the stats minus the fields a ponder hit may
+// Like ponder.test.ts's `statsOf`: the stats minus the fields a ponder hit may
 // differ in (`ms`, `phases`, `pondered`, and the refutation survey's
 // bookkeeping: a ponder search surveys only the move it would play).
 function statsOf(reply: WorkerReplyOk): Record<string, unknown> {

@@ -344,13 +344,22 @@ function dropMateEffective(opts: SearchOptions): boolean {
 }
 
 // KOM-1355 (design section 4): the drop-mate defence's budgets, in df-pn
-// nodes (search.py's DROP_MATE_* constants).
+// nodes (search.py's DROP_MATE_* constants). The Python functions and
+// constants this section names are the reference it was ported from; they
+// are not in this repository yet.
 export const DROP_MATE_CANDIDATE_NODE_BUDGET = 500;
 export const DROP_MATE_MOVE_NODE_BUDGET = 2000;
 export const DROP_MATE_OWN_NODE_BUDGET = 500;
 
 type DropMateRecord = { refuted: number[]; witness: number | null; skipped: 'hook' | 'draft' | null };
 export type DropMateVerify = (index: number, nodeBudget: number) => [string, number];
+// Whether the one-reply survey passes the edge at `index`; null: no budget
+// left to find out.
+export type ReplacementCheck = (index: number) => boolean | null;
+
+// The survey's own budget for drop-mate replacements, in transitions, on top
+// of the refutation pass's: more than any one move has replies.
+export const REPLACEMENT_TRANSITION_CAP = 1000;
 
 const NO_DROP_MATE: DropMateRecord = { refuted: [], witness: null, skipped: null };
 
@@ -403,10 +412,18 @@ function dropMateOwn(state: MatchState, nodeBudget: number): number | null {
   return terminal ? null : witness;
 }
 
-// search.py's _drop_mate_select (design section 4, U12), verbatim: walk
-// candidates under `base` from `filtered`, striking each proven self-mate,
-// until one survives, the mask runs out, or `moveBudget` is spent. Returns
-// [played index, refuted action ids ascending].
+// search.py's _drop_mate_select (design section 4, U12): walk candidates
+// under `base` from `filtered`, striking each proven self-mate, until one
+// survives, the mask runs out, or `moveBudget` is spent. Returns [played
+// index, refuted action ids ascending].
+//
+// Given `surveyed`, a replacement is played only once the one-reply survey
+// passes it: a truncated survey (the cap, a deadline, a stop, any ponder
+// search) has not looked at most edges, and the mate search does not decide
+// a candidate it had too few nodes for, or none. One that fails is struck
+// like a self-mate; with no budget left to check it, `filtered` stands,
+// which is the move played without this loop. Without `surveyed`, or after
+// a complete survey, this is exactly search.py's loop.
 export function dropMateSelect(
   root: MatchNode,
   config: SelectConfig,
@@ -416,6 +433,7 @@ export function dropMateSelect(
   base: Uint8Array,
   verify: DropMateVerify,
   moveBudget: number,
+  surveyed?: ReplacementCheck,
 ): [number, number[]] {
   let i = filtered;
   const refuted: number[] = [];
@@ -423,16 +441,23 @@ export function dropMateSelect(
   let remaining = moveBudget;
   const sorted = (): number[] => [...refuted].sort((a, b) => a - b);
   for (;;) {
-    const [verdict, nodes] = verify(i, Math.min(DROP_MATE_CANDIDATE_NODE_BUDGET, remaining));
-    remaining -= nodes;
-    if (verdict !== 'MATE') return [i, sorted()];
+    let mated = false;
+    if (remaining > 0) {
+      const [verdict, nodes] = verify(i, Math.min(DROP_MATE_CANDIDATE_NODE_BUDGET, remaining));
+      remaining -= nodes;
+      mated = verdict === 'MATE';
+    }
+    if (!mated) {
+      const passed = i === filtered || surveyed === undefined ? true : surveyed(i);
+      if (passed === null) return [filtered, sorted()];
+      if (passed) return [i, sorted()];
+    }
     refuted.push(actions[i]!);
     struck[i] = 1;
     const mask = new Uint8Array(root.width);
     for (let k = 0; k < root.width; k++) mask[k] = base[k] && !struck[k] ? 1 : 0;
     if (!anyTrue(mask)) return [filtered, sorted()];
     i = selectAction(root, config, { bias: tree.bias, allowed: mask });
-    if (remaining <= 0) return [i, sorted()];
   }
 }
 
@@ -445,10 +470,12 @@ function runDropMateLoop(
   tree: MatchTree,
   filtered: number,
   allowed: Uint8Array,
+  survey: TacticalSurvey,
 ): [number, number[]] {
   const base = anyTrue(allowed) && !allTrue(allowed) ? allowed : new Uint8Array(root.width).fill(1);
   const verify: DropMateVerify = (i, budget) => dropMateVerdict(state, root.actions[i]!, budget);
-  return dropMateSelect(root, config, tree, filtered, root.actions, base, verify, DROP_MATE_MOVE_NODE_BUDGET);
+  const surveyed: ReplacementCheck = (i) => survey.passesReplacement(state, root, i);
+  return dropMateSelect(root, config, tree, filtered, root.actions, base, verify, DROP_MATE_MOVE_NODE_BUDGET, surveyed);
 }
 
 function allTrue(mask: Uint8Array): boolean {
@@ -493,9 +520,14 @@ export class TacticalSurvey {
   // The refutation pass's own budget: transitions spent, whether
   // `shouldStop` is polled (sweep only), the next poll, and whether it fired.
   private spent = 0;
+  private limit = 0;
   private polling = false;
   private nextPoll = 0;
   private stopped = false;
+  // What the refutation pass found, for `passesReplacement`: which edges it
+  // checked, and which of them it allows.
+  private checked: Uint8Array | null = null;
+  private allowed: Uint8Array | null = null;
 
   constructor(transitionCap: number, shouldStop?: () => boolean) {
     this.cap = transitionCap;
@@ -568,6 +600,7 @@ export class TacticalSurvey {
     const checked = new Uint8Array(root.width);
     const opponent = 1 - state.toPlay();
     this.spent = 0;
+    this.limit = this.cap;
     this.nextPoll = 0;
     this.stopped = false;
     // False once the pass is out of budget (the edge stays unchecked).
@@ -601,12 +634,36 @@ export class TacticalSurvey {
     const refuted: number[] = [];
     for (let index = 0; index < root.width; index++) if (!allowed[index]) refuted.push(root.actions[index]!);
     this.refuted = refuted;
+    this.checked = checked;
+    this.allowed = allowed.slice();
+    // Any `passesReplacement` calls that follow share one fresh budget, and
+    // like the pick chain they are never cut short by `shouldStop`.
+    this.spent = 0;
+    this.limit = REPLACEMENT_TRANSITION_CAP;
+    this.polling = false;
+    this.stopped = false;
     return allowed;
+  }
+
+  // After `refutationMask`: whether no reply to the edge at `index` wins for
+  // the opponent, checking it now if the pass did not; null once
+  // REPLACEMENT_TRANSITION_CAP runs out. `refuted` and `truncated` keep
+  // describing the pass alone.
+  passesReplacement(state: MatchState, root: MatchNode, index: number): boolean | null {
+    const checked = this.checked!;
+    const allowed = this.allowed!;
+    if (!checked[index]) {
+      const outcome = this.checkEdge(state, root.actions[index]!, 1 - state.toPlay());
+      if (outcome === EDGE_OUT_OF_BUDGET) return null;
+      checked[index] = 1;
+      if (outcome === EDGE_REFUTED) allowed[index] = 0;
+    }
+    return allowed[index] === 1;
   }
 
   // Whether the refutation pass must stop before its next transition.
   private outOfBudget(): boolean {
-    if (this.stopped || this.spent >= this.cap) return true;
+    if (this.stopped || this.spent >= this.limit) return true;
     if (this.polling && this.spent >= this.nextPoll) {
       this.nextPoll = this.spent + SURVEY_POLL_INTERVAL;
       this.stopped = this.shouldStop!();
@@ -858,7 +915,7 @@ function* searchGen(
     let dropMateRecord = dropMateIdle;
     if (dropMate && !dropMateHook) {
       timer?.lap('surveyMs');
-      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed);
+      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed, survey);
       played = loopIndex;
       dropMateRecord = { refuted, witness: null, skipped: null };
       timer?.lap('dropMateMs');
@@ -1041,7 +1098,7 @@ export function* searchBatchedGen(
     let dropMateRecord = dropMateIdle;
     if (dropMate && !dropMateHook) {
       timer?.lap('surveyMs');
-      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed);
+      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed, survey);
       played = loopIndex;
       dropMateRecord = { refuted, witness: null, skipped: null };
       timer?.lap('dropMateMs');

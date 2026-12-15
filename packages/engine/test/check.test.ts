@@ -1,9 +1,9 @@
 // KOM-1373 (KOM-1355 Unit 6a): tests for check.ts's generateCheckingMoves.
 // matches_filter_oracle_corpus cross-checks against an independent inline
 // filter (never check.ts's own code) over Unit 2a's corpus, anchored to
-// Python's cross-language total of 15300 (tickets/KOM-1373.md, advisor
+// Python's cross-language total of 15300 (tickets/KOM-1373.md,
 // decision 2). The six literal tests below it pin exact SAN lists the
-// advisor checked against Python on the base (decision 3).
+// were checked against Python on the base (decision 3).
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

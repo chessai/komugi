@@ -1819,7 +1819,8 @@ export class WorkerEngine {
   }
 
   // KOM-1195 design section 5 (U4b): shared by `finish()` (called only when
-  // `request.topN > 0`, `rootWitness = tactical?.rootWitness ?? null`) and
+  // `request.topN > 0`; `rootWitness` is the proven win played before the
+  // search, `tactical.rootWitness` or our own mate, or null) and
   // `emitProgress` (`rootWitness = null`: progress is emitted only inside
   // the chunked loop, which the root-win path never enters). `n` is a
   // validated non-negative integer by the time either caller reaches here.
@@ -2108,8 +2109,7 @@ export class WorkerEngine {
       // The survey runs synchronously inside the search's last generator
       // step, where no abort can land, so a ponder search skips its sweep:
       // only the move a hit would play (and any replacement) is surveyed.
-      // The drop-mate check still runs in full, on its own node budgets, so a
-      // hit plays the move an unpondered search would.
+      // The drop-mate check still runs in full, on its own budgets.
       searchOpts.surveyShouldStop = () => true;
 
       const result = await runPonderSearch(
@@ -2491,7 +2491,7 @@ export class WorkerEngine {
         built.tree,
         built.rootBoard,
         request.topN,
-        result.tactical?.rootWitness ?? null,
+        result.tactical?.rootWitness ?? result.tactical?.dropMateWitness ?? null,
       );
     }
     reply.descriptor = describeRecord(built.rootBoard, struct);
