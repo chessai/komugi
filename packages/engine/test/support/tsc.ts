@@ -1,7 +1,8 @@
 // Finds a TypeScript compiler for the tests that type-check a fixture project
-// (kom1226_host.test.ts, kom1228_think_cap.test.ts), so the suite also runs
-// outside `nix develop .#ci`. Order: KOM_TSC (only `.#ci` sets it; `.#test`
-// has neither KOM_TSC nor typescript), then
+// (kom1226_host.test.ts, kom1228_think_cap.test.ts,
+// drop_mate_identity.test.ts), so the suite also runs outside
+// `nix develop .#ci`. Order: KOM_TSC (only `.#ci` sets it; `.#test` has
+// neither KOM_TSC nor typescript), then
 // typescript installed under node_modules (resolved from this package, so a
 // workspace root install counts), then a `tsc` on PATH: its real path when
 // that is a Node script, else the typescript package installed beside a
@@ -22,6 +23,7 @@ export const TSC_SKIP_REASON = 'no TypeScript compiler: set KOM_TSC, install typ
 export const TSC_TESTS = [
   'kom1226 AC2: PlayRequest.rules accepts a RulesConfig literal with no cast (strict tsc)',
   'AC3: the three ThinkCap forms compile with no cast; {fen} alone is a type error (strict tsc)',
+  'stats_literal_without_drop_mate_typechecks',
 ] as const;
 
 function isNodeScript(path: string): boolean {

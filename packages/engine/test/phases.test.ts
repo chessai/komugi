@@ -20,6 +20,9 @@ import { MatchGameState } from '../src/search/state.ts';
 import { MatchTree, type MatchConfig, type MaybeAsyncWdlEvaluator } from '../src/search/tree.ts';
 import { WorkerEngine } from '../src/engine.ts';
 import type { WorkerReply, WorkerRequest } from '../src/protocol.ts';
+// KOM-1355 (Unit 7a-i): drop_mate_phase_sums_to_search_ms's own imports.
+import { searchFast } from '../src/search/search.ts';
+import type { WdlEval } from '../src/search/state.ts';
 
 const ACTION_SIZE = 37341;
 const MLH = { lam: 0.05, tau0: 0.8, tau1: 0.9, slope: 32 };
@@ -269,4 +272,44 @@ test('worker: the default clock is performance.now() (real milliseconds, monoton
   const parts = phases.prepareMs + phases.searchMs + phases.finishMs;
   assert.ok(parts <= phases.totalMs + 1e-9, `parts ${parts} <= totalMs ${phases.totalMs}`);
   assert.ok(phases.totalMs - parts < 50, `totalMs ${phases.totalMs} - parts ${parts} < 50 (real ms)`);
+});
+
+// KOM-1355 (Unit 7a-i): dropMateMs joins the SEARCH_PARTS sum when the
+// drop-mate defence is effective, and is absent (sum unaffected) when it
+// is not -- tickets/KOM-1375.md's own literal (dropMateMs === 2 for this
+// exact fixture), checked through both search() and searchFast(..., 1).
+test('drop_mate_phase_sums_to_search_ms', () => {
+  const fen = '7|G:D|M/7|G:D|1/8W/6|d:g|2/9/3F5/9/9/m8 -/d1 w 3 - 40';
+  const config: SearchConfig = { ...BASE_CONFIG, playouts: 100 };
+  const logits = new Float32Array(ACTION_SIZE);
+  logits[3927] = 10;
+  const wdl = Float64Array.from([1 / 3, 1 / 3, 1 / 3]);
+  const ev = (): WdlEval => ({ policyLogits: logits, wdl });
+  const makeState = (): MatchGameState =>
+    new MatchGameState(new Game(boardFromFen(fen), RepetitionRule.FULL, 1, 'ligungi'), {
+      minPlacements: 10,
+      isRoot: true,
+    });
+  const makeTree = (): MatchTree => new MatchTree(config, ev, (states) => states.map(() => ev()));
+  const dropMateParts: (keyof SearchPhases)[] = [...SEARCH_PARTS, 'dropMateMs'];
+
+  for (const dropMateDefence of [true, false]) {
+    const opts = { discovery: true, dropMateDefence, ply: 0, clock: counterClock().clock };
+    const viaSearch = search(makeTree(), makeState(), config, opts);
+    const viaFast = searchFast(makeTree(), makeState(), config, { ...opts, shouldStop: () => false }, 1);
+    for (const [label, r] of [['search', viaSearch], ['searchFast', viaFast]] as const) {
+      const p = r.phases!;
+      if (dropMateDefence) {
+        assert.equal(p.dropMateMs, 2, `${label}: dropMateMs`);
+        let sum = 0;
+        for (const k of dropMateParts) sum += p[k] as number;
+        assert.equal(sum, p.searchMs, `${label}: parts + dropMateMs == searchMs`);
+      } else {
+        assert.ok(!('dropMateMs' in p), `${label}: no dropMateMs key`);
+        let sum = 0;
+        for (const k of SEARCH_PARTS) sum += p[k];
+        assert.equal(sum, p.searchMs, `${label}: parts == searchMs`);
+      }
+    }
+  }
 });

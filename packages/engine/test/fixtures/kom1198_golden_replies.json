@@ -29,15 +29,32 @@
           "providerCalls": 0,
           "candidateTransitions": 0,
           "skippedReason": "draft",
-          "truncated": false
+          "truncated": false,
+          "dropMateRefuted": [],
+          "dropMateWitness": null,
+          "dropMateSkipped": "draft"
         },
         "ms": 0,
         "model_sha256": null,
         "sims": 16,
         "draftmin": 10,
         "discovery": "on",
+        "dropMate": "on",
         "mlh": "0.05/0.8/0.9/32",
         "deadlineHit": false
+      },
+      "descriptor": {
+        "kind": "drop",
+        "effect": "move",
+        "piece": 0,
+        "color": 0,
+        "to": {
+          "rank": 8,
+          "file": 6,
+          "tier": 1
+        },
+        "captures": [],
+        "draftDone": false
       }
     }
   },
@@ -83,15 +100,32 @@
           "providerCalls": 0,
           "candidateTransitions": 0,
           "skippedReason": "draft",
-          "truncated": false
+          "truncated": false,
+          "dropMateRefuted": [],
+          "dropMateWitness": null,
+          "dropMateSkipped": "draft"
         },
         "ms": 0,
         "model_sha256": null,
         "sims": 16,
         "draftmin": 10,
         "discovery": "on",
+        "dropMate": "on",
         "mlh": "0.05/0.8/0.9/32",
         "deadlineHit": false
+      },
+      "descriptor": {
+        "kind": "drop",
+        "effect": "move",
+        "piece": 4,
+        "color": 0,
+        "to": {
+          "rank": 8,
+          "file": 4,
+          "tier": 1
+        },
+        "captures": [],
+        "draftDone": false
       }
     }
   },
@@ -167,15 +201,32 @@
           "providerCalls": 0,
           "candidateTransitions": 0,
           "skippedReason": "draft",
-          "truncated": false
+          "truncated": false,
+          "dropMateRefuted": [],
+          "dropMateWitness": null,
+          "dropMateSkipped": "draft"
         },
         "ms": 0,
         "model_sha256": null,
         "sims": 16,
         "draftmin": 10,
         "discovery": "on",
+        "dropMate": "on",
         "mlh": "0.05/0.8/0.9/32",
         "deadlineHit": false
+      },
+      "descriptor": {
+        "kind": "drop",
+        "effect": "move",
+        "piece": 10,
+        "color": 0,
+        "to": {
+          "rank": 8,
+          "file": 5,
+          "tier": 1
+        },
+        "captures": [],
+        "draftDone": false
       }
     }
   },
@@ -281,15 +332,37 @@
           "providerCalls": 0,
           "candidateTransitions": 4258,
           "skippedReason": null,
-          "truncated": false
+          "truncated": false,
+          "dropMateRefuted": [],
+          "dropMateWitness": null,
+          "dropMateSkipped": null
         },
         "ms": 0,
         "model_sha256": null,
         "sims": 16,
         "draftmin": 10,
         "discovery": "on",
+        "dropMate": "on",
         "mlh": "0.05/0.8/0.9/32",
         "deadlineHit": false
+      },
+      "descriptor": {
+        "kind": "move",
+        "effect": "move",
+        "piece": 7,
+        "color": 0,
+        "from": {
+          "rank": 7,
+          "file": 5,
+          "tier": 3
+        },
+        "to": {
+          "rank": 9,
+          "file": 3,
+          "tier": 1
+        },
+        "captures": [],
+        "draftDone": false
       }
     }
   },
@@ -324,16 +397,33 @@
           "providerCalls": 0,
           "candidateTransitions": 0,
           "skippedReason": "draft",
-          "truncated": false
+          "truncated": false,
+          "dropMateRefuted": [],
+          "dropMateWitness": null,
+          "dropMateSkipped": "draft"
         },
         "ms": 0,
         "model_sha256": null,
         "sims": 16,
         "draftmin": 10,
         "discovery": "on",
+        "dropMate": "on",
         "mlh": "0.05/0.8/0.9/32",
         "deadlineHit": false,
         "rules": "ligungi"
+      },
+      "descriptor": {
+        "kind": "drop",
+        "effect": "move",
+        "piece": 0,
+        "color": 0,
+        "to": {
+          "rank": 8,
+          "file": 6,
+          "tier": 1
+        },
+        "captures": [],
+        "draftDone": false
       }
     }
   },
@@ -372,19 +462,49 @@
           "providerCalls": 0,
           "candidateTransitions": 0,
           "skippedReason": "draft",
-          "truncated": false
+          "truncated": false,
+          "dropMateRefuted": [],
+          "dropMateWitness": null,
+          "dropMateSkipped": "draft"
         },
         "ms": 0,
         "model_sha256": null,
         "sims": 16,
         "draftmin": 10,
         "discovery": "on",
+        "dropMate": "on",
         "mlh": "0.05/0.8/0.9/32",
         "deadlineHit": false
       },
       "predictedReply": {
         "action": 32969,
-        "san": "新大(1-7-1)"
+        "san": "新大(1-7-1)",
+        "descriptor": {
+          "kind": "drop",
+          "effect": "move",
+          "piece": 1,
+          "color": 1,
+          "to": {
+            "rank": 1,
+            "file": 7,
+            "tier": 1
+          },
+          "captures": [],
+          "draftDone": false
+        }
+      },
+      "descriptor": {
+        "kind": "drop",
+        "effect": "move",
+        "piece": 1,
+        "color": 0,
+        "to": {
+          "rank": 8,
+          "file": 2,
+          "tier": 1
+        },
+        "captures": [],
+        "draftDone": false
       }
     }
   }

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.3.0
+
+Within the limits below, the engine no longer plays a move that lets the opponent force mate with a check, any reply
+and a mating move, and it plays such a mate itself when it has one. These mates often start with a quiet-looking drop
+that the search gives almost no visits, so it could miss them at any playout count. Upgrade the page and the worker
+together, as always.
+
+- After the search and the existing check for an immediate Marshal capture, the engine tests the move it is about to
+  play: can the opponent give check so that every reply allows mate? If that is proven, the move is dropped, and the
+  search's next choice is tested the same way, up to 500 search nodes per move and 2,000 per turn. A move the budget
+  does not settle counts as passed, but a replacement is never played before the engine has also checked that no single
+  reply to it wins (up to 3,000 positions per turn). If every move fails, or that second budget runs out, the engine
+  plays the move 0.2.0 would have played.
+- Before the search, the engine looks for the same mate for itself (up to 500 nodes) and plays it at once, as it
+  already did with a move that wins immediately. Such a reply has `stats.playouts` 0 and lists the move first in
+  `topMoves`.
+- Both are on by default, so replies can differ from 0.2.0. Both are skipped during the draft, whenever
+  `config.discovery` is `false`, and for a game with its own `scoreTerminal` hook. `config.dropMateDefence: false`
+  (new) turns them off for one request; nothing else about the search changes then.
+- New reply fields, all optional in the types: `stats.dropMate` (`'on'` or `'off'`), and, when it is on and
+  `stats.tactical` is present, `stats.tactical.dropMateRefuted` (the moves dropped), `dropMateWitness` (our own mating
+  move, or `null`) and `dropMateSkipped` (`'draft'`, `'hook'` or `null`). With `timing: true`, `stats.phases` has
+  `dropMateMs`, except on a forced move. When `dropMateRefuted` is not empty, the move played can differ from
+  `topMoves[0]`, as with `overridden`.
+- It usually adds a few milliseconds to a move. Over 21,000 moves in random positions on a desktop, under the `komugi`
+  and `ligungi` rules, 95% took under 23 ms and the slowest 112 ms. In the slowest cases we could construct, it took
+  about 400 ms. The `gungijs` rules cost more: 95% under 32 ms, 260 ms at most, and about 800 ms in such cases. It is
+  not cut short by `maxMs`, `moveNow()` or a stop, and it also runs at the end of a ponder search; see "What `capMs`
+  bounds" in the README.
+- A cached ponder result is used only for a request with the same `dropMateDefence`.
+
 ## 0.2.0
 
 Fixes for the issues filed against 0.1.2 (#1 to #6) and the follow-ups from their review, mostly for pages that keep

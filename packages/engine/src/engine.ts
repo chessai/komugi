@@ -164,6 +164,16 @@ function discoveryLabel(enabled: boolean): 'on' | 'off' {
   return enabled ? 'on' : 'off';
 }
 
+// KOM-1355 (Unit 7b, section 6, V6): the EFFECTIVE drop-mate flag -- the
+// check runs only together with discovery (search.ts's own
+// `dropMateEffective`), so `stats.dropMate` and `configIdentityString` read
+// this, never the raw request/production value. `=== true` exactly as
+// search.ts tests it (KOM-1400): a non-boolean wire value (`1`, `"true"`) reads
+// off here too, so the label, the identity string and the search always agree.
+function dropMateEffective(discovery: boolean, dropMateDefence: boolean): boolean {
+  return discovery && dropMateDefence === true;
+}
+
 // KOM-1195 design section 2 (review F1): true iff `request` opts into the
 // new fast-mode behaviour -- the analysis form, or any of `stoppable`/a
 // `progressEvery*` field/a positive `topN`. `maxMs`/`level` alone do NOT opt
@@ -247,6 +257,9 @@ interface PreparedSearch {
   searchConfig: SearchConfig;
   searchOpts: {
     discovery: boolean;
+    // KOM-1355 (Unit 7b, U7): passed to every search exactly like
+    // `discovery`; search.ts gates it on discovery itself.
+    dropMateDefence: boolean;
     ply: number;
     tacticalTransitionCap: number;
     clock?: () => number;
@@ -270,6 +283,7 @@ interface PreparedSearch {
   sims: number;
   draftmin: number;
   discovery: boolean;
+  dropMateDefence: boolean;
   mlhConfig: MlhConfig;
   started: number;
   // KOM-1081: the phase clock and the prepare-phase reading, null unless the
@@ -374,6 +388,7 @@ interface RootBuild {
   t0: number;
   sims: number;
   discovery: boolean;
+  dropMateDefence: boolean;
   draftmin: number;
   mlhConfig: MlhConfig;
   rootBoard: RootBoard;
@@ -396,7 +411,20 @@ const WALL_CLOCK = (): number => performance.now();
 // product-identity fields a request's own `config` can override, not the
 // engine-wide MatchConfig (BASE_MATCH_CONFIG), which never varies per
 // request.
-function configIdentityString(discovery: boolean, draftmin: number, mlhConfig: MlhConfig): string {
+// KOM-1355 (Unit 7b, section 6 R9/V6): `dropMateDefence` is appended only
+// when the EFFECTIVE flag is true (`discovery && dropMateDefence`), so the
+// off case -- `dropMateDefence: false`, or discovery off -- keeps the old
+// string byte for byte, and a ponder entry computed with the check one way
+// never answers a request with it the other way.
+export function configIdentityString(
+  discovery: boolean,
+  draftmin: number,
+  mlhConfig: MlhConfig,
+  dropMateDefence: boolean,
+): string {
+  if (dropMateEffective(discovery, dropMateDefence)) {
+    return JSON.stringify({ discovery, draftmin, mlh: mlhConfig, dropMateDefence: true });
+  }
   return JSON.stringify({ discovery, draftmin, mlh: mlhConfig });
 }
 
@@ -486,6 +514,7 @@ interface PonderContext {
   batch: number;
   draftmin: number;
   discovery: boolean;
+  dropMateDefence: boolean;
   mlhConfig: MlhConfig;
   maxMs: number | null;
 }
@@ -513,6 +542,7 @@ interface PonderStartCtx {
   batch: number;
   draftmin: number;
   discovery: boolean;
+  dropMateDefence: boolean;
   mlhConfig: MlhConfig;
   maxMs: number | null;
   // KOM-1195 design section 6 (re-review N2): `= target.stoppable` at the
@@ -898,9 +928,17 @@ export class WorkerEngine {
   // The product-identity defaulting `buildRoot` and (Fast-mode U7) a ponder
   // cache lookup both need -- factored out so the two can never read
   // different defaults for the same request field.
-  private effectiveIdentity(request: WorkerRequest): { discovery: boolean; draftmin: number; mlhConfig: MlhConfig } {
+  private effectiveIdentity(request: WorkerRequest): {
+    discovery: boolean;
+    dropMateDefence: boolean;
+    draftmin: number;
+    mlhConfig: MlhConfig;
+  } {
     return {
       discovery: request.config?.discovery ?? PRODUCTION_IDENTITY.discovery,
+      // KOM-1355 (Unit 7b, section 6 R9): the request-level override, the
+      // raw value (the discovery gate is applied where it is read).
+      dropMateDefence: request.config?.dropMateDefence ?? PRODUCTION_IDENTITY.dropMateDefence,
       draftmin: request.config?.draftmin ?? PRODUCTION_IDENTITY.draftmin,
       mlhConfig: {
         lam: request.config?.mlh?.lam ?? PRODUCTION_IDENTITY.mlh.lam,
@@ -941,7 +979,7 @@ export class WorkerEngine {
     // root state, which every leaf evaluator encodes under.
     const planeMapVersion = parsePlaneMapVersion(request.planeMapVersion);
 
-    const { discovery, draftmin, mlhConfig } = this.effectiveIdentity(request);
+    const { discovery, dropMateDefence, draftmin, mlhConfig } = this.effectiveIdentity(request);
 
     // N1: the ORIGINAL request value (string, RulesConfig object, or
     // undefined), never the resolved `config` -- `rootGame`/`gameFromHistory`
@@ -984,6 +1022,7 @@ export class WorkerEngine {
       t0,
       sims,
       discovery,
+      dropMateDefence,
       draftmin,
       mlhConfig,
       rootBoard,
@@ -1087,8 +1126,22 @@ export class WorkerEngine {
   ): PreparedSearch | WorkerReply {
     const built = this.buildRoot(request);
     if ('err' in built) return built;
-    const { started, clock, t0, sims, discovery, draftmin, mlhConfig, rootBoard, stamp, state, treeConfig, turns, config } =
-      built;
+    const {
+      started,
+      clock,
+      t0,
+      sims,
+      discovery,
+      dropMateDefence,
+      draftmin,
+      mlhConfig,
+      rootBoard,
+      stamp,
+      state,
+      treeConfig,
+      turns,
+      config,
+    } = built;
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
     this.resetBiasOnNewGame(request, built);
     // Between searches: the search below clears the nodes before writing.
@@ -1108,6 +1161,7 @@ export class WorkerEngine {
 
     const searchOpts: PreparedSearch['searchOpts'] = {
       discovery,
+      dropMateDefence,
       ply: turns,
       tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
     };
@@ -1122,6 +1176,7 @@ export class WorkerEngine {
       sims,
       draftmin,
       discovery,
+      dropMateDefence,
       mlhConfig,
       started,
       timing: clock === null ? null : { clock, t0, prepareMs: clock() - t0 },
@@ -1187,8 +1242,22 @@ export class WorkerEngine {
   ): PreparedFastSearch | WorkerReply {
     const built = this.buildRoot(request);
     if ('err' in built) return built;
-    const { started, clock, t0, sims, discovery, draftmin, mlhConfig, rootBoard, stamp, state, treeConfig, turns, config } =
-      built;
+    const {
+      started,
+      clock,
+      t0,
+      sims,
+      discovery,
+      dropMateDefence,
+      draftmin,
+      mlhConfig,
+      rootBoard,
+      stamp,
+      state,
+      treeConfig,
+      turns,
+      config,
+    } = built;
     this.resetBiasOnRulesChange(config, state.planeMapVersion);
     // Between searches (the search clears the nodes before writing); never
     // for an analysis, which restores the table it started from.
@@ -1233,6 +1302,7 @@ export class WorkerEngine {
 
     const searchOpts: PreparedSearch['searchOpts'] = {
       discovery,
+      dropMateDefence,
       ply: turns,
       tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
     };
@@ -1260,6 +1330,7 @@ export class WorkerEngine {
       sims,
       draftmin,
       discovery,
+      dropMateDefence,
       mlhConfig,
       started,
       timing: clock === null ? null : { clock, t0, prepareMs: clock() - t0 },
@@ -1712,6 +1783,7 @@ export class WorkerEngine {
           batch: prepared.batch,
           draftmin: prepared.draftmin,
           discovery: prepared.discovery,
+          dropMateDefence: prepared.dropMateDefence,
           mlhConfig: prepared.mlhConfig,
           maxMs: request.maxMs ?? null,
           chunked: target.stoppable,
@@ -1747,7 +1819,8 @@ export class WorkerEngine {
   }
 
   // KOM-1195 design section 5 (U4b): shared by `finish()` (called only when
-  // `request.topN > 0`, `rootWitness = tactical?.rootWitness ?? null`) and
+  // `request.topN > 0`; `rootWitness` is the proven win played before the
+  // search, `tactical.rootWitness` or our own mate, or null) and
   // `emitProgress` (`rootWitness = null`: progress is emitted only inside
   // the chunked loop, which the root-win path never enters). `n` is a
   // validated non-negative integer by the time either caller reaches here.
@@ -1900,7 +1973,7 @@ export class WorkerEngine {
     if (predictions.length === 0) return null;
     const targets = this.ponderTargets(ctx, predictions, {
       mainTableEpoch: ctx.tree.evaluations,
-      configIdentity: configIdentityString(ctx.discovery, ctx.draftmin, ctx.mlhConfig),
+      configIdentity: configIdentityString(ctx.discovery, ctx.draftmin, ctx.mlhConfig, ctx.dropMateDefence),
       backend: this._backend,
       modelSha256: this.modelSha256,
     });
@@ -2028,6 +2101,7 @@ export class WorkerEngine {
       }
       const searchOpts: SearchOptions = {
         discovery: ctx.discovery,
+        dropMateDefence: ctx.dropMateDefence,
         ply: game.turns,
         tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
       };
@@ -2035,6 +2109,7 @@ export class WorkerEngine {
       // The survey runs synchronously inside the search's last generator
       // step, where no abort can land, so a ponder search skips its sweep:
       // only the move a hit would play (and any replacement) is surveyed.
+      // The drop-mate check still runs in full, on its own budgets.
       searchOpts.surveyShouldStop = () => true;
 
       const result = await runPonderSearch(
@@ -2063,6 +2138,7 @@ export class WorkerEngine {
           batch: ctx.batch,
           draftmin: ctx.draftmin,
           discovery: ctx.discovery,
+          dropMateDefence: ctx.dropMateDefence,
           mlhConfig: ctx.mlhConfig,
           maxMs: ctx.maxMs,
         },
@@ -2079,7 +2155,7 @@ export class WorkerEngine {
   // ever cached under such a key, design 5.1) or on any miss.
   private ponderEntryFor(request: WorkerRequest, target: StopTarget): PonderCacheEntry<PonderContext> | null {
     if (!Array.isArray(request.history)) return null;
-    const { discovery, draftmin, mlhConfig } = this.effectiveIdentity(request);
+    const { discovery, dropMateDefence, draftmin, mlhConfig } = this.effectiveIdentity(request);
     // Already validated by handleFast before this call; re-resolved here
     // only to get the effective value for the key (toRulesConfig is pure
     // and cheap, so re-running it is not a second validation pass in spirit).
@@ -2087,7 +2163,7 @@ export class WorkerEngine {
     const planeMapVersion = parsePlaneMapVersion(request.planeMapVersion);
     const batch = request.batch ?? 1;
     const maxMs = request.maxMs ?? null;
-    const configIdentity = configIdentityString(discovery, draftmin, mlhConfig);
+    const configIdentity = configIdentityString(discovery, draftmin, mlhConfig, dropMateDefence);
     const mainTableEpoch = this._tree === null ? 0 : this._tree.evaluations;
     const historyForKey = historyKey(request.history, request.start, config);
     if (historyForKey === null) return null;
@@ -2131,6 +2207,7 @@ export class WorkerEngine {
       searchConfig: { ...entry.tree.config, playouts: entry.context.sims },
       searchOpts: {
         discovery: entry.context.discovery,
+        dropMateDefence: entry.context.dropMateDefence,
         ply: entry.context.game.turns,
         tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
       },
@@ -2139,6 +2216,7 @@ export class WorkerEngine {
       sims: entry.context.sims,
       draftmin: entry.context.draftmin,
       discovery: entry.context.discovery,
+      dropMateDefence: entry.context.dropMateDefence,
       mlhConfig: entry.context.mlhConfig,
       started: Date.now(),
       timing: null,
@@ -2164,6 +2242,7 @@ export class WorkerEngine {
         batch: entry.context.batch,
         draftmin: entry.context.draftmin,
         discovery: entry.context.discovery,
+        dropMateDefence: entry.context.dropMateDefence,
         mlhConfig: entry.context.mlhConfig,
         maxMs: entry.context.maxMs,
         chunked: target.stoppable,
@@ -2353,6 +2432,7 @@ export class WorkerEngine {
       sims: built.sims,
       draftmin: built.draftmin,
       discovery: discoveryLabel(built.discovery),
+      dropMate: discoveryLabel(dropMateEffective(built.discovery, built.dropMateDefence)),
       mlh: formatMlhStamp(built.mlhConfig),
       // Design 1.7 C3: true only when a `shouldStop` deadline fired before
       // `config.playouts` was reached (searchFast/searchBatchedGen); always
@@ -2411,7 +2491,7 @@ export class WorkerEngine {
         built.tree,
         built.rootBoard,
         request.topN,
-        result.tactical?.rootWitness ?? null,
+        result.tactical?.rootWitness ?? result.tactical?.dropMateWitness ?? null,
       );
     }
     reply.descriptor = describeRecord(built.rootBoard, struct);
