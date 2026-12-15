@@ -519,7 +519,9 @@ function noEscape(node: Board, config: RulesConfig): boolean {
 }
 
 // Where capturing the marshal is no escape (gungijs), a move that mates wins
-// even if it leaves the mover's own marshal in check: those moves.
+// even if it leaves the mover's own marshal in check: those moves. One that
+// stalemates instead would save the defender too and is not looked for: it
+// takes an attacker who can capture the marshal but may not move at all.
 function exposedMates(node: Board, config: RulesConfig): Array<[MoveRecord, Board]> {
   const out: Array<[MoveRecord, Board]> = [];
   for (const rec of generateCheckingMoves(node, 1 - node.turn, config)) {
@@ -772,11 +774,12 @@ export function verifyOpponentMate(
  * The S10 algorithm: our own checks-only forced mate at the root, with its
  * node cost (tsume_check.py's `own_mate_witness`).
  *
- * Root-solves `board` (proof-only, since the line is never read). If `MATE`, walks the root's checking moves in ascending action id; a
- * move passes iff every defender reply's child is `MATE` at `maxPlies: 1`
- * within the remaining budget. A marshal-capturing reply (a game ender for
- * the defender) fails the candidate, and so does, where capturing the marshal
- * is no escape, a reply that mates us. The first move that passes is the
+ * Root-solves `board` (proof-only, since the line is never read). If
+ * `MATE`, walks the root's checking moves in ascending action id; a move
+ * passes iff every defender reply's child is `MATE` at `maxPlies: 1` within
+ * the remaining budget. A marshal-capturing reply (a game ender for the
+ * defender) fails the candidate, and so does, where capturing the marshal is
+ * no escape, a reply that mates us. The first move that passes is the
  * witness; returns `[null, nodes spent]` if none passes within budget or the
  * root itself is not `MATE`.
  */

@@ -3,9 +3,10 @@
 // CLEAN ROOM: rule text and the lemma structure come from the ticket's /
 // design doc's prose only, never from ligungi source.
 //
-// Every call site below is reached only behind an `if (rules === 'ligungi')`
-// branch at the call site (same convention as rules_ligungi.ts's rule (2)/(3)
-// helpers) -- komugi/gungijs never call into this module.
+// Move generation reaches the call sites below only under a config with
+// selfExposureFilter (ligungi). tsume.ts also turns the filter on for the
+// other profiles, as a faster way to find the moves that leave the mover's
+// marshal out of check; that never changes which moves are legal.
 //
 // This module deliberately duplicates the DIRS/PROBE_PVAL/PROBE_PCARRY attack
 // tables and the reach-walk already present in movegen_board.ts and

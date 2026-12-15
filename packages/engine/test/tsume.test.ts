@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { applyMove } from '../src/apply.ts';
-import { typeIndex } from '../src/board.ts';
+import { colorOf, makeCode, typeIndex } from '../src/board.ts';
 import { MARSHAL } from '../src/constants.ts';
 import { boardFromFen } from '../src/fen.ts';
 import { generateRecords } from '../src/movegen.ts';
@@ -22,7 +22,7 @@ import { fullKey } from '../src/repetition.ts';
 import { RULES_PRESETS } from '../src/rules_config.ts';
 import { rulesConfigKey, toRulesConfig } from '../src/rules_config.ts';
 import { buildSan } from '../src/san.ts';
-import { inCheck, isCheckmate } from '../src/terminal.ts';
+import { inCheck, isCheckmate, isStalemate } from '../src/terminal.ts';
 import {
   DfPn,
   GungiTsumeProblem,
@@ -417,14 +417,24 @@ test('rules0_replies_match_the_plain_definition', () => {
     .trim()
     .split('\n')
     .map((line) => (JSON.parse(line) as { fen: string }).fen);
+  // Roots whose every check is compared: ENDERS_FEN has captures that leave
+  // the defender in check, the next two a reply that betrays only part of a
+  // tower (which 'all-or-nothing' would forbid), and the last a legal reply
+  // that mates.
+  const WHOLE = [
+    ENDERS_FEN,
+    '|g:r:a|w2nf1dn/|a:f|3|k:t|2wm/6s2/5AT2/1c1n|R:G|D|C:S|2/dK1WA2D1/2MD2dN1/2|J:D|1|R:i||I:F|3/3W4F N2S1/j1s1d1 w 3 - 42',
+    'd3d|k:a|d|f:w|1/1d7/1|s:c|1|s:n|1r1f1/DaK|I:m|w|N:t|3/5Jn2/C2R|D:T|2|j:A|1/1WR2|g:j|i2/A4J|S:W|2/1SM2|F:G|1|N:F|1 D2/n1r1 w 3 - 41',
+    '1wn1gsa1|w:k|/4jnast/i5A2/9/1G1dC1|J:m|2/4I1n1W/3F4N/WSDM4A/1|D:R:K|R|F:N|1J1S1 N1D2T1/j1r1f2d3 b 3 - 30',
+  ];
   const seen = { nodes: 0, mates: 0, enders: 0, exposedWins: 0 };
   for (const rules of ['komugi', 'gungijs'] as const) {
-    for (const fen of [ENDERS_FEN, ...corpus.filter((_, i) => i % 30 === 0)]) {
+    for (const fen of [...WHOLE, ...corpus.filter((_, i) => i % 30 === 0)]) {
       const root = boardFromFen(fen);
       const defender = 1 - root.turn;
       if (inCheck(root, defender, rules)) continue;
       const problem = new GungiTsumeProblem(root, rules);
-      for (const [label, node] of problem.children(root).slice(0, fen === ENDERS_FEN ? undefined : 4)) {
+      for (const [label, node] of problem.children(root).slice(0, WHOLE.includes(fen) ? undefined : 4)) {
         const escapes: string[] = [];
         const captures: string[] = [];
         const exposedWins: string[] = [];
@@ -458,6 +468,35 @@ test('rules0_replies_match_the_plain_definition', () => {
   }
   console.log(`rules0 replies: ${JSON.stringify(seen)}`);
   assert.ok(seen.nodes > 100 && seen.mates > 0 && seen.enders > 0 && seen.exposedWins > 0, JSON.stringify(seen));
+});
+
+// The filter throws on a tower with a buried marshal, which no real game has;
+// the solver must answer there the plain way instead.
+test('a_buried_marshal_takes_the_plain_path', () => {
+  const root = boardFromFen(F_MOTIF_FEN);
+  const problem = new GungiTsumeProblem(root, 'komugi');
+  const node = problem.children(root)[0]![1];
+  const marshal = node.cells.findIndex((code) => code !== 0 && typeIndex(code) === MARSHAL && colorOf(code) === node.turn);
+  node.cells[marshal + 1] = makeCode(typeIndex(node.cells.find((code) => code !== 0 && typeIndex(code) !== MARSHAL)!), node.turn);
+  assert.throws(() => generateRecords(node, 'ligungi'), /buried marshal/);
+  const plain = generateRecords(node, 'komugi')
+    .filter((rec) => {
+      const child = node.copy();
+      applyMove(child, rec.struct);
+      return !inCheck(child, node.turn, 'komugi');
+    })
+    .map((rec) => buildSan(node, rec.struct));
+  assert.ok(plain.length > 0);
+  assert.deepEqual(problem.children(node).map(([san]) => san), plain);
+});
+
+// Stalemate ends the game, so a stalemated attacker has no mate, although
+// 'gungijs' still generates its moves into check.
+test('gungijs_a_stalemated_attacker_has_no_mate', () => {
+  const board = boardFromFen('M8/9/1g4c2/6r2/9/9/m8/9/9 -/- w 3 - 30');
+  assert.ok(isStalemate(board, 'gungijs') && generateRecords(board, 'gungijs').length > 0);
+  assert.equal(new GungiTsumeProblem(board, 'gungijs').terminal(board), 'DISPROVED');
+  assert.equal(new GungiTsumeProblem(board, 'komugi').terminal(board), null);
 });
 
 // KOM-1374 (KOM-1355 Unit 6b, U8): per_check_p95 -- the work

@@ -590,8 +590,8 @@ round-trip time of a reply. A reply's wall time can exceed `capMs` by:
   once before the search (500 nodes), for the engine's own mate. Together
   they usually take a few milliseconds. Over 21,000 moves in random
   positions on a desktop, under the `komugi` and `ligungi` rules, 95% took
-  under 23 ms and the slowest 112 ms; with move scores made up to be as slow
-  as possible, up to 270 ms. Under `gungijs` those were 32, 260 and 720 ms.
+  under 23 ms and the slowest 112 ms; the slowest cases we could construct
+  took about 400 ms. Under `gungijs` those were 32, 260 and 800 ms.
   Expect a few times that on a slow device. `config.dropMateDefence: false`
   turns both off.
 

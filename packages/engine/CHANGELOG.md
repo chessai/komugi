@@ -25,10 +25,10 @@ together, as always.
   `dropMateMs`, except on a forced move. When `dropMateRefuted` is not empty, the move played can differ from
   `topMoves[0]`, as with `overridden`.
 - It usually adds a few milliseconds to a move. Over 21,000 moves in random positions on a desktop, under the `komugi`
-  and `ligungi` rules, 95% took under 23 ms and the slowest 112 ms. With move scores made up to be as slow as possible,
-  it took up to 270 ms. The `gungijs` rules cost more: 95% under 32 ms, 260 ms at most, and up to 720 ms with such
-  scores. It is not cut short by `maxMs`, `moveNow()` or a stop, and it also runs at the end of a ponder search; see
-  "What `capMs` bounds" in the README.
+  and `ligungi` rules, 95% took under 23 ms and the slowest 112 ms. In the slowest cases we could construct, it took
+  about 400 ms. The `gungijs` rules cost more: 95% under 32 ms, 260 ms at most, and about 800 ms in such cases. It is
+  not cut short by `maxMs`, `moveNow()` or a stop, and it also runs at the end of a ponder search; see "What `capMs`
+  bounds" in the README.
 - A cached ponder result is used only for a request with the same `dropMateDefence`.
 
 ## 0.2.0
