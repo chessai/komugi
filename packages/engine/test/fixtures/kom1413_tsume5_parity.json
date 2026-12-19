@@ -2503,6 +2503,54 @@
    "proof_verdict": "MATE",
    "rules": 1,
    "taint": 0
+  },
+  {
+   "fen": "2iw|t:f||d:s|r2/n1d3|k:N||s:m|1/1|n:r|4ndf/2d1J2|N:j|c/2jW1D2w/2A1M4/1I1|K:a|4|A:T|/C1DF1|J:R|Ng|F:W|/|D:G:D|1R2S3 -/- b 3 - 55",
+   "kind": "taint",
+   "line": [],
+   "line_nodes": 314,
+   "line_verdict": "NO_MATE",
+   "name": "corpus[808]+3856",
+   "proof_nodes": 314,
+   "proof_verdict": "NO_MATE",
+   "rules": 0,
+   "taint": 10
+  },
+  {
+   "fen": "2iw|t:f||d:s|r2/n1d3|k:N||s:m|1/1|n:r|4ndf/2d1J2|N:j|c/2jW1D2w/2A1M4/1I1|K:a|4|A:T|/C1DF1|J:R|Ng|F:W|/|D:G:D|1R2S3 -/- b 3 - 55",
+   "kind": "taint",
+   "line": [],
+   "line_nodes": 242,
+   "line_verdict": "NO_MATE",
+   "name": "corpus[808]+3856",
+   "proof_nodes": 242,
+   "proof_verdict": "NO_MATE",
+   "rules": 1,
+   "taint": 8
+  },
+  {
+   "fen": "1d2cg1t1/|d:n|1j3mr1/1w1j1|s:d|r2/9/k3|n:s|J3/W8/2CiR1N|J:R|F/NM4W1D/3A|K:D||I:A|F1|S:N| G1S1D2/w1n1f2d1a2 b 3 - 30",
+   "kind": "unknown",
+   "line": [],
+   "line_nodes": 1000,
+   "line_verdict": "UNKNOWN",
+   "name": "corpus[138]",
+   "proof_nodes": 1000,
+   "proof_verdict": "UNKNOWN",
+   "rules": 0,
+   "taint": 0
+  },
+  {
+   "fen": "1d2cg1t1/|d:n|1j3mr1/1w1j1|s:d|r2/9/k3|n:s|J3/W8/2CiR1N|J:R|F/NM4W1D/3A|K:D||I:A|F1|S:N| G1S1D2/w1n1f2d1a2 b 3 - 30",
+   "kind": "unknown",
+   "line": [],
+   "line_nodes": 1000,
+   "line_verdict": "UNKNOWN",
+   "name": "corpus[138]",
+   "proof_nodes": 1000,
+   "proof_verdict": "UNKNOWN",
+   "rules": 1,
+   "taint": 0
   }
  ],
  "schema": "kom1413-tsume5-parity/1"

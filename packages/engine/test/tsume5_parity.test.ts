@@ -14,7 +14,10 @@
 //
 // The rows: the 5-ply loop's roots' candidate children, the KOM-1355 F
 // fixtures as roots, a child that reaches the repetition (taint) rule under
-// both rule sets, and a seeded sample of checking-corpus children.
+// both rule sets, a seeded sample of checking-corpus children, and two last
+// rows: corpus[808]+3856, whose node and taint counts depend on taint
+// propagating through the tainted set (DfPn's `childKeys.some(...)`), and
+// corpus[138] as a root, UNKNOWN proof-only (it runs out of the budget).
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -33,7 +36,7 @@ import {
 } from '../src/tsume.ts';
 
 type Parity5Row = {
-  kind: 'a1' | 'f' | 'taint' | 'seeded';
+  kind: 'a1' | 'f' | 'taint' | 'seeded' | 'unknown';
   name: string;
   fen: string;
   rules: 0 | 1;
@@ -53,6 +56,9 @@ type Parity5Fixture = {
 };
 
 const PARITY5_FIXTURE_PATH = fileURLToPath(new URL('./fixtures/kom1413_tsume5_parity.json', import.meta.url));
+
+// The corpus root a row's name gives, as in "corpus[808]+3856".
+const CORPUS_ROOT = /corpus\[(\d+)\]/;
 
 /** A fresh proof-only LeafDfPn on `fen`: its verdict, nodes and tainted-set size. */
 function taintSearch(
@@ -78,11 +84,30 @@ function taintSearch(
 test('parity_with_python_5_plies', () => {
   const { schema, plies, budget, rows } = JSON.parse(readFileSync(PARITY5_FIXTURE_PATH, 'utf8')) as Parity5Fixture;
   assert.deepEqual([schema, plies, budget], ['kom1413-tsume5-parity/1', 5, 1000]);
-  assert.equal(rows.length, 192);
+  assert.equal(rows.length, 196);
   // The rows reach the taint rule, and a with-line solve that runs out of
   // budget where the proof-only one does not (the K657 child).
   assert.ok(rows.some((row) => row.taint > 0));
   assert.ok(rows.some((row) => row.proof_verdict === 'MATE' && row.line_verdict === 'UNKNOWN'));
+  for (const rules of [0, 1] as const) {
+    const ofRules = rows.filter((row) => row.rules === rules);
+    // A proof-only solve that runs out of budget (corpus[138]).
+    assert.ok(
+      ofRules.some((row) => row.proof_verdict === 'UNKNOWN'),
+      `no proof-only UNKNOWN row under rules ${rules}`,
+    );
+    // Tainted rows from at least two corpus roots; F9B, a constructed root,
+    // does not count.
+    const taintedRoots = new Set<number>();
+    for (const row of ofRules) {
+      const match = CORPUS_ROOT.exec(row.name);
+      if (row.taint > 0 && match !== null) taintedRoots.add(Number(match[1]));
+    }
+    assert.ok(
+      taintedRoots.size >= 2,
+      `tainted rows under rules ${rules} come from corpus roots ${JSON.stringify([...taintedRoots])} only`,
+    );
+  }
 
   for (const row of rows) {
     assert.ok(row.rules === 0 || row.rules === 1, `unknown rules value ${String(row.rules)} on ${row.name}: ${row.fen}`);
