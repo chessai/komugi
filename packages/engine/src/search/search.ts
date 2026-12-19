@@ -140,6 +140,15 @@ export interface SearchOptions {
   // KOM-1355 (Unit 7a): the drop-mate defence (design section 4). Effective
   // only together with `discovery` (section 6, V6). Default false.
   dropMateDefence?: boolean;
+  // KOM-1413 (design section 3): how many plies the drop-mate check looks
+  // ahead for the opponent's mate. 5 (the default) runs a 5-ply tier before
+  // the 3-ply call on each candidate; 3 is the 0.3.0 loop, call for call.
+  // Internal: no request field sets it.
+  dropMateDepth?: 3 | 5;
+  // KOM-1413: a test seam. Given, every verify call of the drop-mate loop is
+  // appended as [action, nodeBudget, plies, verdict, nodesSpent]; nothing
+  // else changes.
+  dropMateLog?: Array<[number, number, number, string, number]>;
   ply?: number;
   // KOM-1081: a monotonic clock (e.g. () => performance.now()). Given, the
   // result carries `phases`; absent, nothing is timed. Instrumentation only:
@@ -350,9 +359,15 @@ function dropMateEffective(opts: SearchOptions): boolean {
 export const DROP_MATE_CANDIDATE_NODE_BUDGET = 500;
 export const DROP_MATE_MOVE_NODE_BUDGET = 2000;
 export const DROP_MATE_OWN_NODE_BUDGET = 500;
+// KOM-1413 (design sections 2 E2 and 3): the 5-ply tier. Each candidate gets
+// a 5-ply solve of at most DROP_MATE_DEEP_CANDIDATE_NODE_BUDGET nodes, out of
+// a move budget of its own (DROP_MATE_MOVE_NODE_BUDGET, the same value as the
+// 3-ply tier's).
+export const DROP_MATE_DEEP_PLIES = 5;
+export const DROP_MATE_DEEP_CANDIDATE_NODE_BUDGET = 1000;
 
 type DropMateRecord = { refuted: number[]; witness: number | null; skipped: 'hook' | 'draft' | null };
-export type DropMateVerify = (index: number, nodeBudget: number) => [string, number];
+export type DropMateVerify = (index: number, nodeBudget: number, maxPlies?: number) => [string, number];
 // Whether the one-reply survey passes the edge at `index`; null: no budget
 // left to find out.
 export type ReplacementCheck = (index: number) => boolean | null;
@@ -379,8 +394,8 @@ function marshalOffBoard(board: Board): boolean {
 // GameMarshalCaptureProvider.drop_mate_verdict (tactical.py): whether `action`,
 // played from `state`, exposes the mover to a checks-only forced mate.
 // make/undo on the one state, like the KOM-233 survey; `state` is unchanged
-// on return.
-export function dropMateVerdict(state: MatchState, action: number, nodeBudget: number): [string, number] {
+// on return. `maxPlies` is the solver's depth (3 or 5, odd).
+export function dropMateVerdict(state: MatchState, action: number, nodeBudget: number, maxPlies = 3): [string, number] {
   const mover = state.toPlay();
   state.play(action);
   try {
@@ -391,7 +406,7 @@ export function dropMateVerdict(state: MatchState, action: number, nodeBudget: n
     // S4 guard 2: a candidate that leaves the mover's own marshal in check
     // (rules without the self-exposure filter) is lost at 0 nodes.
     if (inCheck(child, mover, config)) return ['MATE', 0];
-    const result = verifyOpponentMate(child, config, nodeBudget, { withLine: false });
+    const result = verifyOpponentMate(child, config, nodeBudget, { maxPlies, withLine: false });
     return [result.verdict, result.nodes];
   } finally {
     state.undo();
@@ -424,6 +439,13 @@ function dropMateOwn(state: MatchState, nodeBudget: number): number | null {
 // like a self-mate; with no budget left to check it, `filtered` stands,
 // which is the move played without this loop. Without `surveyed`, or after
 // a complete survey that left some move standing, this is search.py's loop.
+//
+// KOM-1413 (design section 3): with `deepMoveBudget` > 0 each candidate first
+// gets a 5-ply solve, at most DROP_MATE_DEEP_CANDIDATE_NODE_BUDGET nodes out
+// of `deepMoveBudget`, and the 0.3.0 3-ply call only when that solve did not
+// prove MATE. Either MATE strikes the candidate. The 3-ply call keeps its own
+// budget, so no candidate 0.3.0 strikes goes unstruck; with `deepMoveBudget`
+// 0 this is the 0.3.0 loop, call for call.
 export function dropMateSelect(
   root: MatchNode,
   config: SelectConfig,
@@ -434,15 +456,26 @@ export function dropMateSelect(
   verify: DropMateVerify,
   moveBudget: number,
   surveyed?: ReplacementCheck,
+  deepMoveBudget = 0,
 ): [number, number[]] {
   let i = filtered;
   const refuted: number[] = [];
   const struck = new Uint8Array(root.width);
   let remaining = moveBudget;
+  let deepRemaining = deepMoveBudget;
   const sorted = (): number[] => [...refuted].sort((a, b) => a - b);
   for (;;) {
     let mated = false;
-    if (remaining > 0) {
+    if (deepRemaining > 0) {
+      const [verdict, nodes] = verify(
+        i,
+        Math.min(DROP_MATE_DEEP_CANDIDATE_NODE_BUDGET, deepRemaining),
+        DROP_MATE_DEEP_PLIES,
+      );
+      deepRemaining -= nodes;
+      mated = verdict === 'MATE';
+    }
+    if (!mated && remaining > 0) {
       const [verdict, nodes] = verify(i, Math.min(DROP_MATE_CANDIDATE_NODE_BUDGET, remaining));
       remaining -= nodes;
       mated = verdict === 'MATE';
@@ -461,6 +494,15 @@ export function dropMateSelect(
   }
 }
 
+// KOM-1413 (design 2 E6): the solver does not see the ply cap. A 5-ply mate
+// lands on the game's ply turns + 6, and winState scores a position at the
+// cap a draw before any mate, so the 5-ply tier runs only while that ply is
+// below the cap. The 3-ply tier is unchanged.
+function deepTierAllowed(state: MatchState): boolean {
+  const cap = state.game.config.plyCap;
+  return cap === null || state.game.turns + 6 < cap;
+}
+
 // The section 4 block after KOM-233's filter: `base` is KOM-233's mask when
 // it refuted something and not everything, else all-true (S5).
 function runDropMateLoop(
@@ -471,11 +513,29 @@ function runDropMateLoop(
   filtered: number,
   allowed: Uint8Array,
   survey: TacticalSurvey,
+  opts: SearchOptions,
 ): [number, number[]] {
   const base = anyTrue(allowed) && !allTrue(allowed) ? allowed : new Uint8Array(root.width).fill(1);
-  const verify: DropMateVerify = (i, budget) => dropMateVerdict(state, root.actions[i]!, budget);
+  const log = opts.dropMateLog;
+  const verify: DropMateVerify = (i, budget, plies = 3) => {
+    const result = dropMateVerdict(state, root.actions[i]!, budget, plies);
+    log?.push([root.actions[i]!, budget, plies, result[0], result[1]]);
+    return result;
+  };
   const surveyed: ReplacementCheck = (i) => survey.passesReplacement(state, root, i);
-  return dropMateSelect(root, config, tree, filtered, root.actions, base, verify, DROP_MATE_MOVE_NODE_BUDGET, surveyed);
+  const deep = (opts.dropMateDepth ?? 5) === 5 && deepTierAllowed(state);
+  return dropMateSelect(
+    root,
+    config,
+    tree,
+    filtered,
+    root.actions,
+    base,
+    verify,
+    DROP_MATE_MOVE_NODE_BUDGET,
+    surveyed,
+    deep ? DROP_MATE_MOVE_NODE_BUDGET : 0,
+  );
 }
 
 function allTrue(mask: Uint8Array): boolean {
@@ -915,7 +975,7 @@ function* searchGen(
     let dropMateRecord = dropMateIdle;
     if (dropMate && !dropMateHook) {
       timer?.lap('surveyMs');
-      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed, survey);
+      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed, survey, opts);
       played = loopIndex;
       dropMateRecord = { refuted, witness: null, skipped: null };
       timer?.lap('dropMateMs');
@@ -1098,7 +1158,7 @@ export function* searchBatchedGen(
     let dropMateRecord = dropMateIdle;
     if (dropMate && !dropMateHook) {
       timer?.lap('surveyMs');
-      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed, survey);
+      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed, survey, opts);
       played = loopIndex;
       dropMateRecord = { refuted, witness: null, skipped: null };
       timer?.lap('dropMateMs');

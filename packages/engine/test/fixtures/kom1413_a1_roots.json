@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "source": "KOM-1413 design rev 3, section 4.1",
+  "rows": [
+    {"name": "R-BLOCK", "fen": "nw4ff1/|s:A|d1K3c1/2r1|w:r|1m2/2|s:a|g5/1Dj6/2T1MR2n/1J3Ga2/n1F2A|t:i||I:W||S:k|/2W|N:S|2FRC J1N2D3/j1d3 w 3 - 43", "boost": 33331, "S": 4010, "refuted": [33331]},
+    {"name": "R-DECOY", "fen": "n5|a:d||w:j:t|1/1|c:j|fmd|w:i|2|g:r:n|/3|d:d|1a3/n2|s:I||r:S:K||k:N|f1|S:A:D|/9/1D|R:M|4s1/1W5F1/1N1|D:J|R1T2/|G:J|D2N3F W1C1A1/- b 3 - 42", "boost": 974, "S": 975, "refuted": [974]},
+    {"name": "R-DECOY-B", "fen": "n5|a:d||w:j:t|1/1|c:j|fmd|w:i|2|g:r:n|/3|d:d|1a3/n2|s:I||r:S:K||k:N|f1|S:A:D|/9/1D|R:M|4s1/1W5F1/1N1|D:J|R1T2/|G:J|D2N3F W1C1A1/- b 3 - 42", "boost": 1156, "S": 975, "refuted": [974, 1156]},
+    {"name": "R33", "fen": "1md|s:g|3nj/1|i:s:d|5c1/2|w:j|1kw3/3n2rM1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/WR1|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 w 3 - 43", "boost": 2779, "S": 2789, "refuted": [2779, 2780]},
+    {"name": "C577", "fen": "fdi2d1|a:s|1/c2|d:s|1ajf1/|t:r|1mrw4/1|k:A|1w2dj1/C1g5A/1|D:n|1|D:N|J4/1M5|F:W|S/5J1NS/DKT|I:F||G:W|1N2 R1D1/n2 w 3 - 35", "boost": 4518, "S": 2314, "refuted": [4518]},
+    {"name": "C547", "fen": "nr|s:d||s:f||d:r|1m1k/g3c4/nwd4|i:t|1/2aj2Ajw/f2CaM3/9/2N2K1|A:N:n|T/4N2J1/2|R:J|3FI|G:W| W1R1S2F1D4/d1 w 3 - 31", "boost": 33982, "S": 3171, "refuted": [33982]},
+    {"name": "C139", "fen": "1d2cg1t1/|d:n|1j3mr1/1wsj1|s:d|r2/9/k3nJ3/W8/2CiR1N|J:R|F/NM4W1D/3A|K:D||I:A|F1|S:N| G1S1D2/w1n1f2d1a2 w 3 - 31", "boost": 27018, "S": 3352, "refuted": [27018]},
+    {"name": "C1430", "fen": "f2|a:c:n|1n3/r1j|r:g|1|f:s|3/2|I:m|4j1/6|t:s|2/2SkTG3/Mw4N2/1|N:W|6F/3n1CF1K/|J:R|2i|A:R|1|S:N|2 W1D4A1/w1d4a1 w 3 - 41", "boost": 34317, "S": 3096, "refuted": [34317]},
+    {"name": "C1479", "fen": "|s:w|j1d1i|c:g|sa/f1f1n1ddw/2J1da1Rn/t1rj1W2r/2|A:m|3N1F/4T4/3F2WNS/M1DDC4/|D:I:G|1|D:S|R|K:A|2N1 J1/- b 3 - 42", "boost": 3106, "S": 10, "refuted": [3106]},
+    {"name": "C891", "fen": "I2|j:j|w|d:d|a|d:t|c/J2fmf3/|s:n|1a1r2ks/r3N1i1d/1W6w/4|n:N|3T/|D:G:A|n5|C:D|1/1N1W1R3/3S|D:M|K2|J:D| S1F2A1/- b 3 - 41", "boost": 1486, "S": 244, "refuted": [1486]},
+    {"name": "K657", "fen": "1md|s:g|3nj/1|i:s:d|4rc1/2|w:j|1kw3/3n3M1/3rt3J/1Sfd1N3/3|I:n|4N/2S2NA1|C:W|/W1R|D:G|1F|R:A||F:D|1 J1D2K1T1/f1d1a1 w 3 - 42", "boost": 34955, "S": 2789, "refuted": [2779, 2780, 34955]},
+    {"name": "s5p50-h0", "realistic": "s5p50", "h": 0, "boost": null, "S": 34307, "refuted": [2779, 3780, 4109, 5075, 5320, 5831, 6132, 6377, 30926, 31577, 33320, 33327, 33334, 33341, 33355, 33362, 33369, 34300]}
+  ]
+}
