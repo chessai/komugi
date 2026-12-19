@@ -8,8 +8,9 @@
 // - with line (`withLine: true`): verdict, nodes and line -- the line search
 //   charges the same budget, so a proof-only MATE can be UNKNOWN here;
 // - the tainted-key set's size of a fresh LeafDfPn at the same plies and
-//   budget after searchRoot (Python `len(_LeafDfPn._tainted)`), whose own
-//   (verdict, nodes) must equal the proof-only pair.
+//   budget after searchRoot (Python: `len(search._tainted)` on a fresh
+//   `search = _LeafDfPn(...)`), whose own (verdict, nodes) must equal the
+//   proof-only pair.
 //
 // The rows: the 5-ply loop's roots' candidate children, the KOM-1355 F
 // fixtures as roots, a child that reaches the repetition (taint) rule under
@@ -84,6 +85,7 @@ test('parity_with_python_5_plies', () => {
   assert.ok(rows.some((row) => row.proof_verdict === 'MATE' && row.line_verdict === 'UNKNOWN'));
 
   for (const row of rows) {
+    assert.ok(row.rules === 0 || row.rules === 1, `unknown rules value ${String(row.rules)} on ${row.name}: ${row.fen}`);
     const rules: RulesProfile = row.rules === 0 ? 'komugi' : 'ligungi';
     const where = `mismatch on ${row.name} (rules=${row.rules}): ${row.fen}`;
     const proof = verifyOpponentMate(boardFromFen(row.fen), rules, budget, { maxPlies: plies, withLine: false });
@@ -92,7 +94,7 @@ test('parity_with_python_5_plies', () => {
     assert.deepEqual(
       [tainted.verdict, tainted.nodes],
       [proof.verdict, proof.nodes],
-      `taint search != proof-only solve on ${row.name} (rules=${row.rules})`,
+      `taint search != proof-only solve on ${row.name} (rules=${row.rules}): ${row.fen}`,
     );
     assert.deepEqual(
       {
