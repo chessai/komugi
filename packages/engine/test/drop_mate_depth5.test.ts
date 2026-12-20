@@ -1,7 +1,7 @@
-// KOM-1413: the drop-mate check's 5-ply tier (design revision 3, sections
-// 3-5). Each candidate first gets a 5-ply checks-only solve (1,000 nodes, out
-// of 2,000 per move); the 0.3.0 3-ply call (500, out of its own 2,000) runs
-// only on a candidate that solve did not prove MATE. `dropMateDepth: 3` is
+// KOM-1413: the drop-mate check's 5-ply tier (design revision 4.1, sections
+// 3-5). Each candidate first gets a 5-ply checks-only solve (at
+// most 2,000 nodes, out of 2,000 per move); the 0.3.0 3-ply call (500, out of
+// its own 2,000) runs only on a candidate that solve did not prove MATE. `dropMateDepth: 3` is
 // the 0.3.0 loop, call for call.
 //
 // Every expected value is a literal: the A1 roots and their moves come from
@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { fakeLogits, fakeWdl } from '../src/fake_evaluator.ts';
-import { boardFromFen } from '../src/fen.ts';
+import { boardFromFen, boardToFen } from '../src/fen.ts';
 import { Game } from '../src/game.ts';
 import { RepetitionRule } from '../src/repetition.ts';
 import type { RulesProfile } from '../src/rules_config.ts';
@@ -88,7 +88,7 @@ type A1Row = {
 };
 
 const A1_BYTES = readFileSync(fixtureUrl('kom1413_a1_roots.json'));
-const A1_SHA256 = 'bb00cdd413b2a2049eae42c5ad1019f6473a7d2a5668d7da0558728cac45c3be';
+const A1_SHA256 = '26acb967a114c9326ad7f258b45be53b5f82539102eff03e0918a4eb28109bc7';
 const A1 = JSON.parse(A1_BYTES.toString('utf8')) as { version: number; rows: A1Row[] };
 const A1_BY_NAME = new Map(A1.rows.map((row) => [row.name, row]));
 const REALISTIC = JSON.parse(readFileSync(fixtureUrl('kom1355_realistic.json'), 'utf8')) as Record<string, string>;
@@ -224,11 +224,15 @@ test('a1_fixture', () => {
   assert.equal(A1.version, 1);
   assert.deepEqual(
     A1.rows.map((row) => row.name),
-    ['R-BLOCK', 'R-DECOY', 'R-DECOY-B', 'R33', 'C577', 'C547', 'C139', 'C1430', 'C1479', 'C891', 'K657', 's5p50-h0'],
+    ['R-BLOCK', 'R-DECOY', 'R-DECOY-B', 'R33', 'C577', 'C547', 'C139', 'C1430', 'C1479', 'C891', 'K657', 'K1816', 's5p50-h0'],
   );
   for (const [name, line] of Object.entries(A1_CORPUS_LINES)) {
     assert.equal(a1Row(name).fen, CORPUS[line], `${name} is corpus line ${line}`);
   }
+  // K1816 is constructed: corpus line 1543, then the checking move 24742.
+  const k1816Root = new Game(boardFromFen(CORPUS[1543]!), RepetitionRule.FULL, 1, 'ligungi');
+  k1816Root.play(24742);
+  assert.equal(a1Row('K1816').fen, boardToFen(k1816Root.board), 'K1816 is corpus line 1543 + 24742');
   const s5p50 = a1Row('s5p50-h0');
   assert.equal(s5p50.fen, undefined);
   assert.equal(REALISTIC[s5p50.realistic!], REALISTIC['s5p50']);
@@ -240,7 +244,7 @@ test('deep_tier_constants', () => {
   // missing (0.3.0), and fails here instead.
   const mod = searchModule as unknown as Record<string, unknown>;
   assert.equal(mod['DROP_MATE_DEEP_PLIES'], 5);
-  assert.equal(mod['DROP_MATE_DEEP_CANDIDATE_NODE_BUDGET'], 1000);
+  assert.equal(mod['DROP_MATE_DEEP_CANDIDATE_NODE_BUDGET'], 2000);
   assert.equal(mod['DROP_MATE_CANDIDATE_NODE_BUDGET'], 500);
   assert.equal(mod['DROP_MATE_MOVE_NODE_BUDGET'], 2000);
 });
@@ -289,10 +293,10 @@ test('k657_needs_1000', () => {
 });
 
 const K657_LOG: LogEntry[] = [
-  [34955, 1000, 5, 'MATE', 657],
-  [2779, 1000, 5, 'MATE', 104],
-  [2780, 1000, 5, 'MATE', 7],
-  [2789, 1000, 5, 'NO_MATE', 237],
+  [34955, 2000, 5, 'MATE', 657],
+  [2779, 1343, 5, 'MATE', 104],
+  [2780, 1239, 5, 'MATE', 7],
+  [2789, 1232, 5, 'NO_MATE', 237],
   [2789, 500, 3, 'NO_MATE', 95],
 ];
 
@@ -305,6 +309,118 @@ test('k657_loop', () => {
       const move = a1Move(row, rules, 5, body);
       assert.deepEqual([move.action, move.refuted], [2789, [2779, 2780, 34955]], `${rules} ${body}`);
       assert.deepEqual(move.log, K657_LOG, `${rules} ${body}: call log`);
+    }
+  }
+});
+
+// K1816 (design 4.1, revision 4): the candidate 1567 passes the 3-ply call
+// (NO_MATE in 283 nodes) and is mated in 5. The proof takes 1,814 nodes under
+// komugi and gungijs and 1,816 under ligungi, so C5 1000 misses it and 2000
+// finds it.
+const K1816_PROOF: Record<RulesProfile, number> = { komugi: 1814, ligungi: 1816, gungijs: 1814 };
+
+function k1816Child(rules: RulesProfile) {
+  const game = new Game(boardFromFen(a1Row('K1816').fen!), RepetitionRule.FULL, 1, rules);
+  game.play(1567);
+  return game.board.copy();
+}
+
+test('k1816_needs_2000', () => {
+  for (const rules of PROFILES) {
+    const proof = K1816_PROOF[rules];
+    const observed = [1000, proof - 1, proof, 2000].map((budget) => {
+      const r = verifyOpponentMate(k1816Child(rules), rules, budget, { maxPlies: 5, withLine: false });
+      return [budget, r.verdict, r.nodes];
+    });
+    assert.deepEqual(
+      observed,
+      [
+        [1000, 'UNKNOWN', 1000],
+        [proof - 1, 'UNKNOWN', proof - 1],
+        [proof, 'MATE', proof],
+        [2000, 'MATE', proof],
+      ],
+      rules,
+    );
+    const shallow = verifyOpponentMate(k1816Child(rules), rules, 500, { maxPlies: 3, withLine: false });
+    assert.deepEqual([shallow.verdict, shallow.nodes], ['NO_MATE', 283], `${rules}: 3 plies at 500`);
+  }
+});
+
+const K1816_LOG: Record<RulesProfile, LogEntry[]> = {
+  komugi: [
+    [1567, 2000, 5, 'MATE', 1814],
+    [1542, 186, 5, 'NO_MATE', 3],
+    [1542, 500, 3, 'NO_MATE', 3],
+  ],
+  ligungi: [
+    [1567, 2000, 5, 'MATE', 1816],
+    [1542, 184, 5, 'NO_MATE', 3],
+    [1542, 500, 3, 'NO_MATE', 3],
+  ],
+  gungijs: [
+    [1567, 2000, 5, 'MATE', 1814],
+    [1542, 186, 5, 'NO_MATE', 3],
+    [1542, 500, 3, 'NO_MATE', 3],
+  ],
+};
+
+// The loop-level K1816 root: a 5-ply candidate budget below 1,816 (1,814
+// under komugi and gungijs) leaves 1567 standing, as at depth 3.
+test('k1816_loop', () => {
+  const row = a1Row('K1816');
+  for (const rules of PROFILES) {
+    for (const body of BODIES) {
+      const shallow = a1Move(row, rules, 3, body);
+      assert.deepEqual(shallow.log, [[1567, 500, 3, 'NO_MATE', 283]], `${rules} ${body}: depth 3 call log`);
+      const move = a1Move(row, rules, 5, body);
+      assert.deepEqual([move.action, move.refuted], [1542, [1567]], `${rules} ${body}`);
+      assert.deepEqual(move.log, K1816_LOG[rules], `${rules} ${body}: call log`);
+    }
+  }
+});
+
+// Design 7 (revision 4.1, F1): corpus line 1393 with 3771 boosted. 3771
+// passes the 3-ply call (NO_MATE in 148 nodes) and is mated in 5 in 1,280.
+// The tier strikes it, then 3754 (697 of the 720 left), and plays 3763 with
+// 23 left, itself mated in 5 in about 660 nodes. The root has 135 mates in 5
+// that pass the 3-ply call, 106 of them above 1,000 nodes: the pool strikes
+// at most one of those per move. At C5 1000 depth 5 plays 3771 unstruck, log
+// [[3771, 1000, 5, 'UNKNOWN', 1000], [3771, 500, 3, 'NO_MATE', 148]].
+const C1393_LOG: Record<RulesProfile, LogEntry[]> = {
+  komugi: [
+    [3771, 2000, 5, 'MATE', 1280],
+    [3754, 720, 5, 'MATE', 697],
+    [3763, 23, 5, 'UNKNOWN', 23],
+    [3763, 500, 3, 'NO_MATE', 163],
+  ],
+  ligungi: [
+    [3771, 2000, 5, 'MATE', 1280],
+    [3754, 720, 5, 'MATE', 697],
+    [3763, 23, 5, 'UNKNOWN', 23],
+    [3763, 500, 3, 'NO_MATE', 159],
+  ],
+  gungijs: [
+    [3771, 2000, 5, 'MATE', 1280],
+    [3754, 720, 5, 'MATE', 697],
+    [3763, 23, 5, 'UNKNOWN', 23],
+    [3763, 500, 3, 'NO_MATE', 163],
+  ],
+};
+
+test('c1393_loop', () => {
+  const fen = CORPUS[1393]!;
+  for (const rules of PROFILES) {
+    for (const body of BODIES) {
+      const shallow = playMove(fen, rules, boost(3771), 3, body);
+      assert.deepEqual(
+        [shallow.action, shallow.refuted, shallow.log],
+        [3771, [], [[3771, 500, 3, 'NO_MATE', 148]]],
+        `${rules} ${body}: depth 3`,
+      );
+      const move = playMove(fen, rules, boost(3771), 5, body);
+      assert.deepEqual([move.action, move.refuted], [3763, [3754, 3771]], `${rules} ${body}`);
+      assert.deepEqual(move.log, C1393_LOG[rules], `${rules} ${body}: call log`);
     }
   }
 });
@@ -339,17 +455,17 @@ test('ply_cap_skip', () => {
 // s5p50 h = 0 at depth 5 (design 1.5): 18 five-ply strikes, then 34307 gets
 // the 414 deep nodes left (UNKNOWN) and its own 3-ply check.
 const S5P50_LOG: LogEntry[] = [
-  [2779, 1000, 5, 'MATE', 104],
-  [3780, 1000, 5, 'MATE', 90],
-  [4109, 1000, 5, 'MATE', 90],
-  [5075, 1000, 5, 'MATE', 90],
-  [5320, 1000, 5, 'MATE', 90],
-  [5831, 1000, 5, 'MATE', 90],
-  [6132, 1000, 5, 'MATE', 90],
-  [6377, 1000, 5, 'MATE', 90],
-  [30926, 1000, 5, 'MATE', 90],
-  [31577, 1000, 5, 'MATE', 90],
-  [33320, 1000, 5, 'MATE', 90],
+  [2779, 2000, 5, 'MATE', 104],
+  [3780, 1896, 5, 'MATE', 90],
+  [4109, 1806, 5, 'MATE', 90],
+  [5075, 1716, 5, 'MATE', 90],
+  [5320, 1626, 5, 'MATE', 90],
+  [5831, 1536, 5, 'MATE', 90],
+  [6132, 1446, 5, 'MATE', 90],
+  [6377, 1356, 5, 'MATE', 90],
+  [30926, 1266, 5, 'MATE', 90],
+  [31577, 1176, 5, 'MATE', 90],
+  [33320, 1086, 5, 'MATE', 90],
   [33327, 996, 5, 'MATE', 90],
   [33334, 906, 5, 'MATE', 42],
   [33341, 864, 5, 'MATE', 90],
@@ -391,13 +507,13 @@ test('n1_one_call', () => {
   const [played, refuted] = dropMateSelect(node, CONFIG, tree, filtered, node.actions, base, verify, 2000, () => true, 2000);
   assert.deepEqual(
     calls.filter((c) => c[0] === filtered),
-    [[filtered, 1000, 5]],
+    [[filtered, 2000, 5]],
   );
   assert.deepEqual(refuted, [node.actions[filtered]]);
   assert.deepEqual(
     calls.filter((c) => c[0] === played),
     [
-      [played, 1000, 5],
+      [played, 1980, 5],
       [played, 500, 3],
     ],
   );
@@ -513,7 +629,7 @@ function recordRun(
 // ---- A2 -------------------------------------------------------------------------------
 
 // Design 5 A2: the kom1355_tsume_parity rows, as a candidate's
-// child, where 3 plies at 500 nodes is not MATE and 5 plies at 1000 is. The
+// child, where 3 plies at 500 nodes is not MATE and 5 plies at 2000 is. The
 // same 236 ids under every profile.
 const A2_ADDED_ROWS = [
   70, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102,
@@ -602,8 +718,8 @@ test('a2_call_log', () => {
       const mate5 = mate3 || u < 0.5;
       t3.push(mate3 ? ['MATE', upTo(400)] : random() < 0.2 ? ['UNKNOWN', 1e9] : ['NO_MATE', upTo(450)]);
       const w = random();
-      if (mate3) t5.push(w < 0.6 ? ['MATE', upTo(47)] : w < 0.8 ? ['MATE', 47 + upTo(1500)] : ['UNKNOWN', 1e9]);
-      else if (mate5) t5.push(w < 0.7 ? ['MATE', upTo(900)] : ['UNKNOWN', 1e9]);
+      if (mate3) t5.push(w < 0.6 ? ['MATE', upTo(47)] : w < 0.8 ? ['MATE', 47 + upTo(2500)] : ['UNKNOWN', 1e9]);
+      else if (mate5) t5.push(w < 0.7 ? ['MATE', upTo(1900)] : ['UNKNOWN', 1e9]);
       else t5.push(w < 0.7 ? ['NO_MATE', upTo(950)] : ['UNKNOWN', 1e9]);
       const v = random();
       answers.push(v < 0.75 ? true : v < 0.9 ? false : null);
@@ -625,7 +741,7 @@ test('a2_call_log', () => {
     );
 
     assert.deepEqual(shallow, ref, `${where}: deep budget 0 is 0.3.0`);
-    assert.deepEqual(deep.log[0], [filtered, 1000, 5], `${where}: the 5-ply tier runs first`);
+    assert.deepEqual(deep.log[0], [filtered, 2000, 5], `${where}: the 5-ply tier runs first`);
     assert.deepEqual(
       deep.candidates.slice(0, ref.candidates.length),
       ref.candidates,
@@ -645,6 +761,50 @@ test('a2_call_log', () => {
   // plays, and the 3-ply call strikes moves the 5-ply tier left standing.
   assert.ok(deeperStrikes > 0, 'no script where depth 5 strikes more than 0.3.0');
   assert.ok(threePlyStrikes > 0, 'no script where depth 5 strikes with its 3-ply call');
+});
+
+// Design RC2 / E1 (revision 4.1, F2): revision 4 can lose a 5-ply strike
+// revision 3 made. Scripted by visit order on the loop fixture: candidate 0
+// (the filtered start) is a 3-ply mate (MATE in 100) whose 5-ply solve never
+// finishes; candidate 1 is a mate in 5 only (MATE in 500 at 5 plies, NO_MATE
+// in 100 at 3); every later candidate is NO_MATE in at most 100. At C5 2000
+// candidate 0's 5-ply solve spends the whole pool, so candidate 1 gets only
+// its 3-ply call and is played. At C5 1000 (revision 3) the log is
+// [[0, 1000, 5, 'UNKNOWN'], [0, 500, 3, 'MATE'], [1, 1000, 5, 'MATE'],
+// [2, 500, 5, 'NO_MATE'], [2, 500, 3, 'NO_MATE']] and candidate 2 is played.
+// Accepted: 0 realized cases measured (design 1.14).
+test('rc2_trade_off', () => {
+  const { root, tree } = buildLoopFixture();
+  const base = new Uint8Array(root.width).fill(1);
+  const order: number[] = [];
+  const calls: Array<[number, number, number, string]> = [];
+  const answer = (i: number, budget: number, plies: number): Verdict => {
+    if (!order.includes(i)) order.push(i);
+    const k = order.indexOf(i);
+    const r: Verdict =
+      k === 0
+        ? plies === 5
+          ? ['UNKNOWN', budget]
+          : ['MATE', 100]
+        : k === 1
+          ? plies === 5
+            ? at(['MATE', 500], budget)
+            : ['NO_MATE', 100]
+          : ['NO_MATE', Math.min(100, budget)];
+    calls.push([k, budget, plies, r[0]]);
+    return r;
+  };
+  const run = recordRun(answer, () => true, (v, sv) =>
+    dropMateSelect(root, CONFIG, tree, LOOP_FILTERED, root.actions, base, v, 2000, sv, 2000),
+  );
+  assert.deepEqual(calls, [
+    [0, 2000, 5, 'UNKNOWN'],
+    [0, 500, 3, 'MATE'],
+    [1, 500, 3, 'NO_MATE'],
+  ]);
+  assert.deepEqual(run.candidates, [LOOP_FILTERED, 0]);
+  assert.equal(run.played, 0, 'index 0 (1321)');
+  assert.deepEqual(run.refuted, [LOOP_ACTIONS[LOOP_FILTERED]]);
 });
 
 // ---- A3 -------------------------------------------------------------------------------
@@ -769,8 +929,11 @@ test('struck_fallback', () => {
 });
 
 // Design 5 A4 (N7): the node budgets hold on every A1 and A3 move at depth 5,
-// read through the call log: at most 1,000 nodes per 5-ply solve and 2,000
-// per move, at most 500 per 3-ply solve and 2,000 per move.
+// read through the call log. Each solve's budget is the pool identity: the
+// k-th 5-ply call gets min(2,000, 2,000 - the 5-ply nodes spent before it)
+// and the k-th 3-ply call min(500, 2,000 - the 3-ply nodes before it). (At
+// C5 = M5 a bare "at most 2,000 per 5-ply solve" holds for any C5.) Each
+// solve spends at most its budget, and each tier at most 2,000 per move.
 test('node_budget_invariant', () => {
   const moves: Array<[string, Move]> = [];
   for (const rules of PROFILES) {
@@ -779,19 +942,42 @@ test('node_budget_invariant', () => {
       for (const [root, h] of a3Cases()) moves.push([`${root} h=${h} ${rules} ${body}`, a3Move(root, h, rules, 5, body)]);
     }
   }
-  assert.equal(moves.length, (12 + 11) * 3 * 2);
+  assert.equal(moves.length, (13 + 11) * 3 * 2);
   for (const [where, move] of moves) {
     const deep = pliesOf(move.log, 5);
     const shallow = pliesOf(move.log, 3);
     assert.ok(deep.length > 0, `${where}: no 5-ply call`);
     assert.equal(deep.length + shallow.length, move.log.length, `${where}: plies`);
+    let pool5 = 2000;
     for (const [action, budget, , , nodes] of deep) {
-      assert.ok(budget <= 1000 && nodes <= budget, `${where}: 5-ply ${action}: ${nodes} of ${budget}`);
+      assert.equal(budget, Math.min(2000, pool5), `${where}: 5-ply ${action} budget`);
+      assert.ok(nodes <= budget, `${where}: 5-ply ${action}: ${nodes} of ${budget}`);
+      pool5 -= nodes;
     }
+    let pool3 = 2000;
     for (const [action, budget, , , nodes] of shallow) {
-      assert.ok(budget <= 500 && nodes <= budget, `${where}: 3-ply ${action}: ${nodes} of ${budget}`);
+      assert.equal(budget, Math.min(500, pool3), `${where}: 3-ply ${action} budget`);
+      assert.ok(nodes <= budget, `${where}: 3-ply ${action}: ${nodes} of ${budget}`);
+      pool3 -= nodes;
     }
     assert.ok(nodesOf(deep) <= 2000, `${where}: 5-ply nodes ${nodesOf(deep)}`);
     assert.ok(nodesOf(shallow) <= 2000, `${where}: 3-ply nodes ${nodesOf(shallow)}`);
   }
+});
+
+// Design 2.E2 (C5 = M5): with a deep move budget of 4,000, above M5, the
+// first 5-ply call still gets C5 = 2,000, so the per-candidate cap is pinned
+// in the loop and not only as the exported constant. Red at any other C5, and
+// if the loop stops applying it. The Python twin is test_c5_binds_above_m5.
+test('c5_binds_above_m5', () => {
+  const { root, tree } = buildLoopFixture();
+  const base = new Uint8Array(root.width).fill(1);
+  const calls: Array<[number, number, number]> = [];
+  const verify: DropMateVerify = (i, budget, plies = 3) => {
+    calls.push([i, budget, plies]);
+    return ['UNKNOWN', budget];
+  };
+  const [played, refuted] = dropMateSelect(root, CONFIG, tree, LOOP_FILTERED, root.actions, base, verify, 2000, () => true, 4000);
+  assert.deepEqual(calls, [[LOOP_FILTERED, 2000, 5], [LOOP_FILTERED, 500, 3]]);
+  assert.deepEqual([played, refuted], [LOOP_FILTERED, []]);
 });

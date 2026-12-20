@@ -364,7 +364,7 @@ export const DROP_MATE_OWN_NODE_BUDGET = 500;
 // a move budget of its own (DROP_MATE_MOVE_NODE_BUDGET, the same value as the
 // 3-ply tier's).
 export const DROP_MATE_DEEP_PLIES = 5;
-export const DROP_MATE_DEEP_CANDIDATE_NODE_BUDGET = 1000;
+export const DROP_MATE_DEEP_CANDIDATE_NODE_BUDGET = 2000;
 
 type DropMateRecord = { refuted: number[]; witness: number | null; skipped: 'hook' | 'draft' | null };
 export type DropMateVerify = (index: number, nodeBudget: number, maxPlies?: number) => [string, number];
