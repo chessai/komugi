@@ -48,7 +48,7 @@ from __future__ import annotations
 import math
 import os
 import statistics
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -59,17 +59,21 @@ from komugi.telemetry.journal import write_record
 from komugi.telemetry.records import IterationMetrics
 from komugi.train.checkpoint import plane_meta, save_checkpoint
 from komugi.train.losses import (
+    DRAFT_OUTCOME_TARGET,
     HEAD_MLH,
     HEAD_POLICY,
     HEAD_SOFT_POLICY,
     HEAD_WDL,
     LossAssembler,
+    WDL_TARGET,
 )
 from komugi.train.mirror import mirror_flags, mirror_rng, mirror_rows
 from komugi.train.shards import stack_samples
 from komugi.train.window import SampleSource
 from komugi.train.wiring import (
     cap_row_weights,
+    draft_bootstrap_target,
+    draft_row_weights,
     fast_row_weights,
     mlh_row_weights,
     outputs_from_net,
@@ -149,6 +153,81 @@ consumer can name it rather than spell it.
 _METRIC_PREFIX: Final[str] = "loss_"
 """Prefix under which step metrics travel in :attr:`IterationMetrics.extras`."""
 
+EXTRA_WDL_KEY: Final[str] = "extra_wdl"
+"""Metrics key of the extra rows' WDL cross-entropy (KOM-1412).
+
+Present in :meth:`TrainStep.run`'s metrics only when the step was given
+:class:`ExtraRows`; it reaches the journal as ``loss_extra_wdl``. No assembler
+head has this name.
+"""
+
+EXTRA_ROWS_KEY: Final[str] = "extra_rows"
+"""Journal extras key: the extra rows trained on over the iteration (KOM-1412).
+
+Written only by a :func:`training_iteration` given ``extra_rows``.
+"""
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ExtraRows:
+    """Observations with WDL targets that join one step's forward pass (KOM-1412).
+
+    KOM-1410's draft lesson: finished drafts whose value targets come from a
+    separate pool, not from the replay window. They are concatenated after the
+    batch's observations, so they share its forward pass -- BatchNorm included
+    -- and only the WDL head learns from them. They are not samples: they never
+    enter the replay batch, its mirror flags or the shard schema. A caller that
+    wants them mirrored mirrors them before building this. Compared by
+    identity (``eq=False``): field-wise ``==`` on tensors has no single truth
+    value.
+
+    Attributes:
+        observation: ``(k, *plane_shape)``, ``k >= 1``, finite, the same
+            trailing shape as the batch's observations.
+        wdl_target: ``(k, 3)`` distributions over (win, draw, loss) from the
+            side to move's point of view, as the batch's ``wdl_target``.
+    """
+
+    observation: torch.Tensor
+    wdl_target: torch.Tensor
+
+
+def extra_wdl_loss(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Mean soft-target cross-entropy of WDL `logits` (``(k, 3)``) against `target`.
+
+    Computed in float32 whatever the logits' and the target's dtypes, as
+    KOM-1405's replay did (its logits and targets were float32).
+    """
+    return -(target.float() * torch.log_softmax(logits.float(), dim=-1)).sum(dim=-1).mean()
+
+
+def _check_extra_rows(extra: ExtraRows, observation: torch.Tensor) -> int:
+    """Return the extra row count, or raise ``ValueError`` naming what is wrong."""
+    obs, target = extra.observation, extra.wdl_target
+    rows = int(obs.shape[0]) if obs.dim() > 0 else 0
+    if rows < 1:
+        raise ValueError(f"extra rows need at least one row, got shape {tuple(obs.shape)}")
+    if not bool(torch.isfinite(obs).all()):
+        # Refused here, before the forward: a NaN row would otherwise reach
+        # BatchNorm's running statistics before the non-finite update check
+        # (KOM-1412 review finding 3).
+        raise ValueError("extra observation must be finite")
+    if tuple(obs.shape[1:]) != tuple(observation.shape[1:]):
+        raise ValueError(
+            f"extra observation shape {tuple(obs.shape)} does not match the "
+            f"batch's {tuple(observation.shape)} after the row dimension"
+        )
+    if tuple(target.shape) != (rows, 3):
+        raise ValueError(
+            f"extra wdl_target must have shape ({rows}, 3), got {tuple(target.shape)}"
+        )
+    t = target.detach().double()
+    if not bool(torch.isfinite(t).all()) or bool((t < 0).any()):
+        raise ValueError("extra wdl_target must be finite and non-negative")
+    if not torch.allclose(t.sum(dim=-1), torch.ones_like(t[:, 0]), atol=1e-5, rtol=0.0):
+        raise ValueError("every extra wdl_target row must sum to 1")
+    return rows
+
 
 @dataclass(frozen=True, slots=True)
 class StepConfig:
@@ -221,6 +300,25 @@ class StepConfig:
             declared shape of what the loop hands the trainer, and is
             validated in ``[0, 1]`` here so a nonsense arm is refused before
             an iteration trains under it.
+        draft_bootstrap_beta: B's one knob on the **WDL target** (KOM-1357,
+            design §3.1 item 1) -- the bootstrap mix
+            :func:`~komugi.train.wiring.draft_bootstrap_target` applies to a
+            draft row's ``wdl_target``, in ``[0, 1]``. ``0.0`` -- the default
+            -- is the identity: when the batch carries a ``draft_outcome``
+            column (every production batch does) the step still reads it and
+            calls the helpers, and the arithmetic leaves the target
+            unchanged; a batch without the column is accepted only at the
+            defaults (see :meth:`TrainStep.run`'s missing-column rule).
+            ``0.8`` is B's pre-registered arm.
+        draft_value_weight: B's other knob, on the **WDL loss weight**
+            (design §3.1 item 1) -- what a draft row's WDL loss is multiplied
+            by, in ``[1, 16]``, via
+            :func:`~komugi.train.wiring.draft_row_weights` composed with
+            `cap_row_value_weight`'s multiplier by multiplication. ``1.0`` --
+            the default -- is the identity and takes the *same* code path
+            rather than bypassing the seam, for the reason
+            `cap_row_value_weight` gives above. The pre-registered arms are
+            ``4`` and ``8``.
         seed: Identifies the run. Not consumed by the step itself (see the
             module docstring's determinism section); carried into checkpoint
             metadata.
@@ -241,6 +339,8 @@ class StepConfig:
     mlh_cap_row_weight: float = 0.0
     cap_plies: int = DEFAULT_CAP_PLIES
     mlh_utility_lambda: float = 0.0
+    draft_bootstrap_beta: float = 0.0
+    draft_value_weight: float = 1.0
     seed: int = 0
     mirror_augment_prob: float = 0.0
 
@@ -304,6 +404,21 @@ class StepConfig:
             raise ValueError(
                 f"mlh_utility_lambda must be in [0, 1], got "
                 f"{self.mlh_utility_lambda}"
+            )
+        if not 0.0 <= self.draft_bootstrap_beta <= 1.0:
+            # `not <=` for the same reason as every arm above: a NaN beta is
+            # refused here rather than discovered as a WDL target that is NaN
+            # on every draft row.
+            raise ValueError(
+                f"draft_bootstrap_beta must be in [0, 1], got "
+                f"{self.draft_bootstrap_beta}"
+            )
+        if not 1.0 <= self.draft_value_weight <= 16.0:
+            # Same form. `c` is a multiplier on a draft row's WDL loss, not a
+            # down-weight, so its floor is 1 rather than 0.
+            raise ValueError(
+                f"draft_value_weight must be in [1, 16], got "
+                f"{self.draft_value_weight}"
             )
         if self.seed < 0:
             raise ValueError(f"seed must be >= 0, got {self.seed}")
@@ -453,7 +568,9 @@ class TrainStep:
         """
         return self._optimizer
 
-    def run(self, batch: Mapping[str, torch.Tensor]) -> dict[str, float]:
+    def run(
+        self, batch: Mapping[str, torch.Tensor], extra: ExtraRows | None = None
+    ) -> dict[str, float]:
         """Train on one `batch` and return its detached loss breakdown.
 
         Forward on ``batch['observation']``, translate through
@@ -508,6 +625,17 @@ class TrainStep:
         recipe in force, and a batch that lost the column would otherwise train
         happily until the iteration the head was switched on.
 
+        ``batch['draft_outcome']`` is required only when either
+        ``config.draft_bootstrap_beta`` or ``config.draft_value_weight`` is
+        non-default (KOM-1357, design review T4). Whenever the batch carries
+        the column, :func:`~komugi.train.wiring.draft_bootstrap_target` and
+        :func:`~komugi.train.wiring.draft_row_weights` are called, and at the
+        defaults they leave the WDL target and weight unchanged. When it is
+        absent at the defaults neither is called, so a batch that never
+        carries it -- every hand-built train test that predates KOM-1356's
+        relabel -- trains exactly as before. A non-default arm with the column
+        absent raises ``KeyError`` naming ``draft_outcome``.
+
         Between ``backward()`` and ``step()`` the loss and every participating
         gradient are checked for finiteness (:func:`_refuse_nonfinite_update`).
         A step that cannot be applied raises instead of applying itself, and
@@ -515,16 +643,27 @@ class TrainStep:
         the returned dict writes nothing for a batch that did not train. The
         BatchNorm caveat is in :class:`NonFiniteUpdateError`'s docstring.
 
+        `extra` (KOM-1412): rows whose observations are concatenated after the
+        batch's for ONE forward pass. Every output is cut back to the batch's
+        ``B`` rows before the assembler, so every head's loss and weight is
+        computed exactly as without them; the extra rows' WDL logits add
+        ``(k / B) * extra_wdl_loss`` to the total, ``k`` the extra row count.
+        They do share the forward pass, so in training mode BatchNorm's batch
+        statistics include them -- the arithmetic KOM-1405's replay trained
+        with. ``None`` (the default) runs the code path above unchanged.
+
         Returns:
             ``{'total': ..., <head>: ...}`` as plain floats, one entry per
-            enabled head plus the weighted total. Detached by construction --
+            enabled head plus the weighted total, plus :data:`EXTRA_WDL_KEY`
+            when `extra` was given. Detached by construction --
             ``float()`` on a scalar tensor -- so holding the dict cannot keep a
             graph alive.
 
         Raises:
             ValueError: If the batch's ``policy_target`` is not a distribution
                 (:func:`~komugi.train.losses.validate_policy_target`, raised
-                from the assembler before any gradient exists).
+                from the assembler before any gradient exists), or if `extra`
+                is malformed (:func:`_check_extra_rows`), before the forward.
             NonFiniteUpdateError: If the loss or any gradient is non-finite.
                 Gradients are cleared and ``optimizer.step()`` is not called.
         """
@@ -537,8 +676,24 @@ class TrainStep:
         # parameters at all, and its device is the CPU.
         device = next(self._net.parameters(), torch.empty(0)).device
         batch = {name: tensor.to(device) for name, tensor in batch.items()}
+        observation = batch[OBSERVATION_KEY]
+        rows = int(observation.shape[0])
+        extra_rows = 0
+        extra_target: torch.Tensor | None = None
+        if extra is not None:
+            extra_rows = _check_extra_rows(extra, observation)
+            extra_target = extra.wdl_target.to(device=device, dtype=torch.float32)
+            observation = torch.cat(
+                [observation, extra.observation.to(device=device, dtype=observation.dtype)]
+            )
         self._net.train()
-        out = self._net(batch[OBSERVATION_KEY])
+        out = self._net(observation)
+        extra_logits: torch.Tensor | None = None
+        if extra is not None:
+            # The extra rows' WDL logits, then every output cut back to the
+            # batch's own rows: the heads below never see the extra rows.
+            extra_logits = out.wdl_logits[rows:]
+            out = out._replace(**{field: getattr(out, field)[:rows] for field in out._fields})
         outputs = outputs_from_net(out)
         targets = targets_from_batch(batch)
 
@@ -587,6 +742,32 @@ class TrainStep:
         cap = cap_row_weights(
             batch[TERMINATION_KEY], self._config.cap_row_value_weight
         )
+        # KOM-1357 (B'): a draft row's WDL target and WDL weight, keyed on the
+        # `draft_outcome` column. Missing is refused only when either arm is
+        # non-default (T4) -- at (beta, c) == (0.0, 1.0) a batch that never
+        # carries the column (every existing hand-built train test) trains
+        # exactly as before, with neither helper called.
+        if DRAFT_OUTCOME_TARGET not in batch:
+            if (
+                self._config.draft_bootstrap_beta != 0.0
+                or self._config.draft_value_weight != 1.0
+            ):
+                raise KeyError(
+                    f"draft_bootstrap_beta is {self._config.draft_bootstrap_beta} "
+                    f"and draft_value_weight is {self._config.draft_value_weight} "
+                    f"but the batch has no {DRAFT_OUTCOME_TARGET!r} column "
+                    f"(present: {sorted(batch)})"
+                )
+        else:
+            draft_outcome = batch[DRAFT_OUTCOME_TARGET]
+            targets[WDL_TARGET] = draft_bootstrap_target(
+                targets[WDL_TARGET],
+                draft_outcome,
+                self._config.draft_bootstrap_beta,
+            )
+            cap = cap * draft_row_weights(
+                draft_outcome, self._config.draft_value_weight
+            )
         for column in (PLY_KEY, MLH_TARGET_KEY):
             if column not in batch:
                 raise KeyError(
@@ -619,6 +800,10 @@ class TrainStep:
                 HEAD_MLH: mlh,
             },
         )
+        extra_loss: torch.Tensor | None = None
+        if extra_logits is not None and extra_target is not None:
+            extra_loss = extra_wdl_loss(extra_logits, extra_target)
+            total = total + extra_loss * (extra_rows / rows)
         # Pre-clear: any grads accumulated OUTSIDE run() must not steer this
         # update (wave-10 review F2).
         self._optimizer.zero_grad(set_to_none=True)
@@ -634,6 +819,8 @@ class TrainStep:
         metrics = {TOTAL_KEY: float(total.item())}
         for head, value in per_head.items():
             metrics[head] = float(value.item())
+        if extra_loss is not None:
+            metrics[EXTRA_WDL_KEY] = float(extra_loss.item())
         return metrics
 
 
@@ -664,6 +851,7 @@ def training_iteration(
     journal_path: str | os.PathLike[str] | None = None,
     iteration: int = 0,
     global_step_base: int = 0,
+    extra_rows: Callable[[int], ExtraRows] | None = None,
 ) -> list[dict[str, float]]:
     """Run `steps` optimiser steps over `source`, then persist what happened.
 
@@ -711,6 +899,14 @@ def training_iteration(
             impossible, and nothing said so. With a base, iteration ``i``'s
             checkpoint is step ``(i + 1) * steps``: distinct names, files that
             coexist, a directory whose newest is genuinely the newest.
+        extra_rows: KOM-1412. Called once per step, before it, with that step's
+            global index ``global_step_base + i`` (``i`` counting from 0); its
+            :class:`ExtraRows` go to :meth:`TrainStep.run`. The index is what a
+            reader keys its own random stream on, so a repeated or resumed
+            iteration draws the same rows; `rng` and the mirror stream are not
+            touched. ``None`` (the default) calls nothing and leaves the
+            batches, the history, the net, the optimiser, the journal and the
+            checkpoint exactly as without the argument.
 
     Returns:
         One metrics dict per step, in order -- exactly what
@@ -773,6 +969,10 @@ def training_iteration(
           meta block's last-step-only loss values. "Bit-identical at 0.0"
           covers the batches, the returned history and the net/optimizer
           state; the journal and meta still gain these two keys.
+        * ``extra_rows`` (KOM-1412), only when `extra_rows` was given: the
+          extra rows trained on over the iteration, an ITERATION TOTAL like
+          ``mirror_flipped_rows``. Their loss travels as ``loss_extra_wdl``,
+          with its deciles and dispersion, like any other loss scalar.
 
         The ``checkpoint_dir`` ``meta`` block stays last-step-only on purpose:
         a checkpoint records a moment, the journal records the iteration.
@@ -805,13 +1005,23 @@ def training_iteration(
     mrng = mirror_rng(rng_seed) if prob > 0.0 else None
     flipped_rows = 0
     history: list[dict[str, float]] = []
-    for _ in range(steps):
+    extra_total = 0
+    for index in range(steps):
         batch = _sample_batch(source, rng, step.config.batch_size)
         if mrng is not None:
             flags = mirror_flags(mrng, step.config.batch_size, prob)
             flipped_rows += int(flags.sum())
             batch = mirror_rows(batch, torch.from_numpy(flags))
-        history.append(step.run(batch))
+        if extra_rows is None:
+            # The call shape every caller, wrapper and test double of `run`
+            # already has: off is not a second argument of None, it is no
+            # second argument at all.
+            history.append(step.run(batch))
+        else:
+            extra = extra_rows(global_step_base + index)
+            history.append(step.run(batch, extra))
+            # Counted after `run` has validated and trained on them.
+            extra_total += int(extra.observation.shape[0])
 
     last = history[-1]
     extras: dict[str, float] = {
@@ -858,6 +1068,10 @@ def training_iteration(
     # KOM-1294's arm and the iteration's flipped-row total, at every prob.
     extras["mirror_augment_prob"] = float(step.config.mirror_augment_prob)
     extras["mirror_flipped_rows"] = float(flipped_rows)
+    # KOM-1412: written only when extra rows were asked for, so a call without
+    # them journals exactly the keys it always did.
+    if extra_rows is not None:
+        extras[EXTRA_ROWS_KEY] = float(extra_total)
     # The search-side lambda is NOT stamped here (KOM-171, KOM-159a finisher
     # review F5): it describes the games, and the campaign boundary -- which is
     # the only place that knows the self-play config was the one those games

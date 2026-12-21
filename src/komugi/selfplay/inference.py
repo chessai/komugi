@@ -133,6 +133,8 @@ server answers once, into a segment nobody reads, and then forgets.
 
 from __future__ import annotations
 
+import itertools
+import math
 import os
 import threading
 import time
@@ -142,7 +144,7 @@ from dataclasses import dataclass
 from multiprocessing import resource_tracker, synchronize
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol, runtime_checkable
+from typing import Any, Final, NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 import numpy.typing as npt
@@ -1610,7 +1612,11 @@ def _forward_autocast(config: InferenceConfig, device: torch.device) -> _Forward
     The region wraps **the model forward and nothing else** (KOM-039 design
     item 3). The softmax, the casts on the way out and the KOM-038 sparse
     gather all stay outside it, so the seam's float32 contract is decided by
-    this module rather than by autocast's op table.
+    this module rather than by autocast's op table. With a draft route
+    (:func:`_serve_forward`) the region also holds the draft net's forward
+    and :func:`route_draft_wdl`; the route's ops are float32 either way
+    (``softmax`` and ``log`` run in float32 under autocast, and its inputs are
+    cast with ``.float()``).
     """
     if config.forward_dtype == "f16_autocast" and device.type == "cuda":
         return _new_autocast("cuda", dtype=torch.float16)
@@ -1790,6 +1796,153 @@ class _NetOutputLike(Protocol):
     def moves_left(self) -> torch.Tensor: ...
 
 
+DRAFT_PLANE_WHITE: Final[int] = 112
+"""Observation plane 112: 1.0 while White is drafting (``engine/observation.py``, plane map v3)."""
+DRAFT_PLANE_BLACK: Final[int] = 113
+"""Observation plane 113: 1.0 while Black is drafting."""
+SIDE_TO_MOVE_PLANE: Final[int] = 114
+"""Observation plane 114: 0.0 White to move, 1.0 Black to move."""
+_ROUTED_PROBABILITY_FLOOR: Final[float] = 1e-30
+"""The floor under a routed probability before its log: a clipped seam can make an outcome exactly 0."""
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class DraftRoute:
+    """A separate draft net served beside the main one (KOM-1410 S, design revision 4, sections 2 and 4).
+
+    On every row whose observation has plane 112 or 113 set -- EITHER side still drafting, the
+    same predicate as :attr:`komugi.selfplay.worker.PendingRow.in_draft` -- the served WDL is
+    ``net``'s, shifted by ``seam`` in Black's frame (KOM-1402 gate B1's correction, see
+    :func:`route_draft_wdl`). Policy and moves-left stay the main net's on every row, and a row
+    with both planes clear is the main net's reply exactly.
+
+    Both nets run on the whole batch inside one forward (one captured graph under
+    ``forward_graph="on"``): the server is bound by its host thread, so a second launch would
+    cost more than the extra device work (design revision 4, section 4). The main module stays
+    the one :meth:`AsyncEvaluator.apply_state` loads into; ``net`` is never hot-swapped here.
+
+    :class:`InProcessEvaluator` and :class:`AsyncEvaluator` take one as their optional
+    ``draft`` and refuse it (``ValueError``, before anything is converted or captured) when the
+    evaluator's ``in_planes`` cannot hold planes 112-114, when the seam is not finite inside
+    (-1, 1), when ``net`` is on another device than the main net, and when ``net`` is the main
+    net or shares any parameter or buffer storage with it -- a load into the main net would then
+    rewrite the "fixed" draft net (KOM-1418 review finding 2). The draft net's own plane count is
+    its loader's check (``komugi.campaign.factory.serving_draft_route``,
+    ``require_matching_plane_count``).
+    """
+
+    net: torch.nn.Module
+    seam: float
+
+
+def route_draft_wdl(
+    main: _NetOutputLike,
+    draft_wdl_logits: torch.Tensor,
+    observation: torch.Tensor,
+    seam: float,
+) -> _GraphOutputs:
+    """The main net's heads with draft rows' WDL replaced by the draft net's, seam-corrected.
+
+    For a draft row with draft-net probabilities ``(w, d, l)`` (mover frame), ``rest = 1 - d`` and
+    ``x = clip(w - l + (seam if Black to move else -seam), -rest, rest)``; the routed WDL is
+    ``((rest + x) / 2, d, (rest - x) / 2)`` -- the draw mass kept, the shift clipped (KOM-1402 gate
+    B1's correction). It is returned as logits (the log of the routed probabilities, floored at
+    :data:`_ROUTED_PROBABILITY_FLOOR`) so that the launch's unchanged softmax tail turns it back
+    into those probabilities. Non-draft rows carry the main net's WDL logits (as float32), so the
+    tail computes exactly what it computes today.
+
+    The main net's WDL is replaced on draft rows, so its finiteness is folded in (KOM-1418 review
+    finding 1): ``+ 0 * softmax(main)`` adds exactly 0 wherever the main net's softmax is finite
+    and NaN wherever it is not, so the tail's non-finite check refuses a broken main net on a
+    batch of draft rows exactly when it would refuse it on non-draft rows.
+
+    No host synchronisation: every step is a device op, so the whole route is capturable.
+    """
+    drafting = (observation[:, DRAFT_PLANE_WHITE, 0, 0] > 0.0) | (
+        observation[:, DRAFT_PLANE_BLACK, 0, 0] > 0.0
+    )
+    black = (observation[:, SIDE_TO_MOVE_PLANE, 0, 0] > 0.5).float()
+    probabilities = torch.softmax(draft_wdl_logits.float(), dim=-1)
+    win, draw, loss = probabilities[:, 0], probabilities[:, 1], probabilities[:, 2]
+    rest = 1.0 - draw
+    value = torch.minimum(
+        torch.maximum(win - loss + (2.0 * black - 1.0) * seam, -rest), rest
+    )
+    routed = torch.stack(((rest + value) / 2.0, draw, (rest - value) / 2.0), dim=-1)
+    logits = torch.log(routed.clamp_min(_ROUTED_PROBABILITY_FLOOR))
+    main_wdl = main.wdl_logits.float()
+    logits = logits + 0.0 * torch.softmax(main_wdl, dim=-1)
+    return _GraphOutputs(
+        policy_logits=main.policy_logits,
+        wdl_logits=torch.where(drafting[:, None], logits, main_wdl),
+        moves_left=main.moves_left,
+    )
+
+
+def _storage_address(tensor: torch.Tensor) -> int | None:
+    """Where a tensor's storage lives, or None when it has none to share.
+
+    Empty storages and meta tensors (``data_ptr() == 0`` with a non-zero
+    ``nbytes()``) hold no memory, so two of them are never the same memory
+    (KOM-1425).
+    """
+    storage = tensor.untyped_storage()
+    address = storage.data_ptr()
+    return address if storage.nbytes() > 0 and address != 0 else None
+
+
+def _check_draft_route(
+    draft: DraftRoute, model: torch.nn.Module, config: InferenceConfig
+) -> None:
+    """Refuse a draft route this evaluator cannot serve, before anything is converted or captured."""
+    if draft.net is model:
+        raise ValueError(
+            "the draft net is the main net itself: a load into the main net would rewrite it"
+        )
+    main_storage = {
+        _storage_address(tensor)
+        for tensor in itertools.chain(model.parameters(), model.buffers())
+    } - {None}
+    shared = [
+        name
+        for name, tensor in itertools.chain(
+            draft.net.named_parameters(), draft.net.named_buffers()
+        )
+        if _storage_address(tensor) in main_storage
+    ]
+    if shared:
+        raise ValueError(
+            f"the draft net shares storage with the main net ({len(shared)} tensors, first "
+            f"{shared[0]!r}): a load into the main net would rewrite it"
+        )
+    if config.in_planes <= SIDE_TO_MOVE_PLANE:
+        raise ValueError(
+            f"a draft route reads observation planes {DRAFT_PLANE_WHITE}, {DRAFT_PLANE_BLACK} and "
+            f"{SIDE_TO_MOVE_PLANE}, but this evaluator's in_planes is {config.in_planes}"
+        )
+    if not math.isfinite(draft.seam) or abs(draft.seam) >= 1.0:
+        raise ValueError(f"draft seam must be finite and inside (-1, 1), got {draft.seam!r}")
+    if _model_device(draft.net) != _model_device(model):
+        raise ValueError(
+            f"the draft net is on {_model_device(draft.net)} but the main net is on "
+            f"{_model_device(model)}: both must serve from one device"
+        )
+
+
+def _serve_forward(
+    model: torch.nn.Module, draft: DraftRoute | None, batch: torch.Tensor
+) -> _NetOutputLike:
+    """The served forward: the main net, routed through `draft` when there is one.
+
+    With no draft route this is exactly ``model(batch)``.
+    """
+    out: _NetOutputLike = model(batch)
+    if draft is None:
+        return out
+    draft_out: _NetOutputLike = draft.net(batch)
+    return route_draft_wdl(out, draft_out.wdl_logits, batch, draft.seam)
+
+
 class InProcessEvaluator:
     """A :class:`BatchEvaluator` that calls a torch module directly.
 
@@ -1825,12 +1978,26 @@ class InProcessEvaluator:
             forces it off), so the value is checkable rather than merely inert.
     """
 
-    def __init__(self, model: torch.nn.Module, config: InferenceConfig) -> None:
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        config: InferenceConfig,
+        draft: DraftRoute | None = None,
+    ) -> None:
+        if draft is not None:
+            _check_draft_route(draft, model, config)
         self._model = model
         self._config = config
+        self._draft = draft
         self._model.eval()
         if _weights_are_half(config, _model_device(model)):
             _half_with_f32_bn(self._model)
+        if draft is not None:
+            # The draft net serves exactly as the main net does: eval mode, and
+            # the same f16 conversion under forward_dtype="f16".
+            draft.net.eval()
+            if _weights_are_half(config, _model_device(draft.net)):
+                _half_with_f32_bn(draft.net)
 
     @property
     def config(self) -> InferenceConfig:
@@ -1861,7 +2028,7 @@ class InProcessEvaluator:
             if _weights_are_half(self._config, device):
                 batch = batch.half()
             with _forward_autocast(self._config, device):
-                out: _NetOutputLike = self._model(batch)
+                out: _NetOutputLike = _serve_forward(self._model, self._draft, batch)
             # Probabilities, not logits, cross the seam: every reader must agree
             # on what "draw probability" means before draw_score is applied
             # (design D1). The .float() is the load-bearing cast of KOM-039: an
@@ -2226,8 +2393,9 @@ class _GraphRunner:
     over one model would capture the same forward twice, into two private
     memory pools, for a path only one of them is ever asked to serve.
 
-    What is captured is **the model forward and nothing else**: the same
-    boundary KOM-039 drew around its autocast region. The wdl softmax, the
+    What is captured is **the model forward and nothing else** -- with a draft
+    route, :func:`_serve_forward`: both nets and :func:`route_draft_wdl` --
+    the same boundary KOM-039 drew around its autocast region. The wdl softmax, the
     KOM-038 sparse gather and the outbound float casts stay eager, so the
     seam's float32 contract keeps being decided by this module rather than by
     what happened to be recorded.
@@ -2261,7 +2429,10 @@ class _GraphRunner:
       engineered away, because the alternative is a serving-only forward path
       that could drift from the trained one. The whole output object is
       retained (not just the three tensors) so that the fourth buffer's
-      lifetime is not left to the allocator.
+      lifetime is not left to the allocator. With a draft route the retained
+      object is the routed three-field output; the two nets' own output
+      buffers were allocated inside the capture, so they stay in the graph's
+      private pool for the graph's life and nothing else can reuse them.
 
     **The model is pinned once this exists.** A capture records parameter
     *addresses*, so:
@@ -2278,6 +2449,7 @@ class _GraphRunner:
 
     __slots__ = (
         "_model",
+        "_draft",
         "_device",
         "_half",
         "_token",
@@ -2287,17 +2459,25 @@ class _GraphRunner:
     )
 
     def __init__(
-        self, model: torch.nn.Module, config: InferenceConfig, device: torch.device
+        self,
+        model: torch.nn.Module,
+        config: InferenceConfig,
+        device: torch.device,
+        draft: DraftRoute | None = None,
     ) -> None:
         """Capture `model`'s forward at ``(max_batch, in_planes, 9, 9)``.
+
+        With `draft`, the captured forward is :func:`_serve_forward`'s: both nets and the
+        route, in the one graph (KOM-1410 S).
 
         The caller has already run :func:`_refuse_ungraphable`, so this is only
         ever reached on a CUDA-resident model on a non-ROCm build.
 
         Raises:
-            RuntimeError: If `model` is in train mode.
+            RuntimeError: If `model`, or the draft net, is in train mode.
         """
         self._model = model
+        self._draft = draft
         self._device = device
         # Read once, here: the weights were converted (or not) before this
         # runner existed, and under graphs the model can no longer move, so
@@ -2313,7 +2493,7 @@ class _GraphRunner:
             dtype=torch.float32,
             device=device,
         )
-        if model.training:
+        if model.training or (draft is not None and draft.net.training):
             # The design says "assert"; this raises instead, because an
             # assertion is exactly what `python -O` removes and this is the one
             # capture-time mistake whose consequence is silent for the rest of
@@ -2330,11 +2510,13 @@ class _GraphRunner:
         with _cuda_stream_scope(side):
             for _ in range(_GRAPH_WARMUP_ITERS):
                 with torch.inference_mode():
-                    self._model(self._capture_input())
+                    _serve_forward(self._model, self._draft, self._capture_input())
         _current_cuda_stream().wait_stream(side)
         graph = _new_cuda_graph()
         with torch.inference_mode(), _cuda_graph_capture(graph):
-            out: _NetOutputLike = self._model(self._capture_input())
+            out: _NetOutputLike = _serve_forward(
+                self._model, self._draft, self._capture_input()
+            )
         self._graph = graph
         self._out = out
 
@@ -2378,9 +2560,19 @@ class _GraphRunner:
         which is the exact failure :func:`_refuse_ungraphable` exists to
         prevent at construction.
 
+        With a draft route, the draft net is pinned the same way and checked
+        here too: its parameters' addresses are in the capture as well.
+
         Raises:
-            RuntimeError: If `device` is not the captured device.
+            RuntimeError: If `device` -- or the draft net's device -- is not the
+                captured device.
         """
+        if self._draft is not None and _model_device(self._draft.net) != self._device:
+            raise RuntimeError(
+                f"forward_graph='on': the draft net moved from {self._device!r} to "
+                f"{_model_device(self._draft.net)!r} after its forward was captured "
+                f"(KOM-1418 review finding 6); the capture reads its old memory"
+            )
         if device != self._device:
             raise RuntimeError(
                 f"forward_graph='on': the model moved from {self._device!r} to "
@@ -2900,19 +3092,27 @@ class AsyncEvaluator:
             capture.
     """
 
-    def __init__(self, model: torch.nn.Module, config: InferenceConfig) -> None:
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        config: InferenceConfig,
+        draft: DraftRoute | None = None,
+    ) -> None:
         self._model = model
         self._config = config
+        self._draft = draft
         # Refuse before anything is mutated or captured: an evaluator that
         # cannot graph must not leave a half-converted model behind it.
+        if draft is not None:
+            _check_draft_route(draft, model, config)
         if config.forward_graph == "on":
             _refuse_ungraphable(config, _model_device(model), torch.version.hip)
-        self._serial = InProcessEvaluator(model, config)
+        self._serial = InProcessEvaluator(model, config, draft)
         # After the serial evaluator, never before: it is what puts the model in
         # eval mode and converts the weights under forward_dtype="f16", and the
         # capture must record the network as it will serve (KOM-048).
         self._graph: _GraphRunner | None = (
-            _GraphRunner(model, config, _model_device(model))
+            _GraphRunner(model, config, _model_device(model), draft)
             if config.forward_graph == "on"
             else None
         )
@@ -3204,7 +3404,7 @@ class AsyncEvaluator:
             # waiting for anything.
             batch = batch.half()
         with _forward_autocast(self._config, device):
-            out: _NetOutputLike = self._model(batch)
+            out: _NetOutputLike = _serve_forward(self._model, self._draft, batch)
         return out
 
     def evaluate(
@@ -3887,7 +4087,11 @@ class ShardServer:
         return self._max_batch
 
     def serve(
-        self, stop_event: synchronize.Event, *, swap: SwapSpec | None = None
+        self,
+        stop_event: synchronize.Event,
+        *,
+        swap: SwapSpec | None = None,
+        draft_factory: Callable[[], DraftRoute] | None = None,
     ) -> None:
         """Serve until `stop_event` is set, running the pipelined loop.
 
@@ -3921,9 +4125,14 @@ class ShardServer:
         after the evaluator -- after f16 conversion and graph capture -- and
         handed to :func:`serve_pipelined` as its swap point; it is closed in
         the ``finally``. With `swap` ``None`` nothing changes.
+
+        With `draft_factory` given (KOM-1410 S), the evaluator serves the draft net it builds
+        beside the main one (:class:`DraftRoute`); the hot swap still targets the main model
+        only. With it ``None`` nothing changes.
         """
         model = self._model_factory()
-        evaluator = AsyncEvaluator(model, self._config)
+        draft = draft_factory() if draft_factory is not None else None
+        evaluator = AsyncEvaluator(model, self._config, draft)
         hot_swap = (
             _HotSwap(evaluator, model, swap, self._config)
             if swap is not None
@@ -4649,11 +4858,15 @@ def serve_shard(
     stop_event: synchronize.Event,
     *,
     swap: SwapSpec | None = None,
+    draft_factory: Callable[[], DraftRoute] | None = None,
 ) -> None:
     """Module-level entry point for a spawned shard process.
 
     A spawned process can only target something importable by name (design D2),
     so the server's process boundary is this function rather than a bound
-    method. `swap` is forwarded to :meth:`ShardServer.serve` (KOM-1240 U3).
+    method. `swap` is forwarded to :meth:`ShardServer.serve` (KOM-1240 U3), and
+    so is `draft_factory` (KOM-1410 S).
     """
-    ShardServer(model_factory, config, clients).serve(stop_event, swap=swap)
+    ShardServer(model_factory, config, clients).serve(
+        stop_event, swap=swap, draft_factory=draft_factory
+    )

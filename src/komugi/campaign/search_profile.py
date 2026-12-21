@@ -74,7 +74,7 @@ PROFILE_FILENAME: Final[str] = "search_profile.jsonl"
 ITERATION_PROFILE_FILENAME: Final[str] = "search_profile.json"
 """The per-iteration copy: ``<root>/iter_<i>/search_profile.json``."""
 
-PROFILE_SCHEMA: Final[int] = 3
+PROFILE_SCHEMA: Final[int] = 4
 """Version of the object below. First field of every line, so a future reader
 can dispatch on it without guessing from the key set.
 
@@ -82,7 +82,9 @@ Documentation rather than identity: :func:`static_fields` blanks it, so a bump
 alone never refuses a relaunch (KOM-237 A2). Schema 2 appended KOM-249's four
 fields; :data:`_SCHEMA_2_DEFAULTS` is what a schema-1 line is read as. Schema 3
 appended KOM-1130's ``engine_rules``; :data:`_SCHEMA_3_DEFAULTS` is what a
-schema-1 or schema-2 line is read as.
+schema-1 or schema-2 line is read as. Schema 4 appended KOM-1420's draft net
+(its file's sha256 and its seam); :data:`_SCHEMA_4_DEFAULTS` is what an older
+line is read as.
 """
 
 _SCHEMA_2_DEFAULTS: Final[dict[str, object]] = {
@@ -117,6 +119,19 @@ transcription argument :data:`_SCHEMA_2_DEFAULTS` makes: a campaign that wrote
 a schema-1 or schema-2 line ran on a build with no rules profile knob at all,
 so every game it played was refereed under the engine's historical rules --
 the only rule such a run could have played.
+"""
+
+_SCHEMA_4_DEFAULTS: Final[dict[str, object]] = {
+    "draft_net_sha256": None,
+    "draft_seam": 0.0,
+}
+"""The keys schema 4 added (KOM-1420, KOM-1410 S), and the value an older line
+is read as: no draft net, by the same transcription argument -- a campaign that
+wrote an older line ran on a build that served one net.
+
+The draft net enters by its file's sha256 and its seam, not by its path: the
+identity of a search is the net it consulted, and a file moved or copied to
+another directory is the same search.
 """
 
 MODE_OFF: Final[str] = "off"
@@ -185,10 +200,16 @@ class SearchProfile:
         engine_rules: :attr:`~komugi.config.SelfPlayConfig.engine_rules` --
             which legality/terminal rules this campaign's games are refereed
             under (KOM-1130).
+        draft_net_sha256:
+            :attr:`~komugi.config.SelfPlayConfig.draft_net_sha256` -- the
+            separate draft net the servers consulted on draft positions
+            (KOM-1420), ``None`` for one net.
+        draft_seam: :attr:`~komugi.config.SelfPlayConfig.draft_seam`.
 
-    The last five carry defaults and the fields above them do not, which is
-    the schema-2/3 migration (:data:`_SCHEMA_2_DEFAULTS`,
-    :data:`_SCHEMA_3_DEFAULTS`) expressed in the dataclass: a schema-1 line has
+    The last seven carry defaults and the fields above them do not, which is
+    the schema-2/3/4 migration (:data:`_SCHEMA_2_DEFAULTS`,
+    :data:`_SCHEMA_3_DEFAULTS`, :data:`_SCHEMA_4_DEFAULTS`) expressed in the
+    dataclass: a schema-1 line has
     none of these keys and is read as the behaviour it was played under. New
     fields go on the END with a default, for the reason
     :class:`~komugi.config.SelfPlayConfig` appends its own.
@@ -223,6 +244,8 @@ class SearchProfile:
     cap_adjudication_d_full: int = 8
     min_placements_max: int = 0
     engine_rules: str = "legacy"
+    draft_net_sha256: str | None = None
+    draft_seam: float = 0.0
 
 
 def profile_of(
@@ -270,6 +293,8 @@ def profile_of(
         cap_adjudication_d_full=int(selfplay.cap_adjudication_d_full),
         min_placements_max=int(selfplay.min_placements_max),
         engine_rules=str(selfplay.engine_rules),
+        draft_net_sha256=selfplay.draft_net_sha256,
+        draft_seam=float(selfplay.draft_seam),
     )
 
 
@@ -465,13 +490,14 @@ def _migrated(payload: dict[str, Any]) -> dict[str, Any]:
     """Fill the keys a payload from an EARLIER schema could not have carried.
 
     Only the additions of the schemas between the payload's and this build's
-    (today: :data:`_SCHEMA_2_DEFAULTS`, :data:`_SCHEMA_3_DEFAULTS`), and only
+    (today: :data:`_SCHEMA_2_DEFAULTS`, :data:`_SCHEMA_3_DEFAULTS`,
+    :data:`_SCHEMA_4_DEFAULTS`), and only
     where the key is absent. A key the payload's own schema *did* define stays
     missing, which is the difference between an old line and a damaged one: the
     first is provenance this build can read, the second is a line whose contents
     nobody knows. Which of the two refuses it depends on the key --
     :class:`SearchProfile`'s constructor raises on a missing field that has no
-    default, and :func:`_decode` raises on one of the five that do (they are
+    default, and :func:`_decode` raises on one of the seven that do (they are
     exactly the keys this function fills, so a still-missing one belongs to a
     line whose own schema defined it). Unknown keys are left in place for the
     constructor to refuse -- a key this build has never heard of is a line
@@ -494,6 +520,8 @@ def _migrated(payload: dict[str, Any]) -> dict[str, Any]:
         filled.update(_SCHEMA_2_DEFAULTS)
     if written_by < 3:
         filled.update(_SCHEMA_3_DEFAULTS)
+    if written_by < 4:
+        filled.update(_SCHEMA_4_DEFAULTS)
     filled = {k: v for k, v in filled.items() if k not in payload}
     return {**filled, **payload}
 
@@ -512,14 +540,14 @@ def _decode(line: str, number: int, path: Path) -> SearchProfile:
             f"{type(payload).__name__}; {_RECOVERY}"
         )
     migrated = _migrated(payload)
-    # The five schema-2/3 fields carry defaults on the dataclass, so the
+    # The seven schema-2/3/4 fields carry defaults on the dataclass, so the
     # constructor below cannot tell a line that never had them from one that
     # lost them. `_migrated` fills them for every schema under this build's, so
     # a key still absent here belongs to a line whose OWN schema defined it:
     # damaged, not old.
     missing = [
         key
-        for key in (*_SCHEMA_2_DEFAULTS, *_SCHEMA_3_DEFAULTS)
+        for key in (*_SCHEMA_2_DEFAULTS, *_SCHEMA_3_DEFAULTS, *_SCHEMA_4_DEFAULTS)
         if key not in migrated
     ]
     if missing:

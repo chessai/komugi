@@ -22,6 +22,7 @@ output.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import math
 import os
@@ -50,7 +51,9 @@ from komugi.campaign.factory import (
     Publisher,
     new_net,
     publish_to_server,
+    serving_draft_route,
     serving_net,
+    verified_draft_checkpoint,
 )
 from komugi.campaign.game_stats import GameStats, game_stats
 from komugi.campaign.loop import (
@@ -126,7 +129,7 @@ from komugi.selfplay.asyncloop import (
     read_swap_acks,
     write_bucket_spec,
 )
-from komugi.selfplay.inference import InferenceConfig
+from komugi.selfplay.inference import DraftRoute, InferenceConfig
 from komugi.selfplay.orchestrate import (
     SelfPlaySupervisor,
     SupervisorConfig,
@@ -840,6 +843,8 @@ def _trainer_for(
             mlh_utility_lambda=selfplay.mlh_utility_lambda,
             mirror_augment_prob=campaign.mirror_augment_prob,
             surprise_alpha=campaign.surprise_alpha,
+            draft_bootstrap_beta=campaign.draft_bootstrap_beta,
+            draft_value_weight=campaign.draft_value_weight,
         ),
     )
     if resume is not None:
@@ -876,6 +881,47 @@ def _recorded_ack_lag(root: PathLike, b: int) -> float | None:
         if record.iteration == b and "swap_ack_lag_s" in record.extras:
             lag = float(record.extras["swap_ack_lag_s"])
     return lag
+
+
+def draft_factory_for(
+    campaign: CampaignConfig, selfplay: SelfPlayConfig
+) -> Callable[[], DraftRoute] | None:
+    """Return the servers' draft-net factory, or ``None`` for one net (KOM-1423).
+
+    With ``selfplay.draft_net`` set (KOM-1410 S): refuse a positive
+    ``campaign.surprise_alpha`` -- a draft row's ``policy_kl`` is then measured
+    against a search the draft net steered, so the surprise weight would let
+    the draft net set the loss weight of draft rows in every head (KOM-1419
+    review finding 5) -- verify the pinned file here, in the campaign's own
+    process, so a bad pin fails at launch rather than in a server, and bind
+    :func:`~komugi.campaign.factory.serving_draft_route` to the three fields
+    with :func:`functools.partial`, which pickles across ``spawn``.
+
+    Raises:
+        ValueError: On a positive ``surprise_alpha`` with a draft net, or a
+            pin that does not match (see
+            :func:`~komugi.campaign.factory.verified_draft_checkpoint`).
+        FileNotFoundError: If the pinned file is missing or does not verify.
+    """
+    if selfplay.draft_net is None:
+        return None
+    if campaign.surprise_alpha > 0.0:
+        raise ValueError(
+            f"surprise_alpha={campaign.surprise_alpha!r} with a separate draft "
+            f"net (selfplay.draft_net={selfplay.draft_net!r}): the surprise "
+            f"weight of a draft row would be set by the draft net's search "
+            f"(KOM-1419 review finding 5); use surprise_alpha=0.0"
+        )
+    assert selfplay.draft_net_sha256 is not None  # paired by SelfPlayConfig
+    verified_draft_checkpoint(
+        selfplay.draft_net, selfplay.draft_net_sha256, selfplay.draft_seam
+    )
+    return functools.partial(
+        serving_draft_route,
+        selfplay.draft_net,
+        selfplay.draft_net_sha256,
+        selfplay.draft_seam,
+    )
 
 
 def run_bucket_campaign(
@@ -962,6 +1008,9 @@ def run_bucket_campaign(
     # 1. Prologue: run_campaign's, call for call and in the same order.
     campaign_batch_fit(campaign, selfplay, seam)
     campaign_lane_fit(campaign, selfplay)
+    # KOM-1423: a pure check of the configs and the pinned file, before the
+    # root is read or written.
+    draft_factory = draft_factory_for(campaign, selfplay)
     startup = apply_startup_state(root)
     root.mkdir(parents=True, exist_ok=True)
     checkpoints = checkpoint_dir(root)
@@ -1034,6 +1083,7 @@ def run_bucket_campaign(
             ),
             _selfplay_for_iteration(selfplay, None),
             seam,
+            draft_factory=draft_factory,
         )
         supervisor.start()
         started_supervisor = True

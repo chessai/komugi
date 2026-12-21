@@ -344,12 +344,17 @@ def cap_row_weights(termination: torch.Tensor, weight: float) -> torch.Tensor:
     The result is a **multiplier** for
     :meth:`komugi.train.losses.LossAssembler.__call__`'s ``head_sample_weight=``,
     applied to :data:`~komugi.train.losses.HEAD_WDL` **and to nothing else**
-    (design review F10). ``draft_outcome`` is a copy of ``wdl_target`` on draft
-    rows and the uncertainty target is the WDL residual; both are staged OFF
-    today, and both would resolve their own ``composed.get(head, weights)`` --
-    so each staged bring-up makes an explicit decision about cap rows rather
-    than inheriting this one. The moves-left head is the clearest case: its
-    target on a cap row is exactly the plies-to-cap it is meant to learn.
+    (design review F10). ``draft_outcome`` is a copy of ``wdl_target`` on
+    draft rows when the self-play ``draft_return_half_life`` is 0 (the
+    default) or the game is excluded from the draft return (an early-finish
+    game, or one that ends in the draft), the draft-end lambda-return G
+    (KOM-1356) on the other draft rows, and all zeros on every non-draft row.
+    The uncertainty target is the WDL
+    residual; both are staged OFF today, and both would resolve their own
+    ``composed.get(head, weights)`` -- so each staged bring-up makes an
+    explicit decision about cap rows rather than inheriting this one. The
+    moves-left head is the clearest case: its target on a cap row is exactly
+    the plies-to-cap it is meant to learn.
 
     The codes come from :mod:`komugi.terminations`, a leaf at the package root
     that imports nothing -- **not** from :mod:`komugi.selfplay.worker`, which
@@ -400,6 +405,76 @@ def cap_row_weights(termination: torch.Tensor, weight: float) -> torch.Tensor:
         termination == TERMINATION_DRAW,
         torch.full((), float(weight), device=termination.device),
         torch.ones((), device=termination.device),
+    )
+
+
+def draft_row_mask(draft_outcome: torch.Tensor) -> torch.Tensor:
+    """Return the per-row boolean mask of the batch's draft rows.
+
+    ``draft_outcome.sum(-1) > 0.5`` -- every draft row carries a three-way
+    probability vector that sums to ~1 (a copy of ``wdl_target``, or the
+    draft-end lambda-return G of KOM-1356), and every other row is
+    zero-filled and sums to 0. The threshold sits with headroom on both
+    sides, so it is not a tolerance anyone has to tune.
+
+    Args:
+        draft_outcome: The batch's ``(batch, 3)`` ``draft_outcome`` column.
+
+    Returns:
+        A ``(batch,)`` boolean mask on the same device as `draft_outcome`.
+    """
+    return draft_outcome.sum(-1) > 0.5
+
+
+def draft_bootstrap_target(
+    wdl: torch.Tensor, draft_outcome: torch.Tensor, beta: float
+) -> torch.Tensor:
+    """Return the WDL target with B's draft-row bootstrap mix applied.
+
+    ``(1 - beta) * wdl + beta * draft_outcome`` on the rows
+    :func:`draft_row_mask` marks, and `wdl` unchanged elsewhere (design
+    §3.1 item 2). ``beta = 0.0`` -- the default -- is today's behaviour.
+
+    Args:
+        wdl: The batch's ``(batch, 3)`` ``wdl_target`` column.
+        draft_outcome: The batch's ``(batch, 3)`` ``draft_outcome`` column,
+            same shape as `wdl`.
+        beta: The bootstrap mix, validated in ``[0, 1]`` by
+            :class:`~komugi.train.step.StepConfig` and
+            :class:`~komugi.campaign.loop.CampaignConfig`.
+
+    Returns:
+        A tensor the same shape and device as `wdl`.
+    """
+    mask = draft_row_mask(draft_outcome).unsqueeze(-1)
+    mixed = (1.0 - beta) * wdl + beta * draft_outcome
+    return torch.where(mask, mixed, wdl)
+
+
+def draft_row_weights(draft_outcome: torch.Tensor, weight: float) -> torch.Tensor:
+    """Return the per-row WDL multiplier keyed on a relabelled draft row.
+
+    `weight` on the rows :func:`draft_row_mask` marks, ``1.0`` elsewhere
+    (design §3.1 item 2) -- composed with :func:`cap_row_weights` by
+    multiplication, exactly as that function composes with a third weight.
+    ``weight = 1.0`` -- the default -- returns an all-ones vector, so the step
+    is bit-identical to the pre-KOM-1357 trainer.
+
+    Args:
+        draft_outcome: The batch's ``(batch, 3)`` ``draft_outcome`` column.
+        weight: The arm, validated in ``[1, 16]`` by
+            :class:`~komugi.train.step.StepConfig` and
+            :class:`~komugi.campaign.loop.CampaignConfig`.
+
+    Returns:
+        A ``(batch,)`` float32 multiplier on the same device as
+        `draft_outcome`.
+    """
+    mask = draft_row_mask(draft_outcome)
+    return torch.where(
+        mask,
+        torch.full((), float(weight), device=draft_outcome.device),
+        torch.ones((), device=draft_outcome.device),
     )
 
 
@@ -686,4 +761,12 @@ MLH4_RECIPE: Final[LossConfig] = dataclasses.replace(MLH_RECIPE, mlh_weight=4.0)
 moves-left head at weight 4.0 (design §6, chosen 2026-09-17 after the weight-1.0
 head measured near-constant: window MAE 90 plies, sibling rank accuracy 0.54).
 Every other weight is :data:`MLH_RECIPE`'s.
+"""
+
+MLH4_STV15_RECIPE: Final[LossConfig] = dataclasses.replace(
+    MLH4_RECIPE, short_term_value_enabled=True, short_term_value_weight=1.5
+)
+"""KOM-1403's arm S15: :data:`MLH4_RECIPE` with the short-term value head trained
+at weight 1.5 (the search's value 4, 16 and 64 plies later). An auxiliary target:
+no search reads the head.
 """

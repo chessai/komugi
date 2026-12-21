@@ -155,6 +155,7 @@ class CyTsumeProblem:
         *,
         verify_checkmate: bool = False,
         attacker_moves: AttackerMoves = "checks",
+        rules: int = cymovegen.RULES_LEGACY,
     ) -> None:
         #: The side to move at the root, for the whole search.
         self.attacker: Final = int(root.turn)
@@ -165,6 +166,9 @@ class CyTsumeProblem:
             )
         #: Which of the attacker's moves OR nodes expand.
         self.attacker_moves: Final[AttackerMoves] = attacker_moves
+        #: The rules profile (KOM-1355 D1): ``RULES_LEGACY`` (default, byte-identical
+        #: to every pre-KOM-1355 caller) or ``RULES_LIGUNGI``.
+        self.rules: Final = int(rules)
         # Hoisted out of the hot path: this is asked once per node.
         self._quiet_attacker: Final = attacker_moves == "all"
         self._mode_tag: Final = _MODE_TAG[attacker_moves]
@@ -193,7 +197,7 @@ class CyTsumeProblem:
         partitions the table, the line memo and the repetition path all at
         once.
         """
-        return self._mode_tag + cyengine.repetition_key(node)
+        return bytes([self.rules]) + self._mode_tag + cyengine.repetition_key(node)
 
     def terminal(self, node: Board) -> Outcome | None:
         """``DISPROVED`` when the game is over or the defender is stalemated.
@@ -220,7 +224,7 @@ class CyTsumeProblem:
         if self._quiet_attacker and int(node.turn) == self.defender:
             # in_check is the cheap half of the test and rules out stalemate
             # outright, so it runs before any move generation.
-            if cyengine.in_check(node, self.defender):
+            if cyengine.in_check(node, self.defender, self.rules):
                 return None
             if not self._defender_replies(node):
                 return Outcome.DISPROVED
@@ -243,10 +247,10 @@ class CyTsumeProblem:
         """
         quiet_ok = self._quiet_attacker
         out: list[tuple[str, Board]] = []
-        for move in cymovegen.generate_all_moves(node):
+        for move in cymovegen.generate_all_moves(node, self.rules):
             child = node.copy()
             cyengine.apply_move(child, move)
-            if quiet_ok or cyengine.in_check(child, self.defender):
+            if quiet_ok or cyengine.in_check(child, self.defender, self.rules):
                 out.append((str(move["san"]), child))
         return out
 
@@ -262,6 +266,28 @@ class CyTsumeProblem:
         list but what an *empty* one means, and that is
         :meth:`terminal`'s business.
         """
+        if self.rules != cymovegen.RULES_LEGACY:
+            # R11 (KOM-1355 section 3): under a non-legacy rules profile,
+            # ``generate_all_moves`` is already legal-only, so the escape set
+            # is every reply with no per-reply ``in_check`` call -- only the
+            # marshal-capturing enders are split out, last.
+            escapes_r: list[tuple[str, Board]] = []
+            enders_r: list[tuple[str, Board]] = []
+            for move in cymovegen.generate_all_moves(node, self.rules):
+                child = node.copy()
+                cyengine.apply_move(child, move)
+                (enders_r if _marshal_missing(child) else escapes_r).append(
+                    (str(move["san"]), child)
+                )
+            if self._verify_checkmate and (
+                not self._quiet_attacker
+                or cymovegen.in_check_rules(node, self.defender, self.rules)
+            ):
+                self._assert_checkmate_agreement(
+                    node, len(escapes_r) + len(enders_r)
+                )
+            return tuple(escapes_r + enders_r)
+
         memo_key = cyengine.repetition_key(node) if self._quiet_attacker else b""
         if self._reply_memo is not None and self._reply_memo[0] == memo_key:
             return self._reply_memo[1]
@@ -289,7 +315,7 @@ class CyTsumeProblem:
         return replies
 
     def _assert_checkmate_agreement(self, node: Board, replies: int) -> None:
-        """"No reply at all" and ``is_checkmate`` must be the same statement.
+        """"No reply at all" and the rules profile's own mate oracle must agree.
 
         Since KOM-1109, ``cyengine.is_checkmate`` itself treats a reply that
         captures the attacker's marshal as an escape (such a reply ends the
@@ -300,12 +326,22 @@ class CyTsumeProblem:
         the engine's own notion of mate -- the one thing the whole search is
         trying to prove. Checked at every AND node, not only the mating ones,
         so a spurious escape is caught too.
+
+        Under a non-legacy rules profile the oracle is the profile's own
+        (KOM-1355 section 5): no legal reply *and* the defender in check,
+        both read through ``cymovegen``'s fast rules-aware calls rather than
+        the legacy ``cyengine.is_checkmate``.
         """
-        mate = bool(cyengine.is_checkmate(node))
+        if self.rules == cymovegen.RULES_LEGACY:
+            mate = bool(cyengine.is_checkmate(node))
+        else:
+            mate = (not cymovegen.has_legal_move(node, self.rules)) and bool(
+                cymovegen.in_check_rules(node, int(node.turn), self.rules)
+            )
         if (replies == 0) != mate:
             raise AssertionError(
-                "defender reply set disagrees with cyengine.is_checkmate: "
-                f"{replies} replies but is_checkmate={mate} "
+                "defender reply set disagrees with the mate oracle: "
+                f"{replies} replies but mate={mate} "
                 f"for {cyboard.board_to_fen(node)!r}"
             )
 
@@ -327,6 +363,7 @@ def solve_tsume(
     *,
     verify_checkmate: bool = False,
     attacker_moves: AttackerMoves = "checks",
+    rules: int = cymovegen.RULES_LEGACY,
     table: TsumeTable | None = None,
 ) -> TsumeResult:
     """Search *fen* for a forced mate by the side to move within *max_plies*.
@@ -384,11 +421,16 @@ def solve_tsume(
             f"not a tsume position (the position is still in the draft): {fen!r}"
         )
     problem = CyTsumeProblem(
-        root, verify_checkmate=verify_checkmate, attacker_moves=attacker_moves
+        root,
+        verify_checkmate=verify_checkmate,
+        attacker_moves=attacker_moves,
+        rules=rules,
     )
     # Asked of the problem rather than recomputed from ``root.turn`` here, so
     # that "the defender" means one thing in this module and cannot drift.
-    if cyengine.in_check(root, problem.defender):
+    # The profile's own in-check (KOM-1355 review-5 W6), so a LIGUNGI-only
+    # check is read correctly at a LIGUNGI root.
+    if cyengine.in_check(root, problem.defender, rules):
         raise ValueError(
             f"not a tsume position (the defender is already in check): {fen!r}"
         )

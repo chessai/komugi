@@ -193,7 +193,7 @@ from komugi.train.losses import LossAssembler, LossConfig
 from komugi.train.shards import SHARD_GLOB, ShardReader
 from komugi.train.step import TOTAL_KEY, StepConfig, TrainStep, training_iteration
 from komugi.train.window import IterationRef, RecencyWindow, SampleSource, WindowConfig
-from komugi.train.wiring import MLH4_RECIPE, MLH_RECIPE, P0B_RECIPE
+from komugi.train.wiring import MLH4_RECIPE, MLH4_STV15_RECIPE, MLH_RECIPE, P0B_RECIPE
 
 if TYPE_CHECKING:  # pragma: no cover -- imported lazily below, see the note
     from komugi.campaign import gauntlet as gauntlet_module
@@ -389,16 +389,19 @@ off value.
 RECIPE_P0B: Final[str] = "p0b"
 RECIPE_MLH: Final[str] = "mlh"
 RECIPE_MLH4: Final[str] = "mlh4"
+RECIPE_MLH4_STV15: Final[str] = "mlh4stv15"
 LOSS_RECIPES: Final[Mapping[str, LossConfig]] = {
     RECIPE_P0B: P0B_RECIPE,
     RECIPE_MLH: MLH_RECIPE,
     RECIPE_MLH4: MLH4_RECIPE,
+    RECIPE_MLH4_STV15: MLH4_STV15_RECIPE,
 }
 """The recipes a campaign may name, and the constants they resolve to.
 
 ``"p0b"`` is campaigns 1 through 5, ``"mlh"`` is campaign 6 at moves-left
 weight 1.0, and ``"mlh4"`` is KOM-159 §6's pre-registered fallback arm -- the
-same recipe at weight 4.0. A closed mapping, so
+same recipe at weight 4.0. ``"mlh4stv15"`` (KOM-1406) is ``"mlh4"`` with the
+short-term value head trained at weight 1.5. A closed mapping, so
 :attr:`CampaignConfig.loss_recipe` is validated against it before anything
 spawns and the trainer's recipe is a *named* production constant either way.
 Adding an arm is adding a line here and a new constant in
@@ -411,12 +414,12 @@ module's own rule: the curves campaigns 1-5 produced belong to
 def recipe_is_mlh(loss_recipe: str) -> bool:
     """Whether ``loss_recipe`` names a recipe in the *moves-left family*.
 
-    Both :data:`RECIPE_MLH` and :data:`RECIPE_MLH4` turn the moves-left head on;
-    they differ only in its weight. :data:`LOSS_RECIPE_IS_MLH` is that family
+    :data:`RECIPE_MLH`, :data:`RECIPE_MLH4` and :data:`RECIPE_MLH4_STV15` turn the
+    moves-left head on. :data:`LOSS_RECIPE_IS_MLH` is that family
     flag, so a journal reader filtering campaign 6 finds the weight-4.0 arm's
     iterations too, and the weight itself is read off the trainer's record.
     """
-    return loss_recipe in (RECIPE_MLH, RECIPE_MLH4)
+    return loss_recipe in (RECIPE_MLH, RECIPE_MLH4, RECIPE_MLH4_STV15)
 
 SHARDS_DIRNAME: Final[str] = "shards"
 _ITERATION_DIR: Final[str] = "iter_{iteration}"
@@ -530,6 +533,14 @@ class CampaignConfig:
             1, surprise_max_weight)``), forwarded to both ``StepConfig``
             builders. ``0.0`` -- the default -- is today's behaviour: every
             row weighs 1.
+        draft_bootstrap_beta: KOM-1357's (B', design §3.1 item 1). The
+            draft-row WDL-target bootstrap mix, forwarded to both
+            ``StepConfig`` builders. ``0.0`` -- the default -- is today's
+            behaviour exactly. ``0.8`` is B's pre-registered arm.
+        draft_value_weight: KOM-1357's other knob (B', design §3.1 item 1).
+            What a draft row's WDL loss is multiplied by, forwarded to both
+            ``StepConfig`` builders. ``1.0`` -- the default -- is today's
+            behaviour exactly. The pre-registered arms are ``4`` and ``8``.
 
     Raises:
         ValueError: On a non-positive count, a negative seed, an empty root, a
@@ -539,7 +550,8 @@ class CampaignConfig:
             ``window_floor`` that is negative or a ``bool``, or a
             ``mirror_augment_prob`` outside ``[0, 1]`` or a ``bool``, or a
             ``surprise_alpha`` that is not finite, outside ``[0, 10]`` or a
-            ``bool``.
+            ``bool``, or a ``draft_bootstrap_beta`` outside ``[0, 1]`` or a
+            ``draft_value_weight`` outside ``[1, 16]``.
     """
 
     iterations: int
@@ -576,6 +588,12 @@ class CampaignConfig:
     # well as in StepConfig, so a bad strength is refused before anything is
     # spawned.
     surprise_alpha: float = 0.0
+    # KOM-1357's (B', design §3.1 item 1), appended for the same reason
+    # `surprise_alpha` was: every existing positional construction stays
+    # valid. Validated here as well as in StepConfig, so an out-of-range arm
+    # is refused before anything is spawned.
+    draft_bootstrap_beta: float = 0.0
+    draft_value_weight: float = 1.0
 
     def __post_init__(self) -> None:
         """Reject a campaign that could not run, before it spawns anything."""
@@ -666,6 +684,19 @@ class CampaignConfig:
             raise ValueError(
                 f"surprise_alpha must be finite and in [0, 10], got "
                 f"{self.surprise_alpha!r}"
+            )
+        if not 0.0 <= self.draft_bootstrap_beta <= 1.0:
+            # Same `not <=` form as the other arms above: NaN is refused.
+            raise ValueError(
+                f"draft_bootstrap_beta must be in [0, 1], got "
+                f"{self.draft_bootstrap_beta!r}"
+            )
+        if not 1.0 <= self.draft_value_weight <= 16.0:
+            # `c` is a multiplier on a draft row's WDL loss, not a
+            # down-weight, so its floor is 1 rather than 0 (KOM-1357).
+            raise ValueError(
+                f"draft_value_weight must be in [1, 16], got "
+                f"{self.draft_value_weight!r}"
             )
 
 
@@ -3121,6 +3152,14 @@ def run_campaign(
     # now raises the ValueError (no work either way).
     campaign_batch_fit(campaign, selfplay, seam)
     campaign_lane_fit(campaign, selfplay)
+    if selfplay.draft_net is not None:
+        # KOM-1423: only run_bucket_campaign's supervisor serves a separate
+        # draft net (KOM-1410 S); refused before the root is touched.
+        raise ValueError(
+            f"run_campaign serves one net, but selfplay.draft_net is "
+            f"{selfplay.draft_net!r}: a separate draft net is served only by "
+            f"run_bucket_campaign"
+        )
     # Before anything is created or spawned: a root holding an unacked PAUSED
     # raises here, and a validated ACK is consumed, muted and archived here.
     # Reading the mute directory happens on *every* path out of this call,
@@ -3402,6 +3441,10 @@ def run_campaign(
                     mirror_augment_prob=campaign.mirror_augment_prob,
                     # KOM-1317: KataGo-style policy-surprise weighting strength.
                     surprise_alpha=campaign.surprise_alpha,
+                    # KOM-1357 (B'): the draft-row WDL-target bootstrap mix
+                    # and the draft-row WDL loss weight.
+                    draft_bootstrap_beta=campaign.draft_bootstrap_beta,
+                    draft_value_weight=campaign.draft_value_weight,
                 ),
             )
             if resume is not None:

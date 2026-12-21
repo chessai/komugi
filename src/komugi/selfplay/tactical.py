@@ -47,8 +47,9 @@ import numpy.typing as npt
 
 from komugi.engine.action_encoding import ACTION_SIZE, encode_cython_move
 from komugi.engine.cyboard import make_code
-from komugi.engine.cyengine import in_check
+from komugi.engine.cyengine import apply_move, in_check
 from komugi.engine.cymovegen import generate_all_moves
+from komugi.engine.rules import rules_int_for
 from komugi.search.state import SearchState
 from komugi.selfplay.adapter import GameState
 
@@ -186,6 +187,73 @@ class GameMarshalCaptureProvider:
         if slots[1] == 1:
             return 1
         return None
+
+    def drop_mate_verdict(
+        self, state: SearchState, action: int, node_budget: int
+    ) -> tuple[str, int]:
+        """Whether *action*, played from *state*, exposes the mover to a forced mate.
+
+        KOM-1355 Unit 3a decision 2. Imports ``komugi.search.tsume_check`` inside this
+        function body only (U10): the self-play worker, arena and engine server import
+        this module at load time, and must not pull in the tsume solver with it.
+        """
+        game_state = self._checked(state)
+        board = game_state.game._board  # noqa: SLF001
+        if int(board.draft_w) or int(board.draft_b):
+            return ("NO_MATE", 0)
+        rules = rules_int_for(game_state.game.rules)
+        record = None
+        for candidate in generate_all_moves(board, rules):
+            if int(encode_cython_move(candidate)) == action:
+                record = candidate
+                break
+        if record is None:
+            raise ValueError(
+                f"{self.provider_id}: action {action} is not a legal move of this state"
+            )
+        if game_state.game.terminal_after(action):
+            return ("NO_MATE", 0)
+        child = board.copy()
+        apply_move(child, record)
+        from komugi.search.tsume import _marshal_missing
+
+        if _marshal_missing(child):
+            return ("NO_MATE", 0)
+        if in_check(child, 1 - int(child.turn), rules):
+            return ("MATE", 0)
+        from komugi.search import tsume_check
+
+        result = tsume_check.verify_opponent_mate(
+            child, rules, node_budget, with_line=False
+        )
+        return (result.verdict, result.nodes)
+
+    def own_mate(
+        self, state: SearchState, node_budget: int
+    ) -> tuple[int | None, int]:
+        """Our own forced-mate witness at *state*, with its node cost.
+
+        KOM-1355 Unit 3a decision 2. Imports ``komugi.search.tsume_check`` inside this
+        function body only, for the same reason as :meth:`drop_mate_verdict`.
+        """
+        game_state = self._checked(state)
+        board = game_state.game._board  # noqa: SLF001
+        rules = rules_int_for(game_state.game.rules)
+        from komugi.search.tsume import _marshal_missing
+
+        if (
+            int(board.draft_w)
+            or int(board.draft_b)
+            or _marshal_missing(board)
+            or in_check(board, 1 - int(board.turn), rules)
+        ):
+            return (None, 0)
+        from komugi.search import tsume_check
+
+        witness, nodes = tsume_check.own_mate_witness(board, rules, node_budget)
+        if witness is not None and game_state.game.terminal_after(witness):
+            return (None, nodes)
+        return (witness, nodes)
 
     def _checked(self, state: SearchState) -> GameState:
         """Return *state* narrowed to :class:`GameState`, or raise ``TypeError``.

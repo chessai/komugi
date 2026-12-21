@@ -48,7 +48,9 @@ because CI has no GPU; the desktop run sets ``KOMUGI_CAMPAIGN_DEVICE=cuda``.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -58,7 +60,9 @@ import torch
 
 from komugi.engine.observation import observation_size
 from komugi.net import HeadsConfig, KomugiNet, NetConfig, TrunkConfig
+from komugi.selfplay.inference import DraftRoute
 from komugi.train.checkpoint import (
+    Checkpoint,
     load_checkpoint,
     load_checkpoint_file,
     require_matching_plane_count,
@@ -230,6 +234,109 @@ def _finish(net: KomugiNet) -> torch.nn.Module:
     if os.environ.get(DEVICE_ENV, "") == CUDA:
         net.to(CUDA)
     return net
+
+
+DRAFT_NET_KIND: Final[str] = "draft_net"
+"""The ``kind`` a separate draft net's checkpoint meta carries (KOM-1410 S).
+
+Whatever exports a draft net writes it: the file is a checkpoint from
+:func:`~komugi.train.checkpoint.save_checkpoint` whose meta has
+``kind="draft_net"`` and ``draft_seam``, the net's measured seam as a number.
+A main-net checkpoint handed to :func:`serving_draft_route` by mistake carries
+neither, and is refused.
+"""
+
+
+def _file_sha256(path: str) -> str:
+    """Return the hex sha256 of the bytes at `path`."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verified_draft_checkpoint(path: str, sha256: str, seam: float) -> Checkpoint:
+    """Return the draft-net checkpoint at `path`, or raise saying why it is not one.
+
+    Four checks, in this order, each a refusal (KOM-1423, KOM-1410 S):
+
+    1. the file's sha256 is `sha256` -- the config's pin, and the search
+       profile's record of which net was consulted
+       (:attr:`~komugi.campaign.search_profile.SearchProfile.draft_net_sha256`),
+       so a different file is a different search and never a silent
+       substitute;
+    2. it verifies as a checkpoint (:func:`load_checkpoint_file`);
+    3. its meta says ``kind`` :data:`DRAFT_NET_KIND`;
+    4. its meta ``draft_seam`` is `seam` exactly -- the seam is measured for
+       one net, and a config that pairs it with another is a typo.
+
+    Called by the campaign in its own process before anything is spawned, so a
+    bad pin fails loudly at launch, and again inside every server by
+    :func:`serving_draft_route`, which is the call that matters.
+
+    Raises:
+        ValueError: On a sha256, kind or seam mismatch.
+        FileNotFoundError: If `path` is missing or does not verify.
+    """
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"draft net {path!r} is not a file")
+    actual = _file_sha256(path)
+    if actual != sha256:
+        raise ValueError(
+            f"draft net {path!r} has sha256 {actual}, but the config pins "
+            f"{sha256}; refusing to serve a different net under the pinned "
+            f"digest"
+        )
+    checkpoint = load_checkpoint_file(Path(path))
+    if checkpoint is None:
+        raise FileNotFoundError(
+            f"draft net {path!r} does not verify as a checkpoint"
+        )
+    kind = checkpoint.meta.get("kind")
+    if kind != DRAFT_NET_KIND:
+        raise ValueError(
+            f"draft net {path!r} has meta kind {kind!r}, not "
+            f"{DRAFT_NET_KIND!r}: not a converted draft net"
+        )
+    recorded = checkpoint.meta.get("draft_seam")
+    if (
+        isinstance(recorded, bool)
+        or not isinstance(recorded, (int, float))
+        or not math.isfinite(recorded)
+        or float(recorded) != float(seam)
+    ):
+        raise ValueError(
+            f"draft net {path!r} records draft_seam {recorded!r}, but the "
+            f"config says {seam!r}"
+        )
+    return checkpoint
+
+
+def serving_draft_route(path: str, sha256: str, seam: float) -> DraftRoute:
+    """Build the separate draft net a self-play server routes draft rows to.
+
+    The ``draft_factory`` :class:`~komugi.selfplay.orchestrate.SelfPlaySupervisor`
+    hands each server (KOM-1423, KOM-1410 S), bound by the campaign as
+    ``functools.partial(serving_draft_route, path, sha256, seam)``. A partial
+    of a module-level function pickles by reference plus its arguments, so it
+    crosses ``spawn`` like :func:`serving_net` does; unlike the main net's
+    checkpoint, the draft net is fixed for the launch, so its path travels as
+    an argument rather than through the environment.
+
+    The checkpoint is checked by :func:`verified_draft_checkpoint`; the net is
+    the environment's shape (:func:`net_config`), in ``eval()`` mode, on the
+    :data:`DEVICE_ENV` device -- the same three steps :func:`serving_net`
+    applies to the main net.
+    """
+    checkpoint = verified_draft_checkpoint(path, sha256, seam)
+    net = KomugiNet(net_config())
+    require_matching_plane_count(checkpoint, net.config.trunk.in_planes)
+    net.load_state_dict(checkpoint.model_state)
+    net.eval()
+    if os.environ.get(DEVICE_ENV, "") == CUDA:
+        net.to(CUDA)
+    return DraftRoute(net=net, seam=float(seam))
 
 
 class Publisher(Protocol):
