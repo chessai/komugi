@@ -60,8 +60,8 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - name: ci/check.sh
         env:
-          # Leaves out the one timing_sensitive test (pyproject.toml): a wall-time ratio of four spawned workers
-          # plus a server, which a 4-vCPU runner cannot hold steady. It still runs in every local check.sh.
+          # Leaves out the timing_sensitive tests (pyproject.toml): they depend on wall time, which a shared
+          # 4-vCPU runner cannot hold steady. They still run in every local check.sh.
           KOMUGI_SKIP_TIMING: '1'
         run: nix develop .#test -c bash ci/check.sh
 

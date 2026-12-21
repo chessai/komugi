@@ -681,3 +681,172 @@ def test_pre_check_uses_legacy_reach() -> None:
     expected = _unshortened(state, mask)
     assert expected, "fixture rot: no LEGACY marshal capture"
     assert GameMarshalCaptureProvider().candidate_actions(state, mask) == expected
+
+
+# ---------------------------------------------------------------------------
+# U10 -- KOM-1355 Unit 3a: drop_mate_verdict / own_mate (decision 2), and the
+# import boundary (decision 2 preface: tsume_check is never a module-level import
+# of this file).
+# ---------------------------------------------------------------------------
+
+import subprocess  # noqa: E402
+
+#: Unit 3a FEN list.
+R_MOTIF_FEN: Final[str] = "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/3F5/9/9/m8 -/d1 w 3 - 40"
+F_MOTIF_FEN: Final[str] = "7|G:D|M/7|G:D|1/8W/6|d:g|2/9/9/9/9/m8 -/d1 b 3 - 40"
+CAP_FEN: Final[str] = "9/9/9/9/4m4/4G4/9/9/8M -/- w 3 - 40"
+#: KOM-1388 F1 fixture: the fourfold-repetition line of docs/reviews/kom1370-impl-review.md.
+F9: Final[str] = "8M/9/9/9/4|d:a|4/9/2|D:D:D|6/3m1I3/1d7 J1/- w 3 - 40"
+
+
+def _root_state(fen: str, rules: RulesProfile) -> GameState:
+    """Unit 3a's shared state helper: a root :class:`GameState` on *fen*."""
+    return GameState(
+        Game(board_from_fen(fen), rules=rules), 0.0, min_placements=10, is_root=True
+    )
+
+
+def test_import_does_not_load_tsume_check() -> None:
+    """Decision 2 preface (U10): importing this module never pulls in the tsume solver."""
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import komugi.selfplay.tactical; "
+            "print('komugi.search.tsume_check' in sys.modules)",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert completed.stdout.strip() == "False", completed.stdout + completed.stderr
+
+
+def test_drop_mate_verdict_guards() -> None:
+    """Decision 2's guard order: self-exposure, a decisive capture, and the draft."""
+    provider = GameMarshalCaptureProvider()
+
+    assert provider.drop_mate_verdict(
+        _root_state(R_MOTIF_FEN, RulesProfile.LEGACY), 665, 500
+    ) == ("MATE", 0)
+    assert provider.drop_mate_verdict(
+        _root_state(CAP_FEN, RulesProfile.LIGUNGI), 4009, 500
+    ) == ("NO_MATE", 0)
+    with pytest.raises(ValueError):
+        provider.drop_mate_verdict(_root_state(CAP_FEN, RulesProfile.LIGUNGI), 0, 500)
+
+    draft_state = GameState(
+        Game(board_from_fen(ADVANCED_POSITION), rules=RulesProfile.LIGUNGI),
+        0.0,
+        min_placements=10,
+        is_root=True,
+    )
+    assert provider.drop_mate_verdict(draft_state, 0, 500) == ("NO_MATE", 0)
+
+
+def test_own_mate_witness_and_guards() -> None:
+    """Decision 2's ``own_mate``: the witness pair, and its three no-op guards."""
+    provider = GameMarshalCaptureProvider()
+
+    assert provider.own_mate(_root_state(F_MOTIF_FEN, RulesProfile.LIGUNGI), 500) == (
+        34280,
+        13,
+    )
+    assert provider.own_mate(_root_state(F_MOTIF_FEN, RulesProfile.LEGACY), 500) == (
+        34280,
+        13,
+    )
+    assert provider.own_mate(_root_state(CAP_FEN, RulesProfile.LIGUNGI), 500) == (
+        None,
+        0,
+    )
+
+    draft_state = GameState(
+        Game(board_from_fen(ADVANCED_POSITION), rules=RulesProfile.LIGUNGI),
+        0.0,
+        min_placements=10,
+        is_root=True,
+    )
+    assert provider.own_mate(draft_state, 500) == (None, 0)
+
+
+# ---------------------------------------------------------------------------
+# KOM-1388: review follow-ups on KOM-1370 -- terminal-child guards (F1/F1b)
+# and the guard fixtures the mutants of docs/reviews/kom1370-impl-review.md
+# found unpinned (F2).
+# ---------------------------------------------------------------------------
+
+
+def test_drop_mate_verdict_terminal_child_is_no_mate() -> None:
+    """F1: a move that ends the game (fourfold repetition) is never MATE."""
+    provider = GameMarshalCaptureProvider()
+    g = Game(board_from_fen(F9), rules=RulesProfile.LIGUNGI)
+    for action in [655, 5421, 575, 6141, 655, 5421, 575, 6141, 655, 5421, 575]:
+        g.play_action(action)
+    s = GameState(g, 0.0, min_placements=10, is_root=True)
+
+    assert g.terminal_after(6141) is True
+    fen_before = board_to_fen(g._board)  # noqa: SLF001
+    assert provider.drop_mate_verdict(s, 6141, 500) == ("NO_MATE", 0)
+    assert board_to_fen(g._board) == fen_before  # noqa: SLF001
+
+
+def test_own_mate_terminal_witness_does_not_fire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1b: a D4 witness that would end the game is withheld, not returned."""
+    provider = GameMarshalCaptureProvider()
+    state = _root_state(F_MOTIF_FEN, RulesProfile.LIGUNGI)
+
+    assert provider.own_mate(state, 500) == (34280, 13)
+
+    def fake_terminal_after(action: int) -> bool:
+        return action == 34280
+
+    monkeypatch.setattr(state.game, "terminal_after", fake_terminal_after)
+    assert provider.own_mate(state, 500) == (None, 13)
+
+
+def test_drop_mate_verdict_guard_fixtures() -> None:
+    """F2: M3 (G3/G4 order) and M6 (G4's in_check must use the profile)."""
+    provider = GameMarshalCaptureProvider()
+
+    m3_fen = "9/9/9/9/4m4/4G4/9/9/g7M -/- w 3 - 40"
+    assert provider.drop_mate_verdict(
+        _root_state(m3_fen, RulesProfile.LIGUNGI), 4009, 500
+    ) == ("NO_MATE", 0)
+
+    m6_fen = "2m6/9/2|d:d:d|6/9/4|D:A|4/9/9/9/8M -/- b 3 - 39"
+    assert provider.drop_mate_verdict(
+        _root_state(m6_fen, RulesProfile.LIGUNGI), 173, 500
+    ) == ("NO_MATE", 1)
+
+
+def test_own_mate_guard_fixtures() -> None:
+    """F2: M1 (marshal-missing guard), M2 (draft guard), M7 (in_check profile)."""
+    provider = GameMarshalCaptureProvider()
+
+    m1_fen = "9/9/9/9/4G4/9/9/9/8M -/- b 3 - 41"
+    assert provider.own_mate(_root_state(m1_fen, RulesProfile.LIGUNGI), 500) == (
+        None,
+        0,
+    )
+
+    m2_fen = (
+        "m8/9/9/9/9/9/M8/9/9 "
+        "G1I1J2W2N3R2S2F2D4C1A2K1T1/g1i1j2w2n3r2s2f2d4c1a2k1t1 w 3 wb 2"
+    )
+    assert provider.own_mate(_root_state(m2_fen, RulesProfile.LIGUNGI), 500) == (
+        None,
+        0,
+    )
+
+    w6_fen = "9/2m6/2|d:d:d|6/9/4|D:A|4/9/9/9/8M -/- w 3 - 40"
+    assert provider.own_mate(_root_state(w6_fen, RulesProfile.LIGUNGI), 500) == (
+        None,
+        1,
+    )
+    assert provider.own_mate(_root_state(w6_fen, RulesProfile.LEGACY), 500) == (
+        None,
+        0,
+    )
