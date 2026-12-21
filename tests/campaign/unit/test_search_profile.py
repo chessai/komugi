@@ -725,6 +725,10 @@ _SCHEMA_3_KEYS: tuple[str, ...] = ("engine_rules",)
 """What schema 3 added (KOM-1130) -- and therefore what a schema-1 or
 schema-2 line does not have."""
 
+_SCHEMA_4_KEYS: tuple[str, ...] = ("draft_net_sha256", "draft_seam")
+"""What schema 4 added (KOM-1420) -- and therefore what a line from any
+earlier schema does not have."""
+
 
 def _schema_1_line(profile: SearchProfile) -> str:
     """Render `profile` the way the build that wrote schema 1 would have.
@@ -732,11 +736,11 @@ def _schema_1_line(profile: SearchProfile) -> str:
     Derived from a real profile rather than typed out: a literal would pin one
     author's memory of the schema-1 key set, and would keep passing after a
     field was added to the middle of the record. Taking today's object and
-    removing exactly the keys schema 2 AND schema 3 introduced is the
-    migration stated as data -- a schema-1 line predates both.
+    removing exactly the keys schemas 2, 3 AND 4 introduced is the
+    migration stated as data -- a schema-1 line predates all three.
     """
     payload = dataclasses.asdict(profile)
-    for key in (*_SCHEMA_2_KEYS, *_SCHEMA_3_KEYS):
+    for key in (*_SCHEMA_2_KEYS, *_SCHEMA_3_KEYS, *_SCHEMA_4_KEYS):
         del payload[key]
     payload["schema"] = 1
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))

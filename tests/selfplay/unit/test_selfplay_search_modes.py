@@ -410,7 +410,7 @@ def test_a_current_payload_restores_the_modes_it_carries(discovery_mode: str) ->
         min_placements_max=0,
     )
     payload = _config_getstate(source)
-    assert len(payload) == 40, "the transport's current shape is the field count"
+    assert len(payload) == 45, "the transport's current shape is the field count"
 
     config = SelfPlayConfig.__new__(SelfPlayConfig)
     config.__setstate__(payload)
@@ -457,7 +457,7 @@ def test_a_payload_of_an_unknown_length_is_refused(state: tuple[object, ...]) ->
     config = SelfPlayConfig.__new__(SelfPlayConfig)
     with pytest.raises(
         ValueError,
-        match=r"40 field values \(or the legacy 39, 34, 29, 28, 27, 25, 21 or 19\), got \d+",
+        match=r"45 field values \(or the legacy 42, 41, 40, 39, 34, 29, 28, 27, 25, 21 or 19\), got \d+",
     ):
         config.__setstate__(state)
 

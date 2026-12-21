@@ -295,7 +295,7 @@ def test_pickle_arms_carry_early_finish_prob() -> None:
     assert pickle.loads(pickle.dumps(source)) == source
 
     payload = _config_getstate(source)
-    assert len(payload) == 40
+    assert len(payload) == 45
     restored = SelfPlayConfig.__new__(SelfPlayConfig)
     restored.__setstate__(payload)
     assert restored == source
@@ -312,7 +312,7 @@ def test_pickle_arms_carry_early_finish_prob() -> None:
     bad = SelfPlayConfig.__new__(SelfPlayConfig)
     with pytest.raises(
         ValueError,
-        match=r"expects 40 field values \(or the legacy 39, 34, 29, 28, 27, 25, 21 or "
-        r"19\), got 26",
+        match=r"expects 45 field values \(or the legacy 42, 41, 40, 39, 34, 29, 28, 27, "
+        r"25, 21 or 19\), got 26",
     ):
         bad.__setstate__(payload[:26])

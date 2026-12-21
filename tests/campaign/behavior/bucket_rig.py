@@ -121,6 +121,8 @@ class FakeSupervisor:
             ``SupervisorStatus.fatal`` and ends the run (``running=False``),
             mirroring the real supervisor's one-shot fatal latch (review R1:
             once fatal is set, it stays set).
+        draft_factory: The real supervisor's keyword (KOM-1423): recorded as
+            :attr:`draft_factory`, never called -- this fake spawns no server.
 
     The contract leaves the knobs' exact shapes open; shard-indexed knobs as
     ``frozenset[int]`` and the one bucket-indexed knob (`hold_partial`) as
@@ -149,8 +151,10 @@ class FakeSupervisor:
         refuse: frozenset[int] = frozenset(),
         hold_partial: frozenset[int] = frozenset(),
         fatal_when: FatalWhen | None = None,
+        draft_factory: Any = None,
     ) -> None:
         """Validate nothing a real construction would reject; build the net once."""
+        self.draft_factory = draft_factory
         self.config = config
         self.selfplay = selfplay
         self.inference = inference

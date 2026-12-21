@@ -413,4 +413,5 @@ def test_legacy_revalidation_of_a_legacy_valid_file_keeps_every_entry(
         "illegal:betrayal": 0,
         "illegal:other": 0,
         "terminal": 0,
+        "cut_in_draft": 0,
     }

@@ -136,7 +136,7 @@ def test_server_survives_a_sigkilled_worker() -> None:
         go_event = rig.CTX.Event()
         warm = rig.CTX.Queue()
         errors = rig.CTX.Queue()
-        dones = rig.CTX.Queue()
+        dones = rig.queue()
 
         server = rig.spawn(
             rig.server_main,
@@ -185,7 +185,7 @@ def test_server_survives_a_sigkilled_worker() -> None:
             victim_exit = victim.exitcode
             go_event.set()
 
-            failures = rig.join_all(survivors, rig.SPAWN_WALL_S, errors)
+            failures = rig.join_all(survivors, rig.SPAWN_WALL_S, errors, results=[dones])
             # collect, not drain: a process is joinable the instant its queue
             # feeder has flushed, which is not quite the instant the reader can
             # see the bytes.  The wall only costs anything when a report is

@@ -41,16 +41,36 @@ from komugi.train.step import TOTAL_KEY
 _BOUNDARY_STEPS = 8
 
 _RUN_CAMPAIGN_SHA256 = (
-    "2c79bec2b6f3f350d73f99433a6bf2e9aa37bfb439aa34997a3b344b9b0e0db4"
+    "1220289119337a1e1bb0237c329080c206ad79d70fb91f65ae74404e2a6feb42"
 )
-"""sha256 of ``inspect.getsource(run_campaign)``.
+"""sha256 of ``inspect.getsource(run_campaign)`` with the KOM-1423 block below
+removed.
 
+Re-pinned by KOM-1357 (StepConfig gained draft_bootstrap_beta and
+draft_value_weight from the campaign).
 Re-pinned by KOM-1317 (StepConfig gained surprise_alpha from the campaign).
 Re-pinned by KOM-1310 (StepConfig gained mirror_augment_prob); first pinned
 at 06d17c68 by U4b.
 
 U4b's contract (docs/design/kom1240-u4-u6-contracts.md §3.4) pins this so no
 unit, including this one, can edit ``run_campaign`` while adding the hook.
+"""
+
+# KOM-1423: the one block run_campaign has gained since the U4b baseline. The
+# pin removes exactly this block and checks the rest is still the baseline, so
+# any other edit to run_campaign still fails it; it also pins the block's place,
+# right after campaign_lane_fit and before apply_startup_state can archive or
+# consume a PAUSED/ACK (KOM-1427, KOM-1423 review finding 4).
+_KOM1423_AFTER = "    campaign_lane_fit(campaign, selfplay)\n"
+_KOM1423_DRAFT_NET_REFUSAL = """\
+    if selfplay.draft_net is not None:
+        # KOM-1423: only run_bucket_campaign's supervisor serves a separate
+        # draft net (KOM-1410 S); refused before the root is touched.
+        raise ValueError(
+            f"run_campaign serves one net, but selfplay.draft_net is "
+            f"{selfplay.draft_net!r}: a separate draft net is served only by "
+            f"run_bucket_campaign"
+        )
 """
 
 
@@ -423,6 +443,9 @@ def test_run_campaign_never_passes_boundary_hooks() -> None:
 
 
 def test_run_campaign_source_is_unchanged() -> None:
-    """``run_campaign``'s source is byte-identical to the pinned U4b baseline."""
+    """``run_campaign``'s source is the pinned U4b baseline plus exactly the KOM-1423 draft-net refusal."""
     source = inspect.getsource(campaign_loop.run_campaign)
-    assert hashlib.sha256(source.encode()).hexdigest() == _RUN_CAMPAIGN_SHA256
+    assert source.count(_KOM1423_DRAFT_NET_REFUSAL) == 1
+    assert source.count(_KOM1423_AFTER + _KOM1423_DRAFT_NET_REFUSAL) == 1
+    baseline = source.replace(_KOM1423_DRAFT_NET_REFUSAL, "")
+    assert hashlib.sha256(baseline.encode()).hexdigest() == _RUN_CAMPAIGN_SHA256

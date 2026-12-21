@@ -1160,15 +1160,22 @@ def test_the_restated_draft_threshold_still_equals_the_seed_disciplines() -> Non
     assert _SEED_MAX_DRAFT_THRESHOLD == _MAX_DRAFT_THRESHOLD
 
 
-def test_a_cut_that_could_land_mid_draft_is_refused(
+def test_a_cut_below_min_cut_is_now_accepted_at_load(
     tmp_path: Path, prefix_line: tuple[int, ...]
 ) -> None:
-    """(xv)/F10: ``cut_min >= 52``, so no cut lands inside a draft.
+    """(xv)/F10, superseded by design review T14 (change C1): the loader's
+    floor is now :data:`~komugi.selfplay.seed_openings.MIN_DRAFT_CUT` (2), not
+    :data:`MIN_CUT` (52) -- a block-C id can place and finish a draft in one
+    action, so a cut this early is not necessarily mid-draft.
 
-    A full draft is one hand per side plus each side's 終. Below that a cut can
-    land mid-draft, where the prefix plies obeyed the *source* run's DRAFTMIN
-    thresholds while this game's drawn ``(N_w, N_b)`` bind only the searched
-    ones -- a threshold that is silently vacuous rather than applied.
+    Whether a cut at or above :data:`MIN_DRAFT_CUT` lands past both drafts
+    *for this entry* is a per-game question the loader cannot answer from the
+    band alone; it is answered by replaying, in
+    :func:`~komugi.selfplay.seed_openings.revalidate_seed_entries`
+    (``tests/selfplay/unit/test_seed_draft_end_cut.py``'s
+    ``test_cut_29_dropped``/``test_cut_28_dropped`` cover the mid-draft case,
+    and ``test_loader_floor`` covers the loader's own floor at
+    :data:`MIN_DRAFT_CUT`).
     """
     assert MIN_CUT == 52
     assert MIN_CUT == 2 * _SEED_MAX_DRAFT_THRESHOLD + 2
@@ -1176,11 +1183,9 @@ def test_a_cut_that_could_land_mid_draft_is_refused(
         tmp_path / "seeds.json",
         seed_entries(prefix_line, cut_min=MIN_CUT - 1, cut_max=_BAND_CUT),
     )
-    with pytest.raises(ValueError) as raised:
-        load_seed_openings(path)
-    message = str(raised.value)
-    assert str(MIN_CUT - 1) in message
-    assert str(MIN_CUT) in message
+    entries, _sha = load_seed_openings(path)
+    assert len(entries) == MIN_SEED_ENTRIES
+    assert entries[0].cut_min == MIN_CUT - 1
 
 
 def test_a_cut_at_the_end_of_the_action_list_is_refused_at_load(
