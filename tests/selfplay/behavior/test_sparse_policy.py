@@ -239,8 +239,9 @@ def _answer_worker_main(
             moves_left.append(
                 np.asarray(response.moves_left, dtype=np.float32).reshape(-1)
             )
-        # Stacked, not per-row: one ~16 KB message per worker stays well inside
-        # the queue's pipe buffer, where a few hundred pickled arrays would not.
+        # Stacked, not per-row: one ~16 KB message per worker, not a few hundred
+        # pickled arrays. It is larger than the queue's one-page pipe
+        # (rig.queue), so the test joins with results=[answers].
         answers.put(
             (
                 worker_id,
@@ -264,7 +265,7 @@ def _run_corpus(
         stop_event = rig.CTX.Event()
         barrier = rig.CTX.Barrier(_CORPUS_WORKERS)
         errors = rig.CTX.Queue()
-        answers = rig.CTX.Queue()
+        answers = rig.queue()
 
         server = rig.spawn(
             rig.server_main,
@@ -289,7 +290,7 @@ def _run_corpus(
             for handle in handles
         ]
 
-        failures.extend(rig.join_all(workers, rig.SPAWN_WALL_S, errors))
+        failures.extend(rig.join_all(workers, rig.SPAWN_WALL_S, errors, results=[answers]))
         # collect rather than drain: joinable and readable are not the same
         # instant for a queue the child wrote to just before exiting.
         collected = rig.collect(answers, _CORPUS_WORKERS, rig.JOIN_GRACE_S)
@@ -499,7 +500,7 @@ def _run_mismatch(
     failures: list[str] = []
     with rig.slots(server_config, [0]) as handles:
         stop_event = rig.CTX.Event()
-        reports = rig.CTX.Queue()
+        reports = rig.queue()
 
         server = rig.spawn(
             rig.server_main,
@@ -517,7 +518,7 @@ def _run_mismatch(
             name="mismatch-client",
         )
 
-        failures.extend(rig.join_all([worker], rig.SPAWN_WALL_S))
+        failures.extend(rig.join_all([worker], rig.SPAWN_WALL_S, results=[reports]))
         collected = rig.collect(reports, 2, rig.JOIN_GRACE_S)
         if not server.is_alive():
             failures.append(
@@ -757,7 +758,7 @@ def test_sparse_soak_under_real_batching() -> None:
         stop_event = rig.CTX.Event()
         barrier = rig.CTX.Barrier(_SOAK_WORKERS)
         errors = rig.CTX.Queue()
-        dones = rig.CTX.Queue()
+        dones = rig.queue()
 
         server = rig.spawn(
             rig.server_main,
@@ -780,7 +781,7 @@ def test_sparse_soak_under_real_batching() -> None:
             for handle in handles
         ]
 
-        failures = rig.join_all(workers, rig.SPAWN_WALL_S, errors)
+        failures = rig.join_all(workers, rig.SPAWN_WALL_S, errors, results=[dones])
         reported = dict(rig.collect(dones, _SOAK_WORKERS, rig.JOIN_GRACE_S))
         server_alive = server.is_alive()
         # Every worker has exited, so nothing is writing these segments; the
@@ -883,7 +884,7 @@ def test_sparse_edges_k_one_and_k_action_size() -> None:
 
     with rig.slots(config, [0]) as handles:
         stop_event = rig.CTX.Event()
-        reports = rig.CTX.Queue()
+        reports = rig.queue()
 
         server = rig.spawn(
             rig.server_main,
@@ -897,7 +898,7 @@ def test_sparse_edges_k_one_and_k_action_size() -> None:
             _edge_worker_main, config, handles[0], reports, name="sparse-edge-client"
         )
 
-        failures = rig.join_all([worker], rig.SPAWN_WALL_S)
+        failures = rig.join_all([worker], rig.SPAWN_WALL_S, results=[reports])
         collected = rig.collect(reports, len(cases), rig.JOIN_GRACE_S)
         if not server.is_alive():
             failures.append("the server died before the edge cases were answered")

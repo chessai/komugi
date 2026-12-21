@@ -193,7 +193,7 @@ def test_concurrent_soak_answers_every_request_exactly_once() -> None:
         stop_event = rig.CTX.Event()
         barrier = rig.CTX.Barrier(_SOAK_WORKERS)
         errors = rig.CTX.Queue()
-        dones = rig.CTX.Queue()
+        dones = rig.queue()
 
         server = rig.spawn(
             rig.server_main,
@@ -216,7 +216,7 @@ def test_concurrent_soak_answers_every_request_exactly_once() -> None:
             for handle in handles
         ]
 
-        failures = rig.join_all(workers, rig.SPAWN_WALL_S, errors)
+        failures = rig.join_all(workers, rig.SPAWN_WALL_S, errors, results=[dones])
         # collect rather than drain: joinable and readable are not the same
         # instant for a queue the child wrote to just before exiting.
         reported = dict(rig.collect(dones, _SOAK_WORKERS, rig.JOIN_GRACE_S))
@@ -384,7 +384,7 @@ def test_stop_mid_submit_drains() -> None:
         stop_event = rig.CTX.Event()
         ready = rig.CTX.Queue()
         errors = rig.CTX.Queue()
-        dones = rig.CTX.Queue()
+        dones = rig.queue()
 
         server = rig.spawn(
             rig.server_main,
@@ -423,7 +423,7 @@ def test_stop_mid_submit_drains() -> None:
 
             stopped_at = time.monotonic()
             stop_event.set()
-            failures = rig.join_all(workers, _DRAIN_JOIN_WALL_S, errors)
+            failures = rig.join_all(workers, _DRAIN_JOIN_WALL_S, errors, results=[dones])
             drain_wall = time.monotonic() - stopped_at
             reported = dict(rig.collect(dones, _DRAIN_WORKERS, rig.JOIN_GRACE_S))
         finally:
@@ -551,9 +551,9 @@ def _corpus_worker_main(
             moves_left.append(
                 np.asarray(response.moves_left, dtype=np.float32).reshape(-1)
             )
-        # Stacked, not per-row: one small message per worker keeps this well
-        # inside the queue's pipe buffer, where a few hundred pickled arrays
-        # would not be.
+        # Stacked, not per-row: one ~22 KB message per worker, not a few
+        # hundred pickled arrays. It is larger than the queue's one-page pipe
+        # (rig.queue), so the test joins with results=[answers].
         answers.put(
             (
                 worker_id,
@@ -600,7 +600,7 @@ def test_pipelined_matches_serial_corpus() -> None:
         stop_event = rig.CTX.Event()
         barrier = rig.CTX.Barrier(_CORPUS_WORKERS)
         errors = rig.CTX.Queue()
-        answers = rig.CTX.Queue()
+        answers = rig.queue()
 
         server = rig.spawn(
             rig.server_main,
@@ -625,10 +625,10 @@ def test_pipelined_matches_serial_corpus() -> None:
             for handle in handles
         ]
 
-        failures = rig.join_all(workers, rig.SPAWN_WALL_S, errors)
-        # Joinable before readable, as everywhere else in this suite; the
-        # stacked per-worker message is ~22 KB, comfortably inside the queue's
-        # pipe buffer, so no child blocks at exit waiting for a reader.
+        failures = rig.join_all(workers, rig.SPAWN_WALL_S, errors, results=[answers])
+        # Joined before read, as everywhere else in this suite: join_all drains
+        # `answers` while it waits, because a ~22 KB message does not fit the
+        # one-page pipe and its sender cannot exit until it is read (KOM-1422).
         collected = rig.collect(answers, _CORPUS_WORKERS, rig.JOIN_GRACE_S)
         server_alive = server.is_alive()
         failures.extend(rig.stop_server(server, stop_event))
@@ -757,7 +757,7 @@ def _timed_run(server_target: Any, config: Any) -> tuple[float, list[str]]:
         stop_event = rig.CTX.Event()
         barrier = rig.CTX.Barrier(_TIMED_WORKERS)
         errors = rig.CTX.Queue()
-        dones = rig.CTX.Queue()
+        dones = rig.queue()
 
         server = rig.spawn(
             server_target,
@@ -780,7 +780,7 @@ def _timed_run(server_target: Any, config: Any) -> tuple[float, list[str]]:
             for handle in handles
         ]
 
-        failures.extend(rig.join_all(workers, rig.SPAWN_WALL_S, errors))
+        failures.extend(rig.join_all(workers, rig.SPAWN_WALL_S, errors, results=[dones]))
         reported = rig.collect(dones, _TIMED_WORKERS, rig.JOIN_GRACE_S)
         if not server.is_alive():
             failures.append("the server died before the workload finished")
