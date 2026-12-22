@@ -665,7 +665,7 @@ interface InTreeMateEngineOption {
   budget: number;
   wasm?: WebAssembly.Module | undefined;
   solver?: (() => MateSolver) | undefined;
-  // The experiment's audits only (intree_mate.ts's InTreeMateEvent).
+  // For tests and audits only (intree_mate.ts's InTreeMateEvent).
   observe?: ((event: InTreeMateEvent) => void) | undefined;
   // The root own-mate tier's switch (InTreeMateOptions.rootOwnMate).
   rootOwnMate?: boolean;

@@ -490,7 +490,7 @@ function legalRecords(node: Board, config: RulesConfig): MoveRecord[] {
   });
 }
 
-// KOM-1448 (experiment, R4): the ids of legalRecords' moves -- under a
+// KOM-1448 (R4): the ids of legalRecords' moves -- under a
 // profile without the filter, every legal move not in this set leaves the
 // mover's marshal capturable.
 export function nonExposingMoveIds(node: Board, config: RulesConfig): Set<number> {

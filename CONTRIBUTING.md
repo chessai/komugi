@@ -43,7 +43,12 @@ npm run test:pack        # checks what actually ships in the published tarball
 ```
 
 `npm test` skips the handful of suites backed by a real ONNX model, since
-no model is committed to the package.
+no model is committed to the package. One of its tests runs nearly the whole
+suite again, without Python, and fails if that takes more than 600 s. On a
+small or busy machine that is too short: set `KOM_NO_PYTHON_TIMEOUT_MS` to a
+longer time in milliseconds, as in
+`KOM_NO_PYTHON_TIMEOUT_MS=1800000 npm test` (30 minutes, what
+`ci/release/engine.sh` sets by itself).
 
 ## Continuous integration
 

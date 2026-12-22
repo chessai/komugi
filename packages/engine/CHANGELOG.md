@@ -41,6 +41,11 @@ Upgrade the page and the worker together, as always.
   - Each move had the time the engine without the check takes for about 400 simulations, so this is the strength
     near 400 simulations per move, the `focused` level's number. Each match ran until a sequential test accepted a gain,
     under the `komugi` and `ligungi` rules, with pondering off; the WebGPU one in headless Chromium, the other in Node.
+  - Every match game began after a draft played at random, the same for both colours: each draft was used for two games,
+    with the engines changing sides. The engine's own drafting is therefore not part of the result. The gain in a normal
+    game was not measured and may be smaller.
+  - A match that stops when it accepts a gain tends to overstate its size. Read the figures as evidence that the check
+    helps, not as its exact worth.
   - `casual` (100 simulations), `sharp` (800) and `awakened` (1,600) use the check on the same backends, but nothing
     was measured for them.
   - The matches were played without the search for our own five-ply mate that now runs before the playouts.
@@ -52,10 +57,14 @@ Upgrade the page and the worker together, as always.
 - **Cost.**
   - The solver adds about 185 KB (67 KB gzipped) to the worker bundle of a host that registers it, and nothing to the
     bundle of one that does not.
+  - The search code that uses it makes every worker bundle about 14 KB larger, minified (4.6 KB gzipped), with the
+    solver registered or not.
   - Under a Content Security Policy the solver needs `'wasm-unsafe-eval'` in the worker's `script-src`, as
     onnxruntime-web already does.
   - The check makes a playout a little slower, so a search that runs into its time cap completes fewer of them. See
     "What `capMs` bounds" in the README.
+  - The look for the engine's own mate also runs in a ponder search. It cannot be interrupted there, so a move request
+    that arrives during it waits until it ends.
 - **Reply and types.** A reply whose search ran the check has `stats.inTreeMate`. Its counts are for diagnosis, and its
   fields may change in any minor release. New exports: `IN_TREE_MATE_BACKENDS`, `inTreeMateAutoOn`, and the types
   `InTreeMateMode`, `InTreeMateBackends` and `InTreeMateStats`. A host's test that compares `resolveLevel()`'s result

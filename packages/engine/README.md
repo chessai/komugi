@@ -47,7 +47,9 @@ default from those versions. CI tests Node 22 and 24.
 - **`@komugi-ai/engine/mate`** — the solver of the mate check (see "Mate
   check"), its WebAssembly included: about 185 KB of script. Call its
   `registerMateSolver()` in your worker file. No other entry imports it, so
-  a bundle without this import does not carry the solver.
+  a bundle without this import does not carry the solver. The search code
+  that uses it is in every worker bundle: about 14 KB minified, 4.6 KB
+  gzipped.
 
 A rules-only import, with no worker and no model:
 
@@ -358,16 +360,18 @@ result early and can watch it while it runs.
 - **`onProgress`** (a `KomugiClient` constructor option) is called with
   each progress event while an opted-in search runs: `playouts`
   (cumulative, strictly increasing), `bestSan`/`bestAction` (the search's
-  current pick), `rootWdl`, `pv`, and, when the request's `topN > 0`,
-  `topMoves`.
+  current pick), `rootWdl`, `pv` (the expected line, starting with that
+  pick), and, when the request's `topN > 0`, `topMoves`.
 - **`topN`** (on a play or an `analyze()` request) ranks the root's moves
   the way the engine itself chooses between them, without the post-search
   checks: when `stats.tactical.overridden` is set or
   `stats.tactical.dropMateRefuted` is not empty, the move played can be
   another one. So it can, rarely, when the mate check has proven a move at the
-  root won or lost. A win found before the search is listed first. The reply's (and any progress event's) `topMoves`
-  holds up to `topN` entries, each with `action`, `san`, `descriptor`,
-  `visits`, `wdlMean`, `prior`, `lcbEligible`, and `lcbScore`.
+  root won or lost; a progress event's `bestSan` can then differ from its
+  first `topMoves` entry as well. A win found before the search is listed
+  first. The reply's (and any progress event's) `topMoves` holds up to
+  `topN` entries, each with `action`, `san`, `descriptor`, `visits`,
+  `wdlMean`, `prior`, `lcbEligible`, and `lcbScore`.
 - **`stop()`** means *abandon*: it settles the pending play or analysis
   `{ status: 'stopped' }` immediately and never hands back a move, and it
   ends the worker's pondering. If the search has already reached the worker,
@@ -618,7 +622,9 @@ round-trip time of a reply. A reply's wall time can exceed `capMs` by:
   playout. It takes up to 2,000 solver nodes and, only when those prove a mate,
   one or two searches for its first move, of up to 1,000 and 6,000 nodes, in
   TypeScript. The cap is checked before it starts and between those two
-  searches. When it finds the move, there are no playouts.
+  searches. When it finds the move, there are no playouts. A ponder search
+  looks for such a mate too and cannot be interrupted while it does, so a
+  request that arrives then waits until the look ends.
 - *after the last check:* the post-search refutation survey, then move
   notation and predicted-reply bookkeeping. The survey (can any reply
   capture the Marshal?) always finishes checking the move the search will
@@ -699,10 +705,14 @@ diagnosis, and its fields may change in any minor release.
 
 Strength was measured near 400 simulations per move, `focused`'s number, on WebGPU
 and on one-thread wasm: the check gained in both matches (the CHANGELOG has the
-figures). It was not measured at `casual`, `sharp` or `awakened`, nor on
-multi-threaded wasm. The check misses mates that need a quiet move or more than
-five plies, and positions the search does not reach, so the engine can still be
-mated.
+figures). Every match game began after a draft played at random, the same for both
+colours, so the engine's own drafting is not part of the result; the gain in a
+normal game was not measured and may be smaller. Each match stopped when it
+accepted a gain, and such a match tends to overstate the gain's size. Nothing was
+measured at `casual`, `sharp` or `awakened`, nor on multi-threaded wasm.
+
+The check misses mates that need a quiet move or more than five plies, and
+positions the search does not reach, so the engine can still be mated.
 
 ## Failure codes
 
@@ -828,7 +838,8 @@ while the client's `init` is pending, that `init` fails too.
 
 - Requires Node 22.18 or later, or 23.6 or later (for native TypeScript
   type stripping).
-- `npm test` runs the suite.
+- `npm test` runs the suite. On a small or busy machine set
+  `KOM_NO_PYTHON_TIMEOUT_MS` (see "Tests" below).
 - `npm run build` emits the `dist/` directory published to npm.
 - Some suites are fixture-backed and need fixture files exported by the
   Komugi repository's own Python tooling; they are not required to build
@@ -849,7 +860,10 @@ model is committed to this package.
   with `tsc`: they use `KOM_TSC` (set by `nix develop .#ci`, not `.#test`),
   else `typescript` installed under `node_modules`, else a `tsc` on `PATH`,
   and skip, saying so, when none is found (under `test:full` they fail
-  instead).
+  instead). One test runs nearly the whole suite again, without Python, and
+  fails if that takes more than 600 s. Where that is too short, set
+  `KOM_NO_PYTHON_TIMEOUT_MS` to a longer time in milliseconds:
+  `KOM_NO_PYTHON_TIMEOUT_MS=1800000 npm test` allows 30 minutes.
 - `npm run test:full` — the same suite with `KOM_FULL_REGRESSION=1` and
   every fixture environment variable set (`KOM_MODEL` to an `.onnx` model
   and `KOM_ONNX_FIXTURE` to inputs and outputs for it); nothing skips. The

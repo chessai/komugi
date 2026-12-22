@@ -1,4 +1,4 @@
-// KOM-1448 (experiment) AC2: the in-tree mate check's rules (design D1-D7 as
+// KOM-1448 AC2: the in-tree mate check's rules (design D1-D7 as
 // amended by DESIGN REVISION 1), with a scripted solver (keyed by FEN) and a
 // scripted evaluator over real positions. Each search test runs through
 // search() and the batched path (searchFast with a shouldStop, batch 1, and

@@ -208,14 +208,14 @@ export class Game {
     return this.undoStack.length;
   }
 
-  // KOM-1448 (experiment, R2 as refined by R13): whether some key at count
+  // KOM-1448 (R2 as refined by R13): whether some key at count
   // >= 2 (game history and every position played since) has a placement
   // within `maxSquares` changed squares of the current board's.
   repeatedKeyWithin(maxSquares: number): boolean {
     return this.counts.repeatedWithin(this.key, maxSquares);
   }
 
-  // KOM-1448 (experiment): how many keys are at count >= 2.
+  // KOM-1448: how many keys are at count >= 2.
   repeatedKeyCount(): number {
     return this.counts.repeatedKeys();
   }

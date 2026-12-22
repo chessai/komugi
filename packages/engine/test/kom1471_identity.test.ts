@@ -7,6 +7,18 @@
 // the two goldens were made. The searches here run on four roots and one mating
 // root, and on all of them with KOM_FULL_REGRESSION=1 (about a quarter of an
 // hour). Nothing skips: no_python_regression.test.ts pins the suite's skips.
+//
+// The goldens come from two older sources, so E1 and E2 also fail when the
+// search is changed on purpose. Then first look at which searches differ: only
+// those the change is meant to touch may. After that, either
+//   - remove the goldens, E1, E2 and the tests of the goldens. They show what
+//     the release that brought the check did, and git keeps them; or
+//   - keep them, as a guard against accidental changes. Make both goldens again
+//     from the changed source, as the tool's header says, and put its tree id
+//     there and in the first test below. Before making the `on` golden, add
+//     `rootOwnMate: false` to the tool's measuredCheck(): the measured source
+//     had no root tier, and a newer one runs it unless told not to. Remove
+//     MEASURED_EVENT, which then has nothing to put back.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

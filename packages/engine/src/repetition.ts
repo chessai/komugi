@@ -270,7 +270,7 @@ export class RepetitionCounts {
     return rows.map((r) => r.join(':')).join('|');
   }
 
-  // KOM-1448 (experiment, R2 as refined by R13): whether some key at count
+  // KOM-1448 (R2 as refined by R13): whether some key at count
   // >= 2 has a placement -- a key's leading NUM_CELLS bytes under either
   // rule: 81 squares of 3 tiers -- that differs from the placement of `key`
   // (the current position's key) in at most `maxSquares` squares.
@@ -283,7 +283,7 @@ export class RepetitionCounts {
     return false;
   }
 
-  // KOM-1448 (experiment): how many keys are at count >= 2.
+  // KOM-1448: how many keys are at count >= 2.
   repeatedKeys(): number {
     let n = 0;
     for (const chain of this.buckets.values()) for (const slot of chain) if (slot.count >= 2) n += 1;
@@ -291,7 +291,7 @@ export class RepetitionCounts {
   }
 }
 
-// KOM-1448 (experiment, R13): the squares (of NUM_SQUARES, TIERS cells each)
+// KOM-1448 (R13): the squares (of NUM_SQUARES, TIERS cells each)
 // where two placements differ, counted up to `limit` + 1.
 export function squaresChanged(a: Uint8Array, b: Uint8Array, limit: number = NUM_SQUARES): number {
   let n = 0;

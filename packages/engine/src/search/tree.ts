@@ -239,7 +239,7 @@ export class MatchTree {
   private _evaluations = 0;
   private _bias: SubtreeValueBias;
   private _batchEvaluator: BatchWdlEvaluator;
-  // KOM-1448 (experiment): the current search's in-tree mate check, or null
+  // KOM-1448: the current search's in-tree mate check, or null
   // (off: every statement below runs exactly as without it).
   private _mate: InTreeMateRun | null = null;
 

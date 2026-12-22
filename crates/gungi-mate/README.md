@@ -6,6 +6,8 @@ The crate is a Rust port of the engine's own TypeScript rules and mate search, c
 
 These are the sources the shipped bytes were built from, kept byte for byte, so that the panic locations inside the binary stay the same. The package keeps the name `gungi-core`, which feeds the compiler's `-C metadata`. The `[workspace]` table at the end of `Cargo.toml` makes the crate its own workspace.
 
+Because the files are kept as they were, some of their comments name files that are not in this repository: `oracle/` (`dump.ts`, `wasm_bench.ts`), `study/`, `tests/`, `bin/intree.rs`, `bench_rows.ts` and `c1_calibrate.ts`. Those were used to develop and time the crate; nothing here needs them. The other `.ts` files that the comments name are in `packages/engine/src`.
+
 ## Rebuild and compare
 
 With the pinned toolchain (rustc 1.95.0 and cargo 1.95.0 from nixpkgs `5657f95aa914c0f5997a591d2c77e313a8a4864d`), from the repository root:

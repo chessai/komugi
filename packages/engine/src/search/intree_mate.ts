@@ -1,6 +1,9 @@
-// KOM-1448 (experiment; off by default): the dlshogi-style in-tree mate check
-// and its MCTS-solver flags (ticket design D1-D7 as amended by DESIGN
-// REVISION 1, R1-R10).
+// KOM-1448: the dlshogi-style in-tree mate check and its MCTS-solver flags
+// (ticket design D1-D7 as amended by DESIGN REVISION 1, R1-R10). A search runs
+// it only when its options have `inTreeMate`; engine.ts's `inTreeMateFor`
+// decides that for each request. It is on by default for play at a level, on
+// the backends levels.ts's IN_TREE_MATE_BACKENDS turns on, once the worker
+// file has registered the solver (src/mate.ts).
 //
 // D2/D3 (R1, R5, R9): every node a playout creates -- never the root, which is
 // always evaluated by the network -- that is not terminal is handed, before
@@ -11,7 +14,7 @@
 // draft, a scoreTerminal hook, any RulesConfig that is not exactly the komugi
 // or ligungi preset, and a node too close to the ply cap (turns + plies < cap
 // at the node for the solver; turns + 1 < cap for CAPTURE alone). The solver
-// is the KOM-1446 Rust core built for wasm32 (crates/gungi-core,
+// is the KOM-1446 Rust core built for wasm32 (crates/gungi-mate,
 // `mate_check`): one instance per search, made on the first check, holding no
 // state between calls.
 //
@@ -96,7 +99,7 @@ export type MateSolver = (
   profile: MateProfile,
 ) => MateCheckResult;
 
-// For the experiment's audits (AC3, AC5): every check and every set of
+// For tests and audits: every check and every set of
 // exposure flags, with the node's live Game (the callback copies what it
 // keeps and must not change it).
 export type InTreeMateEvent =
@@ -271,8 +274,9 @@ interface MateWasmExports {
 
 const WASM_VERDICTS: readonly MateVerdict[] = ['MATE', 'NO_MATE', 'UNKNOWN', 'CAPTURE', 'ERROR', 'ERROR', 'ERROR', 'ERROR'];
 
-// Compiles the wasm build (crates/gungi-core/wasm/gungi_core.wasm), once per
-// process; synchronous, for a host that holds the bytes.
+// Compiles the wasm build of crates/gungi-mate, whose bytes
+// src/mate/wasm_bytes.ts holds. Synchronous, and each call compiles again. For
+// tests and tools: mate.ts compiles the module that searches use.
 export function compileMateWasm(bytes: BufferSource): WebAssembly.Module {
   return new WebAssembly.Module(bytes);
 }
@@ -573,8 +577,8 @@ export class InTreeMateRun {
     return info;
   }
 
-  // Read-only accessors (the experiment's tests and audits, the progress
-  // PV). How many of `node`'s edges are counted losing for its mover.
+  // Read-only accessors (for tests and audits, and the progress events). How
+  // many of `node`'s edges are counted losing for its mover.
   losingEdges(node: MatchNode): number {
     return this.edges.get(node)?.losing ?? 0;
   }

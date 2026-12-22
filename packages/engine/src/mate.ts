@@ -34,9 +34,9 @@ function exportNames(module: WebAssembly.Module, kind: WebAssembly.ImportExportK
 
 // Compiles the solver and registers it for every search in this realm that
 // asks for the check. Calling it again is free. The compile is synchronous, so
-// the first search after the call finds the solver; browsers refuse a
-// synchronous compile of this size on the main thread, where the answer is
-// 'failed', so call it in the worker file.
+// the first search after the call finds the solver. A browser may refuse a
+// synchronous compile of this size on the main thread; the answer there is
+// then 'failed'. Call it in the worker file.
 export function registerMateSolver(): MateSolverStatus {
   if (registeredMateModule() !== null) return 'registered';
   // The pthread case worker.ts guards too (KOM-1208).

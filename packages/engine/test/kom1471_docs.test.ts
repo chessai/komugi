@@ -92,6 +92,15 @@ test('no Elo figure is given for a level that was not measured', () => {
   assert.doesNotMatch(section(readme, /^Mate check$/), /\bElo\b/);
 });
 
+test('the CHANGELOG and the README say what the match results leave out', () => {
+  const pages = { changelog: flat(mateNotes().body), readme: flat(section(readme, /^Mate check$/)) };
+  for (const [name, page] of Object.entries(pages)) {
+    for (const text of ['began after a draft played at random', 'was not measured and may be smaller', 'tends to overstate']) {
+      assert.ok(page.includes(text), `the ${name} is missing ${JSON.stringify(text)}`);
+    }
+  }
+});
+
 test('the README asks for the whole game', () => {
   assert.ok(flat(readme).includes('`start` and `history` together must be the whole game.'));
 });

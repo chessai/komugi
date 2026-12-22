@@ -191,7 +191,7 @@ export interface SearchOptions {
   // tacticalTransitionCap bounds those. Must have no side effects. Absent,
   // only the cap bounds the survey and it reads no clock.
   surveyShouldStop?: () => boolean;
-  // KOM-1448 (experiment, D1): the in-tree mate check. Null or absent: off,
+  // KOM-1448 (D1): the in-tree mate check. Null or absent: off,
   // and every search output is what it was without this option.
   inTreeMate?: InTreeMateOptions | null;
 }
