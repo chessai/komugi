@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 The engine can now look for short forced mates inside its search, and play a forced mate of its own of up to five plies
 at once. Once a host has registered the solver in its worker file, this mate check is on by default for play at any
@@ -48,7 +48,7 @@ Upgrade the page and the worker together, as always.
     helps, not as its exact worth.
   - `casual` (100 simulations), `sharp` (800) and `awakened` (1,600) use the check on the same backends, but nothing
     was measured for them.
-  - The matches were played without the search for our own five-ply mate that now runs before the playouts.
+  - The matches were played without the new look, before the search, for the engine's own mate of up to five plies.
 - **Limits.**
   - The check finds only mates of at most five plies made of checks, within its node budget, at positions the search
     reaches. It does not use a proof near a repeated position or the ply limit.
@@ -66,12 +66,12 @@ Upgrade the page and the worker together, as always.
   - The look for the engine's own mate also runs in a ponder search. It cannot be interrupted there, so a move request
     that arrives during it waits until it ends.
 - **Reply and types.** A reply whose search ran the check has `stats.inTreeMate`. Its counts are for diagnosis, and its
-  fields may change in any minor release. New exports: `IN_TREE_MATE_BACKENDS`, `inTreeMateAutoOn`, and the types
-  `InTreeMateMode`, `InTreeMateBackends` and `InTreeMateStats`. A host's test that compares `resolveLevel()`'s result
-  with a literal must add `inTreeMate: 'auto'`.
+  fields may change in any minor release. New exports of `@komugi-ai/engine`: `IN_TREE_MATE_BACKENDS`,
+  `inTreeMateAutoOn`, and the types `InTreeMateMode`, `InTreeMateBackends` and `InTreeMateStats`. A host's test that
+  compares `resolveLevel()`'s result with a literal must add `inTreeMate: 'auto'`.
 - **Five-ply defence, for every host.** This one needs nothing registered, so replies can differ from 0.3.0 with the
   mate check off too. The test of the move about to be played (can the opponent force mate?) now looks five plies ahead
-  first, up to 2,000 search nodes per move tested and 2,000 per turn. If that proves no mate, 0.3.0's three-ply test
+  first, up to 2,000 search nodes per move tested and 2,000 per turn. Unless that proves a mate, 0.3.0's three-ply test
   runs as before. The five-ply test is skipped within six plies of the ply limit. `config.dropMateDefence: false` turns
   both off.
 - **Licences.** NOTICE now also covers what is compiled into the solver: the Rust standard library with its Unicode
