@@ -53,6 +53,34 @@ every path in it, and the model card URL, against the URL it was served
 from, with `new URL(path, ortAssetsUrl).href`. Never pass a relative path
 into `ortAssets` or `manifestUrl`.
 
+## The mate check
+
+`src/komugi.worker.ts` imports the worker entry and registers the solver of
+the in-tree mate check, which looks for a forced mate of up to five plies at
+the positions the search visits:
+
+```ts
+import { registerMateSolver } from '@komugi-ai/engine/mate';
+import '@komugi-ai/engine/worker';
+registerMateSolver();
+```
+
+Registering turns nothing on by itself. `src/main.ts` spreads
+`resolveLevel(level, ready.info)` into `play()`, which leaves the check to
+the engine: it decides by the backend the search runs on. Positions where the
+draft is still open are not checked, and those are most of what the search
+for a first move visits.
+
+So two addresses play from a position after the draft instead
+(`src/mate_root.ts`), and decide the check themselves:
+
+- `/?mate=on` turns it on, on any backend. The page then ends with a line
+  like `Komugi (focused) plays <move> (mate check: on, 400 positions)`: how
+  many positions the solver was asked about.
+- `/?mate=off` turns it off: `(mate check: off)`.
+
+If `/?mate=on` says `off`, the solver is not registered in the worker.
+
 ## Checks
 
 The example is type-checked against the built package types (run from
@@ -61,6 +89,9 @@ The example is type-checked against the built package types (run from
 ```sh
 tsc -p examples/vite/tsconfig.json
 ```
+
+`ci/release/example-smoke.sh` bundles `src/` with esbuild, not Vite, and
+opens `/?mate=on` and `/?mate=off` in headless Chromium.
 
 A production build is a manual check: `npm run build` in this directory
 must finish with no errors.
