@@ -1,0 +1,28 @@
+[package]
+name = "gungi-core"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "KOM-1446 prototype: a bitboard Gungi core and the checks-only mate solver, checked move for move against packages/engine"
+publish = false
+
+[dependencies]
+
+[features]
+# KOM-1448 R20: the wasm32 timing entry points (alloc, load, pass, load_fens,
+# solve; oracle/wasm_bench.ts and study/s2_wasm.ts, c1_calibrate.ts) are built
+# only with `--features bench`. The shipped build (build_wasm.sh) exports
+# just the in-tree mate check: memory, mate_buf, mate_check.
+bench = []
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = 1
+
+[profile.test]
+opt-level = 3
+
+# KOM-1471: its own workspace, so a crates/Cargo.toml workspace never adopts it.
+[workspace]
