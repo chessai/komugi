@@ -151,6 +151,8 @@ export function maskedPrior(logits: Float32Array): Float32Array {
 // exported, not its own edges).
 export interface ChildStats {
   isTerminal: boolean;
+  // KOM-1448 (experiment): MatchNode.proven; absent reads as 0.
+  proven?: number;
   totalWeight(): number;
 }
 
@@ -178,6 +180,10 @@ export class MatchNode {
   biasWeight: number;
   biasGen: number;
   children: Map<number, ChildStats>;
+  // KOM-1448 (experiment, R9): the in-tree mate check's flag, for the side to
+  // move here: +1 proven win, -1 proven loss, 0 neither. Always 0 with the
+  // check off.
+  proven: number;
 
   constructor(opts: {
     toPlay: number;
@@ -208,6 +214,7 @@ export class MatchNode {
     this.biasWeight = 0.0;
     this.biasGen = opts.biasGen ?? 0;
     this.children = new Map();
+    this.proven = 0;
   }
 
   get width(): number {

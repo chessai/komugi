@@ -4,6 +4,7 @@
 // section 2.6, section 6 U7b1).
 
 import { SubtreeValueBias } from './bias.ts';
+import type { InTreeMateRun } from './intree_mate.ts';
 import {
   MatchNode,
   NO_MOVER,
@@ -190,12 +191,20 @@ export function mapEvaluatorOverRows(evaluator: MaybeAsyncWdlEvaluator): BatchWd
 
 // design 1.3: a descent that stopped at an unexpanded non-terminal edge
 // (`node`, `index`), its overlay increments held along `path`.
+// KOM-1448: intree_mate.ts's CheckOutcome values.
+const MATE_NONE = 0;
+const MATE_PROVEN = 1;
+const MATE_FLAG_EXPOSING = 2;
+
 export type PendingPlayout = {
   kind: 'pending';
   path: Array<[MatchNode, number]>;
   simulation: MatchState;
   biasKey: number;
   actions: Int32Array;
+  // KOM-1448 R4: set (only with the in-tree check on) when the leaf's node
+  // gets its exposure flags once built.
+  mateExposing?: true;
 };
 
 export type BeginPlayoutResult = PendingPlayout | { kind: 'terminal' } | { kind: 'collision' };
@@ -230,6 +239,9 @@ export class MatchTree {
   private _evaluations = 0;
   private _bias: SubtreeValueBias;
   private _batchEvaluator: BatchWdlEvaluator;
+  // KOM-1448 (experiment): the current search's in-tree mate check, or null
+  // (off: every statement below runs exactly as without it).
+  private _mate: InTreeMateRun | null = null;
 
   constructor(config: MatchConfig, evaluator: MaybeAsyncWdlEvaluator, batchEvaluator?: BatchWdlEvaluator) {
     this._config = config;
@@ -277,6 +289,16 @@ export class MatchTree {
 
   get bias(): SubtreeValueBias {
     return this._bias;
+  }
+
+  // KOM-1448: set by search.ts at the start of every search (null when the
+  // search has the check off).
+  get inTreeMate(): InTreeMateRun | null {
+    return this._mate;
+  }
+
+  set inTreeMate(run: InTreeMateRun | null) {
+    this._mate = run;
   }
 
   get root(): MatchNode | null {
@@ -394,10 +416,14 @@ export class MatchTree {
     let node = root;
     let evaluation: WdlEval | null = null;
     let plies = 0;
+    const mate = this._mate;
 
     try {
-      while (!node.isTerminal) {
-        const index = selectChild(node, this._config, this._bias);
+      // KOM-1448 D4/D5: with the check on, a playout also stops at a flagged
+      // node other than the root, and selection follows the flags.
+      while (!node.isTerminal && (mate === null || !mate.stopsAt(node, root))) {
+        const index =
+          mate === null ? selectChild(node, this._config, this._bias) : mate.select(node, this._config, this._bias);
         const action = node.actions[index]!;
         path.push([node, index]);
         state.play(action);
@@ -405,7 +431,7 @@ export class MatchTree {
         const existing = node.children.get(index) as MatchNode | undefined;
         if (existing === undefined) {
           const key = biasKeyOf(node.toPlay, action, previousAction, this._config.num_actions);
-          const expanded = yield* this.expandGen(state, key);
+          const expanded = yield* this.expandGen(state, key, mate !== null);
           node.children.set(index, expanded.node);
           node = expanded.node;
           evaluation = expanded.evaluation;
@@ -415,6 +441,7 @@ export class MatchTree {
         node = existing;
       }
 
+      if (mate !== null && evaluation === null) mate.noteStop(node);
       const finalEvaluation = evaluation ?? leafEvaluation(node);
       this.backup(path, node, finalEvaluation);
     } finally {
@@ -445,10 +472,15 @@ export class MatchTree {
     let previousAction = this._rootAction;
     let node = root;
     let plies = 0;
+    const mate = this._mate;
 
     try {
-      while (!node.isTerminal) {
-        const index = selectChildVirtual(node, this._config, overlay, this._bias);
+      // KOM-1448 D4/D5: as playoutGen.
+      while (!node.isTerminal && (mate === null || !mate.stopsAt(node, root))) {
+        const index =
+          mate === null
+            ? selectChildVirtual(node, this._config, overlay, this._bias)
+            : mate.selectVirtual(node, this._config, overlay, this._bias);
         const action = node.actions[index]!;
         path.push([node, index]);
         state.play(action);
@@ -464,14 +496,29 @@ export class MatchTree {
           }
           const held = overlay.get(node);
           if (held !== undefined && held[index]! > 0) return { kind: 'collision' };
+          // KOM-1448 D2-D4 (R5): checked once, after the terminal and
+          // collision tests, by the first descent to reach the edge (a later
+          // one collides above while this leaf is held). A proven leaf is
+          // inserted and backed up at once, with no overlay change.
+          const outcome = mate === null ? MATE_NONE : mate.check(state);
+          if (outcome === MATE_PROVEN) {
+            const proven = this.provenNode(state, key);
+            node.children.set(index, proven);
+            mate!.noteStop(proven);
+            this.backup(path, proven, leafEvaluation(proven));
+            return { kind: 'terminal' };
+          }
           const actions = expandableActions(state);
           for (const [onPath, edge] of path) pendingOf(overlay, onPath)[edge]! += 1;
-          return { kind: 'pending', path, simulation: state.clone(), biasKey: key, actions };
+          const pending: PendingPlayout = { kind: 'pending', path, simulation: state.clone(), biasKey: key, actions };
+          if (outcome === MATE_FLAG_EXPOSING) pending.mateExposing = true;
+          return pending;
         }
         previousAction = action;
         node = existing;
       }
 
+      if (mate !== null) mate.noteStop(node);
       this.backup(path, node, leafEvaluation(node));
       return { kind: 'terminal' };
     } finally {
@@ -490,6 +537,7 @@ export class MatchTree {
       throw new Error('completePlayout: the pending edge was expanded while its leaf was in flight');
     }
     const built = this.buildNode(pending.simulation, pending.biasKey, pending.actions, evaluation);
+    if (pending.mateExposing === true) this._mate!.flagExposing(built.node, pending.simulation);
     parent.children.set(index, built.node);
     for (const [onPath, edge] of pending.path) {
       const counts = overlay.get(onPath);
@@ -594,23 +642,34 @@ export class MatchTree {
   // when the evaluator itself answers asynchronously (evaluateGen), and only
   // on the non-terminal branch -- the terminal branch never evaluates at all,
   // so a terminal expansion never suspends under either driver.
+  // KOM-1448 D2-D4: with `checkMate` (playouts only, never the root) and the
+  // check on, a non-terminal state the solver proves becomes a proven leaf
+  // instead of an evaluation.
   private *expandGen(
     state: MatchState,
     biasKey: number,
+    checkMate = false,
   ): Generator<Promise<WdlEval>, { node: MatchNode; evaluation: WdlEval | null }, WdlEval> {
     if (state.isTerminal()) {
       return { node: this.terminalNode(state, biasKey), evaluation: null };
     }
+    const mate = this._mate;
+    const outcome = checkMate && mate !== null ? mate.check(state) : MATE_NONE;
+    if (outcome === MATE_PROVEN) {
+      return { node: this.provenNode(state, biasKey), evaluation: null };
+    }
     const actions = expandableActions(state);
     const evaluation = yield* this.evaluateGen(state);
-    return this.buildNode(state, biasKey, actions, evaluation);
+    const built = this.buildNode(state, biasKey, actions, evaluation);
+    if (outcome === MATE_FLAG_EXPOSING) mate!.flagExposing(built.node, state);
+    return built;
   }
 
   // expandGen's terminal branch (tree.py:439-525): never evaluates.
   private terminalNode(state: MatchState, biasKey: number): MatchNode {
     const result = Float64Array.from(state.terminalWdl());
     validateWdlDistribution(result, 'terminal ingress');
-    return new MatchNode({
+    const node = new MatchNode({
       toPlay: state.toPlay(),
       isTerminal: true,
       actions: new Int32Array(0),
@@ -619,6 +678,26 @@ export class MatchTree {
       biasKey,
       biasGen: this._bias.generation(biasKey),
     });
+    // KOM-1448 D5 (R9): a decisive real terminal is a proven result.
+    if (this._mate !== null) this._mate.noteTerminal(node, state);
+    return node;
+  }
+
+  // KOM-1448 D4: a state the in-tree check proved, built as terminalNode
+  // builds a real terminal win for its side to move (no evaluation, no
+  // children, the exact win as its value) and flagged PROVEN_WIN.
+  private provenNode(state: MatchState, biasKey: number): MatchNode {
+    const node = new MatchNode({
+      toPlay: state.toPlay(),
+      isTerminal: true,
+      actions: new Int32Array(0),
+      logits: new Float32Array(0),
+      wdlNet: Float64Array.of(1, 0, 0),
+      biasKey,
+      biasGen: this._bias.generation(biasKey),
+    });
+    this._mate!.noteProvenLeaf(node);
+    return node;
   }
 
   // Fast-mode U2 (design 1.3): expandGen's non-terminal tail after the
@@ -669,13 +748,19 @@ export class MatchTree {
   // at every mover change. The leaf weighter is UnitWeight (config.py's
   // default, the only one that ships): every backup weight is exactly 1.0,
   // so W(a) == float(N(a)) exactly, as design A5's acceptance requires.
+  //
+  // KOM-1448 D4/D5: with the check on, a flagged node on the path (the leaf
+  // included) passes up its exact value rather than what came from below,
+  // and each edge's flags are recorded at its parent right after its visit.
   private backup(path: Array<[MatchNode, number]>, leaf: MatchNode, evaluation: WdlEval): void {
     void evaluation; // UnitWeight.weight ignores the evaluation entirely.
     const weight = 1.0;
+    const mate = this._mate;
     let value = Float64Array.from(leaf.wdlNet);
     let below: MatchNode = leaf;
     for (let i = path.length - 1; i >= 0; i--) {
       const [parent, index] = path[i]!;
+      if (mate !== null && below.proven !== 0) value = below.proven > 0 ? Float64Array.of(1, 0, 0) : Float64Array.of(0, 0, 1);
       if (below.toPlay !== parent.toPlay) value = swap(value);
       this.updateBias(below, parent);
       parent.visits[index]! += 1;
@@ -686,6 +771,7 @@ export class MatchTree {
       const outer = packOuter(value);
       const momentBase = index * outer.length;
       for (let j = 0; j < outer.length; j++) parent.moment[momentBase + j]! += weight * outer[j]!;
+      if (mate !== null) mate.propagate(parent, index, below);
       below = parent;
     }
   }

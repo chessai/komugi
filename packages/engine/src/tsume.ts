@@ -490,6 +490,13 @@ function legalRecords(node: Board, config: RulesConfig): MoveRecord[] {
   });
 }
 
+// KOM-1448 (experiment, R4): the ids of legalRecords' moves -- under a
+// profile without the filter, every legal move not in this set leaves the
+// mover's marshal capturable.
+export function nonExposingMoveIds(node: Board, config: RulesConfig): Set<number> {
+  return new Set(legalRecords(node, config).map((rec) => rec.id));
+}
+
 const ESCAPE_FOUND = Symbol('escape-found');
 
 // Whether no move leaves the mover's marshal out of check (or, where that is

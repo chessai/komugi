@@ -56,6 +56,15 @@ import type { MatchNode } from './search/node.ts';
 import { childMeanWdl, lcbEligible, lcbScores, rankRootMoves, selectAction } from './search/select.ts';
 import type { BiasReader } from './search/select.ts';
 import { DEFAULT_TRANSITION_CAP, search, searchAsync, searchFastAsync, soleLegalAction } from './search/search.ts';
+import {
+  provenLostMask,
+  tsMateSolver,
+  wasmMateSolver,
+  type InTreeMateEvent,
+  type InTreeMateOptions,
+  type InTreeMateRun,
+  type MateSolver,
+} from './search/intree_mate.ts';
 import type { MatchResult, SearchConfig, SearchOptions, SearchPhases } from './search/search.ts';
 import { MatchGameState } from './search/state.ts';
 import type { MatchState, WdlEval } from './search/state.ts';
@@ -277,6 +286,9 @@ interface PreparedSearch {
     // wrapper, and only when this engine has a constructor `onProgress`
     // callback and the request carries a `progressEvery*` field.
     onProgress?: (playoutsUsed: number) => void;
+    // KOM-1448 (experiment): present only on an engine constructed with
+    // `inTreeMate`.
+    inTreeMate?: InTreeMateOptions;
   };
   rootBoard: RootBoard;
   stamp: HistoryStamp;
@@ -717,6 +729,9 @@ export class WorkerEngine {
   // option instead of posting directly. `undefined` when the host never
   // wired one (no progress event is ever built in that case).
   private readonly _onProgress: ((event: WorkerProgressEvent) => void) | undefined;
+  // KOM-1448 (experiment, D1): the in-tree mate check every search of this
+  // engine runs (live and ponder), or null (off, the default).
+  private readonly _inTreeMate: InTreeMateOptions | null;
 
   constructor(
     opts: {
@@ -725,6 +740,17 @@ export class WorkerEngine {
       clock?: () => number;
       scoreTerminal?: ScoreTerminalHook | undefined;
       onProgress?: (event: WorkerProgressEvent) => void;
+      // KOM-1448 (experiment): { plies, budget } turns the in-tree mate check
+      // on; its solver is `solver` when given, else one instance of `wasm`
+      // (crates/gungi-core's build) per search, else the TS solver.
+      inTreeMate?: {
+        plies: number;
+        budget: number;
+        wasm?: WebAssembly.Module | undefined;
+        solver?: (() => MateSolver) | undefined;
+        // The experiment's audits only (intree_mate.ts's InTreeMateEvent).
+        observe?: ((event: InTreeMateEvent) => void) | undefined;
+      } | null;
     } = {},
   ) {
     this.leafEvaluator = opts.leafEvaluator ?? makeFakeMlhEvaluator(ACTION_SIZE);
@@ -732,6 +758,17 @@ export class WorkerEngine {
     this.clock = opts.clock ?? WALL_CLOCK;
     this._scoreTerminal = opts.scoreTerminal;
     this._onProgress = opts.onProgress;
+    const mate = opts.inTreeMate ?? null;
+    if (mate === null) {
+      this._inTreeMate = null;
+    } else {
+      const wasm = mate.wasm;
+      const solver = mate.solver ?? (wasm !== undefined ? () => wasmMateSolver(wasm) : () => tsMateSolver());
+      this._inTreeMate =
+        mate.observe === undefined
+          ? { plies: mate.plies, budget: mate.budget, solver }
+          : { plies: mate.plies, budget: mate.budget, solver, observe: mate.observe };
+    }
   }
 
   // KOM-1226: lets a host that built this engine before the model sha was
@@ -1165,6 +1202,7 @@ export class WorkerEngine {
       ply: turns,
       tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
     };
+    if (this._inTreeMate !== null) searchOpts.inTreeMate = this._inTreeMate;
     if (clock !== null) searchOpts.clock = clock;
     return {
       tree: this._tree,
@@ -1306,6 +1344,7 @@ export class WorkerEngine {
       ply: turns,
       tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
     };
+    if (this._inTreeMate !== null) searchOpts.inTreeMate = this._inTreeMate;
     if (clock !== null) searchOpts.clock = clock;
     if (shouldStop !== undefined) searchOpts.shouldStop = shouldStop;
     // The survey's sweep stops at the deadline or a user stop (pure reads;
@@ -1867,14 +1906,23 @@ export class WorkerEngine {
   // truncates below the root, never at it (pv[0] is always the root's own
   // best move whenever this is called mid-search, i.e. with playoutsUsed >=
   // 1 -- see `emitProgress`).
-  private buildPv(root: MatchNode, preMoveGame: Game, config: TreeConfig, bias: BiasReader): string[] {
+  private buildPv(
+    root: MatchNode,
+    preMoveGame: Game,
+    config: TreeConfig,
+    bias: BiasReader,
+    mate: InTreeMateRun | null = null,
+  ): string[] {
     const pv: string[] = [];
     let node: MatchNode = root;
     let game: Game = preMoveGame;
     let cloned = false;
     for (let depth = 0; depth < 8; depth++) {
       if (node.width === 0) break;
-      const idx = selectAction(node, config, { bias });
+      // KOM-1448 R9/R20: no proven-lost reply and no R4-flagged edge, as
+      // selection avoids them (no mask with the check off).
+      const lost = mate === null ? provenLostMask(node) : mate.lostMask(node);
+      const idx = lost === null ? selectAction(node, config, { bias }) : selectAction(node, config, { bias, allowed: lost });
       const child = node.children.get(idx) as MatchNode | undefined;
       if (child === undefined) break;
       const action = node.actions[idx]!;
@@ -1922,7 +1970,7 @@ export class WorkerEngine {
     } else {
       rootWdl = [root.wdlNet[0]!, root.wdlNet[1]!, root.wdlNet[2]!];
     }
-    const pv = this.buildPv(root, preMoveGame, tree.config, tree.bias);
+    const pv = this.buildPv(root, preMoveGame, tree.config, tree.bias, tree.inTreeMate);
     const event: WorkerProgressEvent = { id, type: 'progress', playouts: playoutsUsed, bestSan, bestAction, rootWdl, pv };
     if (topN !== undefined && topN > 0) {
       event.topMoves = this.rankedRootMoves(tree, rootBoard, topN, null);
@@ -2106,6 +2154,7 @@ export class WorkerEngine {
         tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
       };
       if (shouldStop !== undefined) searchOpts.shouldStop = shouldStop;
+      if (this._inTreeMate !== null) searchOpts.inTreeMate = this._inTreeMate;
       // The survey runs synchronously inside the search's last generator
       // step, where no abort can land, so a ponder search skips its sweep:
       // only the move a hit would play (and any replacement) is surveyed.
@@ -2440,6 +2489,7 @@ export class WorkerEngine {
       deadlineHit: result.deadlineHit,
     };
     if (extra.forced === true) stats.forced = true;
+    if (result.inTreeMate !== undefined) stats.inTreeMate = result.inTreeMate;
     if (this._backend !== null) stats.backend = this._backend;
     if (fallback !== null) stats.fallback = fallback;
     if (probeRecord !== null) stats.probeRecord = probeRecord;

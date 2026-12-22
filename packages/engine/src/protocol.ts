@@ -19,6 +19,7 @@ import type { RulesProfile } from './repetition.ts';
 import type { RulesConfig } from './rules_config.ts';
 import type { HistoryStamp } from './root.ts';
 import type { PlaneMapVersion } from './rule_features.ts';
+import type { InTreeMateStats } from './search/intree_mate.ts';
 import type { MatchTactical, SearchPhases } from './search/search.ts';
 
 export interface MlhRequestConfig {
@@ -211,6 +212,9 @@ export interface WorkerStats {
   // legal action and the reply never touched the evaluator -- absent (never
   // false) on every other reply.
   forced?: true;
+  // KOM-1448 (experiment): the in-tree mate check's stats, present only on an
+  // engine constructed with `inTreeMate`.
+  inTreeMate?: InTreeMateStats;
 }
 
 // KOM-1102 item 1: the top predicted human reply to this engine move, read
