@@ -1,5 +1,82 @@
 # Changelog
 
+## Unreleased
+
+The engine can now look for short forced mates inside its search, and play a forced mate of its own of up to five plies
+at once. Once a host has registered the solver in its worker file, this mate check is on by default for play at any
+strength level, `casual` included, on WebGPU and on one-thread WebAssembly. "What a host must do", below, has the steps.
+Upgrade the page and the worker together, as always.
+
+- **What the mate check does.**
+  - Each new position the search reaches after the draft is tested, in WebAssembly, for a forced mate by the side to
+    move: at most five plies, every attacking move a check, up to 500 solver nodes. A position with a proven mate, or
+    where the Marshal can be taken, counts as won instead of getting the network's estimate, and the result is passed up
+    the tree. The engine then prefers a move that is proven to win, and avoids one that is proven to lose while another
+    is left.
+  - Before the search, when 0.3.0's tests have found no immediate win and no three-ply mate, the engine also looks for a
+    mate of its own of at most five plies, and plays its first move at once. Such a reply has `stats.playouts` 0 and
+    lists the move first in `topMoves`.
+- **When it is on.**
+  - `resolveLevel()` now returns `inTreeMate: 'auto'` at every level, `casual` included, and `KomugiClient.play()`
+    takes the new field and passes it on. A `level` request sent straight to the worker counts as `'auto'` too.
+  - The worker decides `'auto'` by the backend the search runs on: on for WebGPU and for one-thread WebAssembly, off for
+    multi-threaded WebAssembly, where it has not been measured. A search retried on another backend after a failure is
+    decided again there.
+  - `inTreeMate: true` turns it on for one request on any backend, and `false` turns it off. Requests with their own
+    `sims` or `maxMs` and without the field leave it off, and an analysis never runs it.
+- **What a host must do.** If one of these is missing the check stays off: a search reports no error and answers as it
+  does without the check.
+  - Install this version for both the page and the worker. An older version has no `@komugi-ai/engine/mate` entry, so a
+    worker file that imports it does not build, and an older worker ignores the new field.
+  - Register the solver in the worker file: import `registerMateSolver` from `@komugi-ai/engine/mate` and call it. See
+    "Running in a worker" in the README.
+  - Spread `resolveLevel(level, ready.info)` into `play()`. A page that reads `LEVELS`, or passes on only `sims`,
+    `batch` and `maxMs`, does not ask for the check.
+  - Send the game's `history`. The check needs to know which positions have occurred, so it stays off without a
+    `history` that leads to `fen`. It also needs the `komugi` or `ligungi` rules, and a game without a
+    `scoreTerminal` hook.
+- **Strength.** In self-play matches at equal time per move, against the same engine without the check, it scored
+  +62.5 Elo on WebGPU (95% interval +19.5 to +107.6, 73 game pairs) and +70.4 Elo on one-thread WebAssembly (+27.0 to
+  +116.2, 55 game pairs).
+  - Each move had the time the engine without the check takes for about 400 simulations, so this is the strength
+    near 400 simulations per move, the `focused` level's number. Each match ran until a sequential test accepted a gain,
+    under the `komugi` and `ligungi` rules, with pondering off; the WebGPU one in headless Chromium, the other in Node.
+  - Every match game began after a draft played at random, the same for both colours: each draft was used for two games,
+    with the engines changing sides. The engine's own drafting is therefore not part of the result. The gain in a normal
+    game was not measured and may be smaller.
+  - A match that stops when it accepts a gain tends to overstate its size. Read the figures as evidence that the check
+    helps, not as its exact worth.
+  - `casual` (100 simulations), `sharp` (800) and `awakened` (1,600) use the check on the same backends, but nothing
+    was measured for them.
+  - The matches were played without the search for our own five-ply mate that now runs before the playouts.
+- **Limits.**
+  - The check finds only mates of at most five plies made of checks, within its node budget, at positions the search
+    reaches. It does not use a proof near a repeated position or the ply limit.
+  - It does not make the engine impossible to mate.
+  - If the solver fails during a search, it is not asked again in that search.
+- **Cost.**
+  - The solver adds about 185 KB (67 KB gzipped) to the worker bundle of a host that registers it, and nothing to the
+    bundle of one that does not.
+  - The search code that uses it makes every worker bundle about 14 KB larger, minified (4.6 KB gzipped), with the
+    solver registered or not.
+  - Under a Content Security Policy the solver needs `'wasm-unsafe-eval'` in the worker's `script-src`, as
+    onnxruntime-web already does.
+  - The check makes a playout a little slower, so a search that runs into its time cap completes fewer of them. See
+    "What `capMs` bounds" in the README.
+  - The look for the engine's own mate also runs in a ponder search. It cannot be interrupted there, so a move request
+    that arrives during it waits until it ends.
+- **Reply and types.** A reply whose search ran the check has `stats.inTreeMate`. Its counts are for diagnosis, and its
+  fields may change in any minor release. New exports: `IN_TREE_MATE_BACKENDS`, `inTreeMateAutoOn`, and the types
+  `InTreeMateMode`, `InTreeMateBackends` and `InTreeMateStats`. A host's test that compares `resolveLevel()`'s result
+  with a literal must add `inTreeMate: 'auto'`.
+- **Five-ply defence, for every host.** This one needs nothing registered, so replies can differ from 0.3.0 with the
+  mate check off too. The test of the move about to be played (can the opponent force mate?) now looks five plies ahead
+  first, up to 2,000 search nodes per move tested and 2,000 per turn. If that proves no mate, 0.3.0's three-ply test
+  runs as before. The five-ply test is skipped within six plies of the ply limit. `config.dropMateDefence: false` turns
+  both off.
+- **Licences.** NOTICE now also covers what is compiled into the solver: the Rust standard library with its Unicode
+  tables, hashbrown, dlmalloc and compiler_builtins.
+
 ## 0.3.0
 
 Within the limits below, the engine no longer plays a move that lets the opponent force mate with a check, any reply

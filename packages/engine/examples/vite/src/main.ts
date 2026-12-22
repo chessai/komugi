@@ -1,7 +1,9 @@
 // Loads the model the assets CLI copied into public/, then plays one move
-// from the Advanced starting position.
-import { ADVANCED_POSITION, DEFAULT_LEVEL, KomugiClient, LEVELS, loadModel } from '@komugi-ai/engine';
+// from the Advanced starting position. ?mate=on and ?mate=off play from
+// mate_root.ts's position instead, with the mate check switched on or off.
+import { ADVANCED_POSITION, DEFAULT_LEVEL, KomugiClient, loadModel, resolveLevel } from '@komugi-ai/engine';
 import type { KomugiOrtAssets, LevelName } from '@komugi-ai/engine';
+import { MATE_ROOT } from './mate_root.ts';
 
 interface OrtAssetFile {
   path: string;
@@ -52,11 +54,30 @@ async function run(): Promise<void> {
     model: loaded.model,
     ortAssets,
   });
+  const ready = await client.init();
+  if (ready.status === 'failed') {
+    log(`Engine start failed (${ready.failure.code}): ${ready.failure.message}`);
+    client.dispose();
+    return;
+  }
+  // The level's settings for the backend the engine started on. They leave the
+  // mate check to the engine; ?mate=on and ?mate=off decide it here.
   const level: LevelName = DEFAULT_LEVEL;
-  const { playouts, capMs } = LEVELS[level];
-  const result = await client.play({ fen: ADVANCED_POSITION, sims: playouts, maxMs: capMs });
+  const settings = resolveLevel(level, ready.info);
+  const mate = new URLSearchParams(location.search).get('mate');
+  const result =
+    mate === 'on' || mate === 'off'
+      ? await client.play({
+          fen: MATE_ROOT.fen,
+          history: MATE_ROOT.history,
+          rules: MATE_ROOT.rules,
+          ...settings,
+          inTreeMate: mate === 'on',
+        })
+      : await client.play({ fen: ADVANCED_POSITION, history: [], ...settings });
   if (result.status === 'move') {
-    log(`Komugi (${level}) plays ${result.reply.san}`);
+    const m = result.reply.stats.inTreeMate;
+    log(`Komugi (${level}) plays ${result.reply.san} (mate check: ${m !== undefined ? `on, ${m.checks} positions` : 'off'})`);
   } else if (result.status === 'failed') {
     // A typed failure: show it and offer Try again, never another engine's move.
     log(`Search failed (${result.failure.code}): ${result.failure.message}`);

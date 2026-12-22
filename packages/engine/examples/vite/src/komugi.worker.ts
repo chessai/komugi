@@ -1,3 +1,3 @@
-// The worker body: importing the worker entry installs the engine's
-// message handler.
+import { registerMateSolver } from '@komugi-ai/engine/mate';
 import '@komugi-ai/engine/worker';
+registerMateSolver();

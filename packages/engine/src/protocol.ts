@@ -19,6 +19,7 @@ import type { RulesProfile } from './repetition.ts';
 import type { RulesConfig } from './rules_config.ts';
 import type { HistoryStamp } from './root.ts';
 import type { PlaneMapVersion } from './rule_features.ts';
+import type { InTreeMateStats } from './search/intree_mate.ts';
 import type { MatchTactical, SearchPhases } from './search/search.ts';
 
 export interface MlhRequestConfig {
@@ -37,6 +38,17 @@ export interface RequestConfig {
   // `discovery` (V6): the check runs iff `discovery && dropMateDefence`.
   dropMateDefence?: boolean;
 }
+
+// KOM-1471: a request's in-tree mate check. `true`: on, whatever the backend.
+// `'auto'`: on where the level table says so for the backend the search runs
+// on when it starts (levels.ts's IN_TREE_MATE_BACKENDS), decided again when a
+// failed search is retried on another backend. `false`, absent or any other
+// value: off, never an error. On also needs the solver registered in this
+// worker (`@komugi-ai/engine/mate`), a `history` that replays to `fen`,
+// `rules` that are the komugi or ligungi preset, and an engine with no
+// `scoreTerminal` hook; without any of them the search is the one an off
+// request gets.
+export type InTreeMateMode = 'auto' | boolean;
 
 export interface WorkerRequest {
   id: string | number;
@@ -69,6 +81,8 @@ export interface WorkerRequest {
   sims: number;
   threads?: number;
   config?: RequestConfig;
+  // KOM-1471: see `InTreeMateMode`. A level request without it is `'auto'`.
+  inTreeMate?: InTreeMateMode;
   // KOM-1081: true -> the reply's stats carry `phases`. Off by default, so a
   // reply stays a pure function of the request apart from `ms`.
   timing?: boolean;
@@ -110,12 +124,14 @@ export interface WorkerRequest {
 // `handleFast`-only -- discriminated on BOTH sides exactly like
 // `WorkerLevelRequest`, so only here may `sims` be omitted.
 export type WorkerAnalyzeRequest =
-  Omit<WorkerRequest, 'sims' | 'level' | 'analyze' | 'nodeCeiling'> & {
+  Omit<WorkerRequest, 'sims' | 'level' | 'analyze' | 'nodeCeiling' | 'inTreeMate'> & {
     analyze: true;
     // KOM-1195 design section 6: positive integer <= ANALYSIS_MAX_NODE_CEILING.
     nodeCeiling?: number;
     sims?: never;
     level?: never;
+    // KOM-1471: the in-tree mate check never runs in an analysis.
+    inTreeMate?: never;
   };
 
 // KOM-1202 (design section 3): the level form of a search request --
@@ -211,6 +227,10 @@ export interface WorkerStats {
   // legal action and the reply never touched the evaluator -- absent (never
   // false) on every other reply.
   forced?: true;
+  // KOM-1448/KOM-1471: what the in-tree mate check did, present exactly when it
+  // ran in this reply's search. Diagnostic: its fields may change in any minor
+  // release.
+  inTreeMate?: InTreeMateStats;
 }
 
 // KOM-1102 item 1: the top predicted human reply to this engine move, read

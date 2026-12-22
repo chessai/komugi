@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import {
   DEFAULT_LEVEL,
+  IN_TREE_MATE_BACKENDS,
   LEVEL_NAMES,
   LEVELS,
   type LevelName,
@@ -19,26 +20,26 @@ interface BackendLike {
 }
 
 const ROWS: [LevelName, BackendLike, ResolvedLevel][] = [
-  ['casual', { backend: 'webgpu', threads: 4 }, { sims: 100, batch: 2, maxMs: 2_000 }],
-  ['casual', { backend: 'wasm', threads: 2 }, { sims: 100, batch: 2, maxMs: 2_000 }],
-  ['casual', { backend: 'wasm', threads: 1 }, { sims: 100, batch: 1, maxMs: 2_000 }],
-  ['focused', { backend: 'webgpu', threads: 4 }, { sims: 400, batch: 8, maxMs: 8_000 }],
-  ['focused', { backend: 'wasm', threads: 2 }, { sims: 400, batch: 4, maxMs: 8_000 }],
-  ['focused', { backend: 'wasm', threads: 1 }, { sims: 400, batch: 1, maxMs: 8_000 }],
-  ['sharp', { backend: 'webgpu', threads: 4 }, { sims: 800, batch: 8, maxMs: 15_000 }],
-  ['sharp', { backend: 'wasm', threads: 2 }, { sims: 800, batch: 4, maxMs: 15_000 }],
-  ['sharp', { backend: 'wasm', threads: 1 }, { sims: 800, batch: 1, maxMs: 15_000 }],
-  ['awakened', { backend: 'webgpu', threads: 4 }, { sims: 1600, batch: 8, maxMs: 30_000 }],
-  ['awakened', { backend: 'wasm', threads: 2 }, { sims: 1600, batch: 4, maxMs: 30_000 }],
-  ['awakened', { backend: 'wasm', threads: 1 }, { sims: 1600, batch: 1, maxMs: 30_000 }],
+  ['casual', { backend: 'webgpu', threads: 4 }, { sims: 100, batch: 2, maxMs: 2_000, inTreeMate: 'auto' }],
+  ['casual', { backend: 'wasm', threads: 2 }, { sims: 100, batch: 2, maxMs: 2_000, inTreeMate: 'auto' }],
+  ['casual', { backend: 'wasm', threads: 1 }, { sims: 100, batch: 1, maxMs: 2_000, inTreeMate: 'auto' }],
+  ['focused', { backend: 'webgpu', threads: 4 }, { sims: 400, batch: 8, maxMs: 8_000, inTreeMate: 'auto' }],
+  ['focused', { backend: 'wasm', threads: 2 }, { sims: 400, batch: 4, maxMs: 8_000, inTreeMate: 'auto' }],
+  ['focused', { backend: 'wasm', threads: 1 }, { sims: 400, batch: 1, maxMs: 8_000, inTreeMate: 'auto' }],
+  ['sharp', { backend: 'webgpu', threads: 4 }, { sims: 800, batch: 8, maxMs: 15_000, inTreeMate: 'auto' }],
+  ['sharp', { backend: 'wasm', threads: 2 }, { sims: 800, batch: 4, maxMs: 15_000, inTreeMate: 'auto' }],
+  ['sharp', { backend: 'wasm', threads: 1 }, { sims: 800, batch: 1, maxMs: 15_000, inTreeMate: 'auto' }],
+  ['awakened', { backend: 'webgpu', threads: 4 }, { sims: 1600, batch: 8, maxMs: 30_000, inTreeMate: 'auto' }],
+  ['awakened', { backend: 'wasm', threads: 2 }, { sims: 1600, batch: 4, maxMs: 30_000, inTreeMate: 'auto' }],
+  ['awakened', { backend: 'wasm', threads: 1 }, { sims: 1600, batch: 1, maxMs: 30_000, inTreeMate: 'auto' }],
   // Two common real-world records (webgpu without cross-origin isolation;
   // wasm at a thread count above the measured 2): threads beyond "mt vs 1t"
   // must not change which batch is picked.
-  ['focused', { backend: 'webgpu', threads: 1 }, { sims: 400, batch: 8, maxMs: 8_000 }],
-  ['focused', { backend: 'wasm', threads: 8 }, { sims: 400, batch: 4, maxMs: 8_000 }],
+  ['focused', { backend: 'webgpu', threads: 1 }, { sims: 400, batch: 8, maxMs: 8_000, inTreeMate: 'auto' }],
+  ['focused', { backend: 'wasm', threads: 8 }, { sims: 400, batch: 4, maxMs: 8_000, inTreeMate: 'auto' }],
 ];
 
-test('resolveLevel pins the exact {sims, batch, maxMs} for 14 level/backend combinations (AC1)', () => {
+test('resolveLevel pins the exact {sims, batch, maxMs, inTreeMate} for 14 level/backend combinations (AC1)', () => {
   assert.equal(ROWS.length, 14);
   for (const [name, record, expected] of ROWS) {
     assert.deepEqual(resolveLevel(name, record), expected, `${name} / ${JSON.stringify(record)}`);
@@ -56,6 +57,10 @@ test('LEVELS, each entry and each entry\'s batch are frozen', () => {
     assert.ok(Object.isFrozen(LEVELS[name]), name);
     assert.ok(Object.isFrozen(LEVELS[name].batch), `${name}.batch`);
   }
+});
+
+test('IN_TREE_MATE_BACKENDS is frozen', () => {
+  assert.ok(Object.isFrozen(IN_TREE_MATE_BACKENDS));
 });
 
 test('DEFAULT_LEVEL is focused', () => {

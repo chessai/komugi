@@ -2,7 +2,7 @@
 // RepetitionRule the key is built under (src/komugi/engine/repetition.py).
 
 import { Board } from './board.ts';
-import { HAND_SIZE, MT_ARATA, MT_CAPTURE, MT_ROUTE, NUM_CELLS } from './constants.ts';
+import { HAND_SIZE, MT_ARATA, MT_CAPTURE, MT_ROUTE, NUM_CELLS, NUM_SQUARES, TIERS } from './constants.ts';
 import { generateRecords } from './movegen.ts';
 
 // A string enum (RepetitionRule(str, Enum) on the Python side) so a rule
@@ -269,4 +269,38 @@ export class RepetitionCounts {
     rows.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
     return rows.map((r) => r.join(':')).join('|');
   }
+
+  // KOM-1448 (R2 as refined by R13): whether some key at count
+  // >= 2 has a placement -- a key's leading NUM_CELLS bytes under either
+  // rule: 81 squares of 3 tiers -- that differs from the placement of `key`
+  // (the current position's key) in at most `maxSquares` squares.
+  repeatedWithin(key: Uint8Array, maxSquares: number): boolean {
+    for (const chain of this.buckets.values()) {
+      for (const slot of chain) {
+        if (slot.count >= 2 && squaresChanged(slot.bytes, key, maxSquares) <= maxSquares) return true;
+      }
+    }
+    return false;
+  }
+
+  // KOM-1448: how many keys are at count >= 2.
+  repeatedKeys(): number {
+    let n = 0;
+    for (const chain of this.buckets.values()) for (const slot of chain) if (slot.count >= 2) n += 1;
+    return n;
+  }
+}
+
+// KOM-1448 (R13): the squares (of NUM_SQUARES, TIERS cells each)
+// where two placements differ, counted up to `limit` + 1.
+export function squaresChanged(a: Uint8Array, b: Uint8Array, limit: number = NUM_SQUARES): number {
+  let n = 0;
+  for (let s = 0; s < NUM_SQUARES; s++) {
+    const i = s * TIERS;
+    if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) {
+      n += 1;
+      if (n > limit) return n;
+    }
+  }
+  return n;
 }

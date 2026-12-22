@@ -24,6 +24,9 @@ node --test ci/release/verify-model-release.test.mjs
 cd packages/engine
 tsc -p tsconfig.json
 npm run build
+# The no-Python meta-test runs the suite again, nested, under this limit:
+# 30 minutes, for a 4-vCPU runner (its own default, 600 s, fits a workstation).
+export KOM_NO_PYTHON_TIMEOUT_MS="${KOM_NO_PYTHON_TIMEOUT_MS:-1800000}"
 npm test
 npm run test:pack
 npm run typecheck:strict

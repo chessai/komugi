@@ -35,14 +35,24 @@ export function predictReplies(root: MatchNode, chosenAction: number, k: number)
   // reconstructed-from-fixture stand-in, inside this worker.
   const child = root.children.get(chosenIndex) as MatchNode | undefined;
   if (child === undefined || child.isTerminal || child.width === 0) return [];
-  const indices = Array.from({ length: child.width }, (_, i) => i);
+  // KOM-1448 R9: replies the in-tree check proved lost for the replier are
+  // skipped (no reply is ever proven with the check off).
+  const indices = Array.from({ length: child.width }, (_, i) => i).filter((i) => !provenLostReply(child, i));
   indices.sort((a, b) => {
     const byVisits = child.visits[b]! - child.visits[a]!;
     if (byVisits !== 0) return byVisits;
     return child.actions[a]! - child.actions[b]!;
   });
-  const top = Math.max(0, Math.min(k, child.width));
+  const top = Math.max(0, Math.min(k, indices.length));
   return indices.slice(0, top).map((i) => child.actions[i]!);
+}
+
+// KOM-1448: the reply at `index` of `node` leads to a node proven a win for
+// the other colour.
+function provenLostReply(node: MatchNode, index: number): boolean {
+  const reply = node.children.get(index) as MatchNode | undefined;
+  if (reply === undefined || !reply.proven) return false;
+  return (reply.toPlay === node.toPlay ? reply.proven : -reply.proven) < 0;
 }
 
 // ---- C2: the ponder cache key -----------------------------------------------

@@ -121,7 +121,9 @@ export function childBiasCorrection(
     for (let i = 0; i < node.width; i++) {
       const weight = node.weight[i]!;
       const child = node.children.get(i);
-      if (weight <= 0.0 || child === undefined || child.isTerminal) continue;
+      // KOM-1448 R9: a proven child is skipped like a terminal one (never
+      // set with the in-tree check off).
+      if (weight <= 0.0 || child === undefined || child.isTerminal || child.proven) continue;
       const fraction = clip((weight - child.totalWeight()) / weight, 0.0, 1.0);
       const key = biasKeyOf(node.toPlay, node.actions[i]!, previousAction, config.num_actions);
       const reading = bias.read(key);

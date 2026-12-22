@@ -208,6 +208,18 @@ export class Game {
     return this.undoStack.length;
   }
 
+  // KOM-1448 (R2 as refined by R13): whether some key at count
+  // >= 2 (game history and every position played since) has a placement
+  // within `maxSquares` changed squares of the current board's.
+  repeatedKeyWithin(maxSquares: number): boolean {
+    return this.counts.repeatedWithin(this.key, maxSquares);
+  }
+
+  // KOM-1448: how many keys are at count >= 2.
+  repeatedKeyCount(): number {
+    return this.counts.repeatedKeys();
+  }
+
   // Occurrences of the CURRENT position's key, this one included
   // (game.py:514-522).
   repetitionCount(): number {

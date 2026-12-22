@@ -4,6 +4,7 @@
 // package.json promises actually ships.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -22,6 +23,10 @@ const REQUIRED_ENTRIES = [
   'dist/worker.d.ts',
   'dist/client.js',
   'dist/client.d.ts',
+  'dist/mate.js',
+  'dist/mate.d.ts',
+  'dist/mate/registry.js',
+  'dist/mate/wasm_bytes.js',
   'README.md',
   'CHANGELOG.md',
   'LICENSE',
@@ -108,6 +113,21 @@ test('package.json declares exactly one bin entry, komugi-assets, shipped in the
       fileList.includes(binTarget.replace(/^\.\//, '')),
       `npm pack is missing the bin target ${binTarget}`,
     );
+  } finally {
+    pack.cleanup();
+  }
+});
+
+// KOM-1471: the shipped mate solver is compiled from code that descends from
+// gungi.js and links Rust's own libraries; the packed NOTICE names each.
+test('the packed NOTICE names every component the mate solver carries', () => {
+  const pack = npmPack(ENGINE_DIR);
+  try {
+    const notice = execFileSync('tar', ['-xzOf', pack.tarballPath, 'package/NOTICE'], { encoding: 'utf8' });
+    const lines = notice.split('\n');
+    for (const name of ['Rust standard library', 'compiler_builtins', 'hashbrown', 'dlmalloc', 'gungi.js']) {
+      assert.ok(lines.some((line) => line.includes(name)), `NOTICE has no line naming ${name}`);
+    }
   } finally {
     pack.cleanup();
   }

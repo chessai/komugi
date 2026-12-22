@@ -44,6 +44,12 @@ default from those versions. CI tests Node 22 and 24.
   body of a dedicated worker. Importing it installs the message handler
   automatically, but only inside a real dedicated-worker scope; it is a
   no-op anywhere else (including inside an Emscripten pthread worker).
+- **`@komugi-ai/engine/mate`** — the solver of the mate check (see "Mate
+  check"), its WebAssembly included: about 185 KB of script. Call its
+  `registerMateSolver()` in your worker file. No other entry imports it, so
+  a bundle without this import does not carry the solver. The search code
+  that uses it is in every worker bundle: about 14 KB minified, 4.6 KB
+  gzipped.
 
 A rules-only import, with no worker and no model:
 
@@ -70,12 +76,14 @@ by the rules after the cap.
 
 ## Running in a worker
 
-Point your bundler's worker constructor at a small host file of your own
-that imports the worker entry — a side-effect import, not a re-export:
+Point your bundler's worker constructor at a small host file of your own,
+here `komugi.worker.ts`, that imports the worker entry — a side-effect
+import, not a re-export — and registers the mate check's solver:
 
 ```ts
-// komugi.worker.ts
+import { registerMateSolver } from '@komugi-ai/engine/mate';
 import '@komugi-ai/engine/worker';
+registerMateSolver();
 ```
 
 ```ts
@@ -100,6 +108,17 @@ host's listeners. `options` lets a host inject its own
 model fetcher, its own `onnxruntime-web` loader, or its own GPU adapter in
 place of the defaults (used by this package's own tests to run without a
 real network or a real browser).
+
+The two `registerMateSolver` lines are optional: without them the engine
+plays without the mate check (see "Mate check"). Call it in the worker file,
+since it registers the solver only for the worker or page that calls it. It
+compiles the solver before it returns, so the first search already has it, and
+it answers `'registered'` (also when called again), `'unsupported'` (no
+WebAssembly, or inside an Emscripten pthread worker, where it does nothing) or
+`'failed'` (the solver did not compile, for example under a Content Security
+Policy without `'wasm-unsafe-eval'`). It never throws. After `'unsupported'` or
+`'failed'` nothing is registered, the engine plays without the check, and a
+later call tries again.
 
 Once the worker is running, initialize it with an `init` message carrying:
 
@@ -171,6 +190,25 @@ if (result.status === 'move') {
   // show result.failure.message and a "Try again" action: client.retry() then client.play(...)
 }
 ```
+
+To play at a strength level, wait for `init()` and spread `resolveLevel()` into
+`play()`, with every move of the game so far as `history`:
+
+```ts
+import { resolveLevel } from '@komugi-ai/engine';
+
+const ready = await client.init(); // resolves at once when the worker is ready
+if (ready.status === 'ready') {
+  const result = await client.play({ fen, history, ...resolveLevel('focused', ready.info) });
+}
+```
+
+Send `history` with every play. The engine uses it for repetitions and to tell
+games apart (see "One client, many games"), and the mate check stays off without
+it. For a game that does not begin at the Advanced starting position, send its
+first position as `start`. `start` and `history` together must be the whole game.
+With a position from the middle of a game as `start`, the engine cannot know which
+positions occurred before it, or how many plies were played.
 
 Just like the worker protocol itself, `KomugiClient` never substitutes
 another engine's move for Komugi's own: there is no option, callback, or
@@ -322,15 +360,18 @@ result early and can watch it while it runs.
 - **`onProgress`** (a `KomugiClient` constructor option) is called with
   each progress event while an opted-in search runs: `playouts`
   (cumulative, strictly increasing), `bestSan`/`bestAction` (the search's
-  current pick), `rootWdl`, `pv`, and, when the request's `topN > 0`,
-  `topMoves`.
+  current pick), `rootWdl`, `pv` (the expected line, starting with that
+  pick), and, when the request's `topN > 0`, `topMoves`.
 - **`topN`** (on a play or an `analyze()` request) ranks the root's moves
   the way the engine itself chooses between them, without the post-search
   checks: when `stats.tactical.overridden` is set or
   `stats.tactical.dropMateRefuted` is not empty, the move played can be
-  another one. A win found before the search is listed first. The reply's (and any progress event's) `topMoves`
-  holds up to `topN` entries, each with `action`, `san`, `descriptor`,
-  `visits`, `wdlMean`, `prior`, `lcbEligible`, and `lcbScore`.
+  another one. So it can, rarely, when the mate check has proven a move at the
+  root won or lost; a progress event's `bestSan` can then differ from its
+  first `topMoves` entry as well. A win found before the search is listed
+  first. The reply's (and any progress event's) `topMoves` holds up to
+  `topN` entries, each with `action`, `san`, `descriptor`, `visits`,
+  `wdlMean`, `prior`, `lcbEligible`, and `lcbScore`.
 - **`stop()`** means *abandon*: it settles the pending play or analysis
   `{ status: 'stopped' }` immediately and never hands back a move, and it
   ends the worker's pondering. If the search has already reached the worker,
@@ -549,10 +590,15 @@ engine-level fallback — a request must give exactly one of `sims` or
 (`webgpu`/`wasmMt`/`wasm1t`). The table is frozen, including each entry's
 `batch` object. `resolveLevel(name, { backend, threads })` is the pure
 function behind level resolution, turning a level name and the already
-backend/thread-selected session into the exact `{ sims, batch, maxMs }` a
-raw request would otherwise have to spell out; `backendCaseOf(backend,
+backend/thread-selected session into the exact `{ sims, batch, maxMs,
+inTreeMate }` a raw request would otherwise have to spell out; `backendCaseOf(backend,
 threads)` is the three-way backend classification (`'webgpu' | 'wasm-mt' |
 'wasm-1t'`) it resolves against.
+
+`resolveLevel()` also returns `inTreeMate: 'auto'`, at every level: the engine
+decides by its backend whether the mate check runs (see "Mate check"). Spread the
+whole result into `play()`, so that this field goes with it. A `level` request
+counts as `'auto'` unless it carries an `inTreeMate` of its own.
 
 A `level` field is only accepted by the fast-search path; sending it
 alongside `sims`, `batch`, or `maxMs` is a request error, and an unknown
@@ -569,7 +615,16 @@ round-trip time of a reply. A reply's wall time can exceed `capMs` by:
   during `init`.
 - *inside the capped window but never checked against the cap:* the root
   evaluation, and the batch of evaluator calls already in flight when the
-  cap is reached (at most one evaluator call's worth of extra time).
+  cap is reached (at most one evaluator call's worth of extra time). The mate
+  check of the positions in that batch belongs to it.
+- *inside the capped window but checked only between steps:* with the mate check
+  on, the look for the engine's own mate of at most five plies, before the first
+  playout. It takes up to 2,000 solver nodes and, only when those prove a mate,
+  one or two searches for its first move, of up to 1,000 and 6,000 nodes, in
+  TypeScript. The cap is checked before it starts and between those two
+  searches. When it finds the move, there are no playouts. A ponder search
+  looks for such a mate too and cannot be interrupted while it does, so a
+  request that arrives then waits until the look ends.
 - *after the last check:* the post-search refutation survey, then move
   notation and predicted-reply bookkeeping. The survey (can any reply
   capture the Marshal?) always finishes checking the move the search will
@@ -584,19 +639,80 @@ round-trip time of a reply. A reply's wall time can exceed `capMs` by:
 - *also after the last check:* the forced-mate test (could the opponent
   answer the chosen move with a check so that every reply allows mate?).
   Like the survey of the chosen move, it runs past the cap, and at the end
-  of a ponder search: up to 500 search nodes per move tested and 2,000 in
-  all, plus up to 3,000 positions, shared by every replacement, to survey
-  those for an immediate loss. Outside the draft, the same test also runs
-  once before the search (500 nodes), for the engine's own mate. Together
-  they usually take a few milliseconds. Over 21,000 moves in random
-  positions on a desktop, under the `komugi` and `ligungi` rules, 95% took
-  under 23 ms and the slowest 112 ms; the slowest cases we could construct
-  took about 400 ms. Under `gungijs` those were 32, 260 and 800 ms.
-  Expect a few times that on a slow device. `config.dropMateDefence: false`
-  turns both off.
+  of a ponder search. It looks five plies ahead first, up to 2,000 search
+  nodes per move tested and 2,000 in all, and then, unless that proved a
+  mate, three plies ahead, up to 500 per move tested and 2,000 in all. Up to
+  3,000 positions more, shared by every replacement, go to a survey of
+  those for an immediate loss. Outside the draft, a three-ply test also runs
+  once before the search (500 nodes), for the engine's own mate.
+  `config.dropMateDefence: false` turns both off. Without the five-ply part,
+  which 0.3.0 did not have, they usually take a few milliseconds: over 21,000
+  moves in random positions on a desktop, under the `komugi` and `ligungi`
+  rules, 95% took under 23 ms and the slowest 112 ms; the slowest cases we
+  could construct took about 400 ms. Under `gungijs` those were 32, 260 and
+  800 ms. The five-ply part adds to that. Expect a few times as much on a slow
+  device.
 
 A host picking a client-side request timeout should budget `capMs` plus
 those terms, not `capMs` alone.
+
+## Mate check
+
+With the mate check on, the engine tests each new position its search reaches
+after the draft for a forced mate by the side to move: at most five plies, every
+attacking move a check, up to 500 solver nodes. A proven position counts as won
+in the search, whatever the network thinks of it. Before the search, the engine
+also looks for its own mate of at most five plies, and plays the first move at
+once when it finds one.
+
+It is on only when all of this holds:
+
+- the worker file has registered the solver (see "Running in a worker");
+- the request asks for it: `inTreeMate: 'auto'`, which `resolveLevel()` returns
+  and a `level` request implies, or `inTreeMate: true`;
+- with `'auto'`, the search runs on a backend where `IN_TREE_MATE_BACKENDS` has it
+  on: `webgpu: true`, `wasm1t: true` (one thread), `wasmMt: false` (more threads).
+  It is the same for every level. `inTreeMateAutoOn({ backend, threads })` answers
+  for one backend. `true` means on for any backend;
+- the request's `history` leads to its `fen`;
+- the rules are `komugi` or `ligungi`, and the game has no `scoreTerminal` hook;
+- the request is not an analysis.
+
+Otherwise the search is the one the engine runs without the check, and nothing is
+reported as an error. What that means for a host whose worker has registered the
+solver:
+
+| The host | The mate check |
+| --- | --- |
+| spreads `resolveLevel(level, ready.info)` into `play()` | on for WebGPU and one-thread wasm, off for multi-threaded wasm |
+| sends `{ level }` to the worker itself | the same |
+| reads `LEVELS`, or passes on only `sims`, `batch` and `maxMs` | off: also pass on `inTreeMate` |
+| sends its own `sims` or `maxMs` | off, unless the request has `inTreeMate: 'auto'` or `true` |
+| sends no `history`, or one that does not lead to `fen` | off, even with `true` |
+| adds `inTreeMate: false` | off |
+
+A search that loses its backend and is retried on another one is decided again
+there: after WebGPU, `'auto'` stays on when wasm runs on one thread and turns off
+when it runs on more. A ponder search runs the check when the search before it
+did, and its result only answers a request that would run it the same way.
+`config.dropMateDefence` is a separate switch, for the forced-mate test of the move
+about to be played (see "What `capMs` bounds"). An engine built with
+`new WorkerEngine({ inTreeMate: null })` never runs the check.
+
+A reply whose search ran the check has `stats.inTreeMate`: how many positions were
+tested, how many were proven, and what the look before the search did. It is for
+diagnosis, and its fields may change in any minor release.
+
+Strength was measured near 400 simulations per move, `focused`'s number, on WebGPU
+and on one-thread wasm: the check gained in both matches (the CHANGELOG has the
+figures). Every match game began after a draft played at random, the same for both
+colours, so the engine's own drafting is not part of the result; the gain in a
+normal game was not measured and may be smaller. Each match stopped when it
+accepted a gain, and such a match tends to overstate the gain's size. Nothing was
+measured at `casual`, `sharp` or `awakened`, nor on multi-threaded wasm.
+
+The check misses mates that need a quiet move or more than five plies, and
+positions the search does not reach, so the engine can still be mated.
 
 ## Failure codes
 
@@ -685,6 +801,10 @@ while the client's `init` is pending, that `init` fails too.
 
   Without these headers, `onnxruntime-web` still works, but falls back to
   a single-threaded backend.
+- Under a Content Security Policy, the mate check's solver needs
+  `'wasm-unsafe-eval'` in the `script-src` of the worker script's own response,
+  as `onnxruntime-web` does. Without it `registerMateSolver()` answers
+  `'failed'`, and the mate check stays off.
 - Multi-threaded wasm without the `onnxruntime-web-use-extern-wasm`
   condition below (see Bundler configuration) can stall instead of
   failing outright — see that section for why.
@@ -718,7 +838,8 @@ while the client's `init` is pending, that `init` fails too.
 
 - Requires Node 22.18 or later, or 23.6 or later (for native TypeScript
   type stripping).
-- `npm test` runs the suite.
+- `npm test` runs the suite. On a small or busy machine set
+  `KOM_NO_PYTHON_TIMEOUT_MS` (see "Tests" below).
 - `npm run build` emits the `dist/` directory published to npm.
 - Some suites are fixture-backed and need fixture files exported by the
   Komugi repository's own Python tooling; they are not required to build
@@ -735,11 +856,14 @@ that default, with the reason `requires KOM_FULL_REGRESSION=1`, since no
 model is committed to this package.
 
 - `npm test` — the default suite against the committed fixtures; the
-  ONNX-backed suites skip. Two suites type-check a small fixture project
+  ONNX-backed suites skip. Four suites type-check a small fixture project
   with `tsc`: they use `KOM_TSC` (set by `nix develop .#ci`, not `.#test`),
   else `typescript` installed under `node_modules`, else a `tsc` on `PATH`,
   and skip, saying so, when none is found (under `test:full` they fail
-  instead).
+  instead). One test runs nearly the whole suite again, without Python, and
+  fails if that takes more than 600 s. Where that is too short, set
+  `KOM_NO_PYTHON_TIMEOUT_MS` to a longer time in milliseconds:
+  `KOM_NO_PYTHON_TIMEOUT_MS=1800000 npm test` allows 30 minutes.
 - `npm run test:full` — the same suite with `KOM_FULL_REGRESSION=1` and
   every fixture environment variable set (`KOM_MODEL` to an `.onnx` model
   and `KOM_ONNX_FIXTURE` to inputs and outputs for it); nothing skips. The

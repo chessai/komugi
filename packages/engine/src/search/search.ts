@@ -21,7 +21,13 @@
 
 import { playLegal, type Game } from '../game.ts';
 import type { MatchNode } from './node.ts';
-import { lcbScores, nodeUtility, selectAction, type MatchConfig as SelectConfig } from './select.ts';
+import {
+  lcbScores,
+  nodeUtility,
+  selectAction,
+  type BiasReader,
+  type MatchConfig as SelectConfig,
+} from './select.ts';
 import type { MatchState, WdlEval } from './state.ts';
 import {
   runBatchGenAsync,
@@ -38,6 +44,8 @@ import { colorOf, typeIndex, type Board } from '../board.ts';
 import { MARSHAL, WHITE } from '../constants.ts';
 import { inCheck } from '../terminal.ts';
 import { ownMateWitness, verifyOpponentMate } from '../tsume.ts';
+import { InTreeMateRun, type InTreeMateOptions, type InTreeMateStats } from './intree_mate.ts';
+import { rootOwnMate } from './root_tier.ts';
 
 const WDL = 3;
 
@@ -110,6 +118,8 @@ export interface MatchResult {
   // MatchTactical.truncated already means "the survey hit its transition
   // cap", an unrelated condition.
   deadlineHit: boolean;
+  // KOM-1448 D7: present only when SearchOptions.inTreeMate was set.
+  inTreeMate?: InTreeMateStats;
 }
 
 // KOM-1081: where one search's wall time went, in the clock's units
@@ -159,7 +169,8 @@ export interface SearchOptions {
   // mid-batch, since an in-flight evaluation cannot be cancelled (design
   // 5.3). Present => searchFast/searchFastAsync route through
   // searchBatchedGen regardless of the requested batch (the deadline has
-  // exactly one implementation). Unread by search()/searchAsync().
+  // exactly one implementation). Unread by search()/searchAsync(), except
+  // that the root own-mate tier (root_tier.ts) polls it in every body.
   shouldStop?: () => boolean;
   // KOM-1195 U3 (design section 4): called at every chunk boundary of the
   // chunked loop, the last included, right after playoutsUsed is updated and
@@ -180,6 +191,9 @@ export interface SearchOptions {
   // tacticalTransitionCap bounds those. Must have no side effects. Absent,
   // only the cap bounds the survey and it reads no clock.
   surveyShouldStop?: () => boolean;
+  // KOM-1448 (D1): the in-tree mate check. Null or absent: off,
+  // and every search output is what it was without this option.
+  inTreeMate?: InTreeMateOptions | null;
 }
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
@@ -514,8 +528,14 @@ function runDropMateLoop(
   allowed: Uint8Array,
   survey: TacticalSurvey,
   opts: SearchOptions,
+  provenLost: Uint8Array | null = null,
 ): [number, number[]] {
-  const base = anyTrue(allowed) && !allTrue(allowed) ? allowed : new Uint8Array(root.width).fill(1);
+  let base = anyTrue(allowed) && !allTrue(allowed) ? allowed : new Uint8Array(root.width).fill(1);
+  // KOM-1448 R3: no replacement the in-tree check proved lost.
+  if (provenLost !== null) {
+    base = Uint8Array.from(base);
+    for (let i = 0; i < root.width; i++) if (provenLost[i]) base[i] = 0;
+  }
   const log = opts.dropMateLog;
   const verify: DropMateVerify = (i, budget, plies = 3) => {
     const result = dropMateVerdict(state, root.actions[i]!, budget, plies);
@@ -809,6 +829,106 @@ export class TacticalSurvey {
   }
 }
 
+// KOM-1448 D6 (R3): the root's children the in-tree check flagged, for the
+// root's mover: PL (a proven win: the child is a proven loss for its side to
+// move) and PW (a proven loss). Null when there are none.
+export interface InTreeMateRootFlags {
+  pl: Uint8Array;
+  pw: Uint8Array;
+  plCount: number;
+  pwCount: number;
+  run: InTreeMateRun;
+}
+
+export function inTreeMateRootFlags(root: MatchNode, run: InTreeMateRun): InTreeMateRootFlags | null {
+  const pl = new Uint8Array(root.width);
+  const pw = new Uint8Array(root.width);
+  let plCount = 0;
+  let pwCount = 0;
+  for (let i = 0; i < root.width; i++) {
+    const outcome = run.edgeOutcome(root, i);
+    if (outcome > 0) {
+      pl[i] = 1;
+      plCount += 1;
+    } else if (outcome < 0) {
+      pw[i] = 1;
+      pwCount += 1;
+    }
+  }
+  run.stats.rootPL = plCount;
+  run.stats.rootPW = pwCount;
+  return plCount + pwCount === 0 ? null : { pl, pw, plCount, pwCount, run };
+}
+
+// R3's choice among the edges `mask` allows (null: all of them): the LCB
+// best PL edge when there is one; else the LCB best edge that is not PW when
+// that excludes something and leaves something; else every candidate is PW
+// (or none is) and the choice is the one without the flags (`plain`, the
+// caller's own choice over the same mask). `plain` is passed in, not
+// recomputed, so a search whose flags change nothing chooses exactly as it
+// would without them.
+export function inTreeMateRootPick(
+  root: MatchNode,
+  config: SelectConfig,
+  bias: BiasReader,
+  flags: InTreeMateRootFlags,
+  mask: Uint8Array | null,
+  plain: number,
+): number {
+  const width = root.width;
+  const win = new Uint8Array(width);
+  const keep = new Uint8Array(width);
+  let anyWin = false;
+  let keepCount = 0;
+  let candidates = 0;
+  for (let i = 0; i < width; i++) {
+    if (mask !== null && !mask[i]) continue;
+    candidates += 1;
+    if (flags.pl[i]) {
+      win[i] = 1;
+      anyWin = true;
+    }
+    if (!flags.pw[i]) {
+      keep[i] = 1;
+      keepCount += 1;
+    }
+  }
+  let chosen = plain;
+  if (anyWin) chosen = selectAction(root, config, { bias, allowed: win });
+  else if (keepCount > 0 && keepCount < candidates) chosen = selectAction(root, config, { bias, allowed: keep });
+  if (mask === null && chosen !== plain) flags.run.stats.rootFrom = root.actions[plain]!;
+  return chosen;
+}
+
+// R3: a root filter (the survey's `allowed` mask, the drop-mate tiers'
+// refuted action ids) struck a PL edge -- a soundness alarm; the filters'
+// choice stands.
+export function inTreeMateRootAlarms(
+  flags: InTreeMateRootFlags,
+  root: MatchNode,
+  allowed: Uint8Array | null,
+  refuted: readonly number[],
+): void {
+  if (allowed !== null && anyTrue(allowed) && !allTrue(allowed)) {
+    for (let i = 0; i < root.width; i++) if (flags.pl[i] && !allowed[i]) flags.run.stats.rootAlarms += 1;
+  }
+  for (const action of refuted) {
+    const i = root.childIndex(action);
+    if (i !== null && flags.pl[i]) flags.run.stats.rootAlarms += 1;
+  }
+}
+
+function inTreeMateRootPlayed(flags: InTreeMateRootFlags, index: number): void {
+  flags.run.stats.rootPlayed = flags.pl[index] ? 'win' : flags.pw[index] ? 'loss' : null;
+}
+
+// KOM-1448: the result with the check's stats, when the check is on.
+function withInTreeMate(result: MatchResult, tree: MatchTree, root: MatchNode, state: MatchState): MatchResult {
+  const mate = tree.inTreeMate;
+  if (mate !== null) result.inTreeMate = mate.finish(root, state.game);
+  return result;
+}
+
 function buildResult(
   tree: MatchTree,
   config: SelectConfig,
@@ -872,6 +992,9 @@ function* searchGen(
   timer: PhaseTimer | null,
 ): Generator<Promise<WdlEval>, MatchResult, WdlEval> {
   tree.clear();
+  // KOM-1448 D1/D3: this search's in-tree check (its own solver instance), or
+  // none.
+  tree.inTreeMate = opts.inTreeMate ? new InTreeMateRun(opts.inTreeMate, state.game) : null;
   const nodesAtEntry = tree.nodeCount;
   const evaluationsBefore = tree.evaluations;
 
@@ -922,29 +1045,47 @@ function* searchGen(
       // A proven win, played without spending a playout on deciding whether
       // to. The record is the root's statistics as they stand -- one
       // evaluation, no descent.
-      return buildResult(tree, config, root, {
+      return withInTreeMate(buildResult(tree, config, root, {
         action: witness,
         playoutsUsed: 0,
         nodesAtEntry,
         evaluationsBefore,
         tactical: survey.record({ rootWitness: witness, dropMate: dropMateIdle }),
         deadlineHit: false,
-      }, timer);
+      }, timer), tree, root, state);
     }
     if (dropMate && !dropMateHook) {
       // D4: our own proven mate is played outright, like the 1-ply win.
       const own = dropMateOwn(state, DROP_MATE_OWN_NODE_BUDGET);
       timer?.lap('dropMateMs');
       if (own !== null) {
-        return buildResult(tree, config, root, {
+        return withInTreeMate(buildResult(tree, config, root, {
           action: own,
           playoutsUsed: 0,
           nodesAtEntry,
           evaluationsBefore,
           tactical: survey.record({ dropMate: { refuted: [], witness: own, skipped: null } }),
           deadlineHit: false,
-        }, timer);
+        }, timer), tree, root, state);
       }
+    }
+  }
+
+  // KOM-1471: the root own-mate tier, when the check has it on: a proven mate
+  // of at most 5 plies that nothing above played is played outright too.
+  if (tree.inTreeMate?.rootOwnMate === true) {
+    const own = rootOwnMate(tree.inTreeMate, state, opts);
+    timer?.lap('rootWinMs');
+    if (own !== null) {
+      return withInTreeMate(buildResult(tree, config, root, {
+        action: own,
+        playoutsUsed: 0,
+        nodesAtEntry,
+        evaluationsBefore,
+        // The tier plays only with the survey on (its 'discovery' guard).
+        tactical: survey!.record({ dropMate: dropMateIdle }),
+        deadlineHit: false,
+      }, timer), tree, root, state);
     }
   }
 
@@ -960,14 +1101,26 @@ function* searchGen(
   // The move choice reads the same design §A2-corrected child utilities the
   // descent does.
   let index = selectAction(root, config, { bias: tree.bias });
+  // KOM-1448 D6 (R3): the root's flagged children go in front of the root
+  // filters, as allowed masks (none with the check off or nothing flagged).
+  const mate = tree.inTreeMate;
+  const flags = mate === null ? null : inTreeMateRootFlags(root, mate);
+  if (flags !== null) index = inTreeMateRootPick(root, config, tree.bias, flags, null, index);
   timer?.lap('selectMs');
   let tactical: MatchTactical | null = null;
   if (survey !== null && drafting) {
     tactical = survey.record({ skippedReason: SKIPPED_DRAFT, dropMate: dropMateIdle });
   } else if (survey !== null) {
     const unfiltered = index;
-    const pick = (allowed: Uint8Array): number => filteredChoice(root, config, tree, unfiltered, allowed);
+    const pick =
+      flags === null
+        ? (allowed: Uint8Array): number => filteredChoice(root, config, tree, unfiltered, allowed)
+        : (allowed: Uint8Array): number =>
+            allTrue(allowed) || !anyTrue(allowed)
+              ? unfiltered
+              : inTreeMateRootPick(root, config, tree.bias, flags, allowed, filteredChoice(root, config, tree, unfiltered, allowed));
     const allowed = survey.refutationMask(state, root, pick);
+    if (flags !== null) inTreeMateRootAlarms(flags, root, allowed, []);
     const filtered = pick(allowed);
     // `overridden` keeps its survey-only meaning (filtered vs unfiltered),
     // computed before the drop-mate loop runs.
@@ -975,7 +1128,10 @@ function* searchGen(
     let dropMateRecord = dropMateIdle;
     if (dropMate && !dropMateHook) {
       timer?.lap('surveyMs');
-      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed, survey, opts);
+      const [loopIndex, refuted] = runDropMateLoop(
+        state, root, config, tree, filtered, allowed, survey, opts, flags === null ? null : flags.pw,
+      );
+      if (flags !== null) inTreeMateRootAlarms(flags, root, null, refuted);
       played = loopIndex;
       dropMateRecord = { refuted, witness: null, skipped: null };
       timer?.lap('dropMateMs');
@@ -987,15 +1143,16 @@ function* searchGen(
     index = played;
     timer?.lap('surveyMs');
   }
+  if (flags !== null) inTreeMateRootPlayed(flags, index);
 
-  return buildResult(tree, config, root, {
+  return withInTreeMate(buildResult(tree, config, root, {
     action: root.actions[index]!,
     playoutsUsed,
     nodesAtEntry,
     evaluationsBefore,
     tactical,
     deadlineHit: false,
-  }, timer);
+  }, timer), tree, root, state);
 }
 
 // KOM-1103: `ensureRootGen` is always single-leaf (the root is one
@@ -1048,6 +1205,9 @@ export function* searchBatchedGen(
   batch: number,
 ): Generator<Promise<WdlEval[]>, MatchResult, WdlEval[]> {
   tree.clear();
+  // KOM-1448 D1/D3: this search's in-tree check (its own solver instance), or
+  // none.
+  tree.inTreeMate = opts.inTreeMate ? new InTreeMateRun(opts.inTreeMate, state.game) : null;
   const nodesAtEntry = tree.nodeCount;
   const evaluationsBefore = tree.evaluations;
 
@@ -1091,29 +1251,47 @@ export function* searchBatchedGen(
     const witness = survey.rootWin(state);
     timer?.lap('rootWinMs');
     if (witness !== null) {
-      return buildResult(tree, config, root, {
+      return withInTreeMate(buildResult(tree, config, root, {
         action: witness,
         playoutsUsed: 0,
         nodesAtEntry,
         evaluationsBefore,
         tactical: survey.record({ rootWitness: witness, dropMate: dropMateIdle }),
         deadlineHit: false,
-      }, timer);
+      }, timer), tree, root, state);
     }
     if (dropMate && !dropMateHook) {
       // D4: our own proven mate is played outright, like the 1-ply win.
       const own = dropMateOwn(state, DROP_MATE_OWN_NODE_BUDGET);
       timer?.lap('dropMateMs');
       if (own !== null) {
-        return buildResult(tree, config, root, {
+        return withInTreeMate(buildResult(tree, config, root, {
           action: own,
           playoutsUsed: 0,
           nodesAtEntry,
           evaluationsBefore,
           tactical: survey.record({ dropMate: { refuted: [], witness: own, skipped: null } }),
           deadlineHit: false,
-        }, timer);
+        }, timer), tree, root, state);
       }
+    }
+  }
+
+  // KOM-1471: the root own-mate tier, when the check has it on: a proven mate
+  // of at most 5 plies that nothing above played is played outright too.
+  if (tree.inTreeMate?.rootOwnMate === true) {
+    const own = rootOwnMate(tree.inTreeMate, state, opts);
+    timer?.lap('rootWinMs');
+    if (own !== null) {
+      return withInTreeMate(buildResult(tree, config, root, {
+        action: own,
+        playoutsUsed: 0,
+        nodesAtEntry,
+        evaluationsBefore,
+        // The tier plays only with the survey on (its 'discovery' guard).
+        tactical: survey!.record({ dropMate: dropMateIdle }),
+        deadlineHit: false,
+      }, timer), tree, root, state);
     }
   }
 
@@ -1143,14 +1321,26 @@ export function* searchBatchedGen(
   timer?.lap('playoutsMs');
 
   let index = selectAction(root, config, { bias: tree.bias });
+  // KOM-1448 D6 (R3): the root's flagged children go in front of the root
+  // filters, as allowed masks (none with the check off or nothing flagged).
+  const mate = tree.inTreeMate;
+  const flags = mate === null ? null : inTreeMateRootFlags(root, mate);
+  if (flags !== null) index = inTreeMateRootPick(root, config, tree.bias, flags, null, index);
   timer?.lap('selectMs');
   let tactical: MatchTactical | null = null;
   if (survey !== null && drafting) {
     tactical = survey.record({ skippedReason: SKIPPED_DRAFT, dropMate: dropMateIdle });
   } else if (survey !== null) {
     const unfiltered = index;
-    const pick = (allowed: Uint8Array): number => filteredChoice(root, config, tree, unfiltered, allowed);
+    const pick =
+      flags === null
+        ? (allowed: Uint8Array): number => filteredChoice(root, config, tree, unfiltered, allowed)
+        : (allowed: Uint8Array): number =>
+            allTrue(allowed) || !anyTrue(allowed)
+              ? unfiltered
+              : inTreeMateRootPick(root, config, tree.bias, flags, allowed, filteredChoice(root, config, tree, unfiltered, allowed));
     const allowed = survey.refutationMask(state, root, pick);
+    if (flags !== null) inTreeMateRootAlarms(flags, root, allowed, []);
     const filtered = pick(allowed);
     // `overridden` keeps its survey-only meaning (filtered vs unfiltered),
     // computed before the drop-mate loop runs.
@@ -1158,7 +1348,10 @@ export function* searchBatchedGen(
     let dropMateRecord = dropMateIdle;
     if (dropMate && !dropMateHook) {
       timer?.lap('surveyMs');
-      const [loopIndex, refuted] = runDropMateLoop(state, root, config, tree, filtered, allowed, survey, opts);
+      const [loopIndex, refuted] = runDropMateLoop(
+        state, root, config, tree, filtered, allowed, survey, opts, flags === null ? null : flags.pw,
+      );
+      if (flags !== null) inTreeMateRootAlarms(flags, root, null, refuted);
       played = loopIndex;
       dropMateRecord = { refuted, witness: null, skipped: null };
       timer?.lap('dropMateMs');
@@ -1170,15 +1363,16 @@ export function* searchBatchedGen(
     index = played;
     timer?.lap('surveyMs');
   }
+  if (flags !== null) inTreeMateRootPlayed(flags, index);
 
-  return buildResult(tree, config, root, {
+  return withInTreeMate(buildResult(tree, config, root, {
     action: root.actions[index]!,
     playoutsUsed,
     nodesAtEntry,
     evaluationsBefore,
     tactical,
     deadlineHit,
-  }, timer);
+  }, timer), tree, root, state);
 }
 
 // KOM-1081: with a clock, the tree's evaluator is swapped for a timed
