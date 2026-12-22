@@ -59,6 +59,7 @@ export KOM_PAIRWISE="$FIXTURES/pairwise.json.gz"
 export KOM_RULES="$FIXTURES/rules_cases.json.gz"
 
 export KOM_FULL_REGRESSION=1
+export KOM_NO_PYTHON_TIMEOUT_MS="${KOM_NO_PYTHON_TIMEOUT_MS:-1800000}"
 files=()
 for file in test/*.test.ts; do
   [ "$file" = test/bench.test.ts ] || files+=("$file")

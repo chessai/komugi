@@ -45,6 +45,10 @@ ensure_ort_web_linked
 echo "==> example-smoke.sh: building the engine"
 (cd packages/engine && npm run build)
 
+# esbuild drops the types unchecked, and no other job checks the example's.
+echo "==> example-smoke.sh: type-checking the example"
+tsc -p packages/engine/examples/vite/tsconfig.json
+
 echo "==> example-smoke.sh: checking the model in $MODEL_DIR"
 PIN="$SCRIPT_DIR/released-model.json"
 if ! jq -r '.sha256 | to_entries[] | "\(.value)  \(.key)"' "$PIN" | (cd "$MODEL_DIR" && sha256sum --check --strict); then

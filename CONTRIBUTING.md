@@ -33,7 +33,7 @@ the compiled engine modules.
 
 From `packages/engine`, inside `nix develop .#ci`, which adds the TypeScript
 compiler (and `KOM_TSC`) and onnxruntime-web to Node and npm. In `.#test`
-there is no `tsc`: the three tests that type-check a fixture project skip,
+there is no `tsc`: the four tests that type-check a fixture project skip,
 and the build and `typecheck:strict` cannot run.
 
 ```sh
@@ -48,18 +48,18 @@ no model is committed to the package.
 ## Continuous integration
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull
-request and every push to `main`. Each job is one command you can run
-locally from the repository root:
+request and every push to `main`. Each job is one command (e2e two) you can
+run locally from the repository root:
 
 | Job | Command |
 | --- | --- |
 | engine | `nix develop .#ci -c bash ci/release/engine.sh` (build, `npm test`, `test:pack`, strict typecheck, and `ci/release/verify-model-release.test.mjs`) |
 | python | `KOMUGI_SKIP_TIMING=1 nix develop .#test -c bash ci/check.sh` (leaves out the `timing_sensitive` tests, which depend on wall time a small shared runner cannot hold steady) |
 | engine-full | `MODEL_DIR=<dir> nix develop .#ci -c bash ci/release/engine-full.sh` |
-| e2e | `MODEL_DIR=<dir> MOCK_PUBLIC_DIR=<dir> nix develop .#ci -c bash ci/release/e2e.sh` |
+| e2e | `MODEL_DIR=<dir> MOCK_PUBLIC_DIR=<dir> nix develop .#ci -c bash ci/release/e2e.sh`, then `MODEL_DIR=<dir> SMOKE_DIR=<new dir> nix develop .#ci -c bash ci/release/example-smoke.sh` |
 | engine-node22 | `nix shell --inputs-from . nixpkgs-test#nodejs_22 nixpkgs-test#typescript -c bash ci/release/engine-node22.sh` (the default suite without the no-Python meta-test, and `komugi-assets` from the TypeScript sources, on Node 22) |
 
-The last two test the released model, the one named in
+engine-full and e2e test the released model, the one named in
 [`ci/release/released-model.json`](ci/release/released-model.json). They
 download its card, `models.json` and `.onnx` into `MODEL_DIR` and check each
 against the sha256 committed there, and the three against each other, before
@@ -81,7 +81,12 @@ using them (`ci/release/fetch-model.py`).
   (`ci/release/e2e_driver.py`): every reply must be legal, return within
   the level's time cap plus a margin, and name its backend. It also checks
   that a forced worker crash is latched and recovered by `retry()`, and that
-  a wrong model sha256 fails `init`.
+  a wrong model sha256 fails `init`. Then `ci/release/example-smoke.sh`
+  type-checks the example page (`packages/engine/examples/vite`), bundles it
+  with esbuild and opens it twice in headless Chromium: once with the mate
+  check on, which must have tested positions and answered at each, and once
+  with it off. It downloads nothing, so `MODEL_DIR` must already hold the
+  model, and it removes `SMOKE_DIR` when it ends.
 
 When a new model release becomes the recommended one, update
 `released-model.json`: its `id`, the release's download URL, and the sha256
