@@ -59,7 +59,9 @@ Heads
     column, averaged over the horizons and then over the batch.
 ``draft_outcome``
     The WDL head's loss verbatim, against the ``draft_outcome`` column -- which
-    is ``wdl_target`` on draft rows and all zeros elsewhere. **The mask is the
+    is a copy of ``wdl_target`` on draft rows when ``draft_return_half_life``
+    is ``0`` (the default), the draft-end lambda-return ``G`` (KOM-1356)
+    otherwise, and all zeros elsewhere. **The mask is the
     target, not a sample weight** (KOM-005b D7): a zero-mass row contributes
     exactly zero through the same guard, with no new seam and no branch.
 

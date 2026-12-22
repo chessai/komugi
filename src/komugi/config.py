@@ -373,6 +373,34 @@ class SelfPlayConfig:
             policy-kind random plan) in which one seat plays a scripted early
             終 (KOM-1322; :mod:`komugi.selfplay.early_finish`). Finite, in
             ``[0, 0.25]``; default ``0.0`` (off).
+        draft_return_half_life: The lambda-return half-life ``H``
+            :func:`~komugi.selfplay.worker.finalize_rows` uses to write the
+            draft-end return ``G`` into each draft row's ``draft_outcome``
+            (KOM-1356 design section 2). ``0.0`` (default) keeps
+            ``draft_outcome`` the copy of ``wdl_target`` it is today, byte for
+            byte. Otherwise finite, in ``[1, 64]``.
+        draft_c_scale: The value of
+            :attr:`komugi.search.gumbel.GumbelConfig.c_scale` -- the Q-gain
+            cap -- while **the mover is drafting**
+            (KOM-1359 design section 3.1 item 5;
+            :meth:`~komugi.selfplay.worker.SelfPlayWorker._gumbel_config`
+            passes it as ``c_scale`` when ``in_draft`` and ``1.0`` otherwise).
+            ``1.0`` is the default and is off: it restores the ``c_scale``
+            every construction before this field existed implicitly played.
+            Must be in ``(0, 1]``.
+        draft_net: Path of a separate draft net's komugi checkpoint (KOM-1410 S,
+            design revision 4, section 4): the inference server answers every
+            position with either side still drafting from this net's WDL,
+            seam-corrected, and everything else from the main net
+            (:class:`komugi.selfplay.inference.DraftRoute`). ``None``
+            (default) is off: one net, as before this field existed.
+        draft_net_sha256: The sha256 of the file `draft_net` names (64
+            lowercase hex), checked when the file is loaded; given exactly when
+            `draft_net` is.
+        draft_seam: The seam correction to the draft net's ``w - l`` in Black's
+            frame (KOM-1402 gate B1); must equal the ``draft_seam`` in the
+            checkpoint's metadata. Finite, inside ``(-1, 1)``; ``0.0`` (the
+            default) whenever `draft_net` is ``None``.
 
     Raises:
         ValueError: If ``games_in_flight`` is outside ``[1, MAX_GAMES_IN_FLIGHT]``
@@ -402,7 +430,14 @@ class SelfPlayConfig:
             ``play_temp_opening``, or if a played-move temperature schedule
             that is not off is paired with a ``proof_mode`` other than
             ``"interval_v1"`` (checked always), or if ``early_finish_prob``
-            is not finite in ``[0, 0.25]`` (checked always).
+            is not finite in ``[0, 0.25]`` (checked always), or if
+            ``draft_return_half_life`` is neither ``0.0`` nor finite in
+            ``[1, 64]`` (checked always), or if ``draft_c_scale`` falls
+            outside ``(0, 1]`` (checked always), or if ``draft_net`` is an
+            empty string, or ``draft_net_sha256`` is not given exactly when
+            ``draft_net`` is or is not 64 lowercase hex, or ``draft_seam`` is
+            not finite inside ``(-1, 1)`` or is non-zero with ``draft_net``
+            ``None`` (checked always).
     """
 
     workers: int
@@ -478,6 +513,21 @@ class SelfPlayConfig:
     play_temp_floor: float = 0.0
     # KOM-1322: share of eligible games in which one seat plays a scripted early 終
     early_finish_prob: float = 0.0
+    # KOM-1356: the lambda-return half-life `finalize_rows` writes into
+    # `draft_outcome`. Appended for the same reason every field above it was:
+    # 0.0 is the flag off, the only value every run before this field existed
+    # implicitly chose.
+    draft_return_half_life: float = 0.0
+    # KOM-1359: appended for the same reason every field above it was -- the
+    # draft-phase Q-gain cap is a lever every construction before this field
+    # existed implicitly chose (1.0, off).
+    draft_c_scale: float = 1.0
+    # KOM-1420 (KOM-1410 S): appended for the same reason every field above it
+    # was -- every run before these fields existed served one net, which is
+    # what None / None / 0.0 restore.
+    draft_net: str | None = None
+    draft_net_sha256: str | None = None
+    draft_seam: float = 0.0
 
     def __post_init__(self) -> None:
         """Reject a lane count nobody has measured, and a book nobody has."""
@@ -727,6 +777,30 @@ class SelfPlayConfig:
             raise ValueError(
                 f"early_finish_prob must be finite and in [0, 0.25], got {v!r}"
             )
+        # KOM-1356. 0.0 is the flag off; any other value must be a half-life
+        # the lambda-return's `lam = 0.5 ** (1 / H)` can be taken of.
+        h = self.draft_return_half_life
+        if h != 0.0 and not (math.isfinite(h) and 1.0 <= h <= 64.0):
+            raise ValueError(
+                f"draft_return_half_life must be 0.0 or finite in [1, 64], "
+                f"got {h!r}"
+            )
+        # KOM-1359. `not <` / `not <=` so a NaN is refused here rather than
+        # discovered as a draft Q-gain cap that silently did nothing.
+        c = self.draft_c_scale
+        if not (math.isfinite(c) and 0.0 < c <= 1.0):
+            raise ValueError(
+                f"draft_c_scale must be finite and in (0, 1], got {c!r}"
+            )
+        # KOM-1420. Pure: the file itself is checked where it is loaded
+        # (komugi.campaign.factory), never here, because this runs on every
+        # unpickle in every worker.
+        _check_draft_net_fields(self.draft_net, self.draft_net_sha256, self.draft_seam)
+        # KOM-1424 (KOM-1420 review finding 4): one representation per seam. An
+        # int 0, a numpy float or a -0.0 would otherwise render differently in
+        # config_hash and in the search profile's digest than the 0.0 they mean,
+        # and an S-off config would read as a profile switch.
+        object.__setattr__(self, "draft_seam", float(self.draft_seam) + 0.0)
         # Last, and by the search's own validator rather than a copy of its
         # rules: an unknown mode, or a discovery layer with no proof layer to
         # consume what it backs up, is refused where the run is configured
@@ -776,8 +850,8 @@ class SelfPlayConfig:
         return _config_getstate(self)
 
     def __setstate__(self, state: object) -> None:
-        """Restore from a current (40-field) or legacy (39-, 34-, 29-, 28-,
-        27-, 25-, 21- or 19-field) payload.
+        """Restore from a current (45-field) or legacy (42-, 41-, 40-, 39-, 34-,
+        29-, 28-, 27-, 25-, 21- or 19-field) payload.
 
         ``_LEGACY_STATE_FIELDS`` is the field count as of KOM-159, before the
         two search modes were appended; such a payload predates the modes, so it
@@ -807,18 +881,29 @@ class SelfPlayConfig:
         ``_KOM1322_PRE_STATE_FIELDS`` (39) is the count after the
         ``play_temp_*`` knobs and before KOM-1322's ``early_finish_prob``,
         restored as ``0.0`` for the same reason: such a payload was produced
-        by a run with no scripted early finishes. Every older arm pads it too,
-        and the current arm is 40 fields. Any OTHER length is
+        by a run with no scripted early finishes. Every older arm pads it too.
+        ``_KOM1356_PRE_STATE_FIELDS`` (40) is the count after
+        ``early_finish_prob`` and before KOM-1356's ``draft_return_half_life``,
+        restored as ``0.0`` for the same reason: such a payload was produced
+        by a run that wrote no draft-end lambda-return. Every older arm pads
+        it too. ``_KOM1359_PRE_STATE_FIELDS`` (41) is the count after
+        ``draft_return_half_life`` and before KOM-1359's ``draft_c_scale``,
+        restored as ``1.0`` for the same reason: such a payload was produced
+        by a run whose draft-phase Q-gain cap was unset. A 42-field payload
+        predates KOM-1420's draft-net triple and is restored with
+        ``draft_net=None, draft_net_sha256=None, draft_seam=0.0`` -- one net,
+        the only configuration it could have played. Every older arm pads
+        them too, and the current arm is 45 fields. Any OTHER length is
         refused rather than padded: it is a
         payload this build cannot interpret, and a silently-defaulted field
         would be a run whose recorded configuration is not the one it played.
 
         Raises:
             ValueError: If *state* is not a tuple, or is a tuple of any length
-                other than 40, 39, 34, 29, 28, 27, 25, 21 or 19, or if the restored
-                modes are not a pair the search can run, or the restored
-                played-move temperature knobs are refused (the same validation
-                ``__post_init__`` applies).
+                other than 45, 42, 41, 40, 39, 34, 29, 28, 27, 25, 21 or 19, or if
+                the restored modes are not a pair the search can run, or the
+                restored played-move temperature knobs are refused (the same
+                validation ``__post_init__`` applies).
         """
         _config_setstate(self, state)
 
@@ -903,7 +988,72 @@ payload was produced by a run with no scripted early finishes -- restored as
 ``early_finish_prob=0.0``, the configuration it actually played.
 """
 
-_CURRENT_STATE_FIELDS: Final[int] = 40
+_KOM1356_PRE_STATE_FIELDS: Final[int] = 40
+"""Field count as of pre-KOM-1356: ``early_finish_prob`` in,
+``draft_return_half_life`` not yet.
+
+The ninth frozen literal, by the same rule: a parent running pre-KOM-1356 code
+pickles a 40-field payload into a worker respawned on this code, and that
+payload was produced by a run that wrote no draft-end lambda-return -- restored
+as ``draft_return_half_life=0.0``, the configuration it actually played.
+"""
+
+_KOM1359_PRE_STATE_FIELDS: Final[int] = 41
+"""Field count as of pre-KOM-1359: ``draft_return_half_life`` in,
+``draft_c_scale`` not yet.
+
+The tenth frozen literal, by the same rule: a parent running pre-KOM-1359 code
+pickles a 41-field payload into a worker respawned on this code, and that
+payload was produced by a run whose draft-phase Q-gain cap was unset --
+restored as ``draft_c_scale=1.0``, the configuration it actually played.
+"""
+
+_KOM1420_PRE_STATE_FIELDS: Final[int] = 42
+"""Field count as of pre-KOM-1420: ``draft_c_scale`` in, the draft-net triple
+not yet.
+
+The eleventh frozen literal, by the same rule: a parent running pre-KOM-1420
+code pickles a 42-field payload into a worker respawned on this code, and that
+payload was produced by a run that served one net -- restored as
+``draft_net=None``, ``draft_net_sha256=None``, ``draft_seam=0.0``.
+"""
+
+_CURRENT_STATE_FIELDS: Final[int] = 45
+
+_SHA256_HEX: Final[frozenset[str]] = frozenset("0123456789abcdef")
+
+
+def _check_draft_net_fields(
+    draft_net: object, draft_net_sha256: object, draft_seam: object
+) -> None:
+    """Refuse a draft-net triple that cannot describe one file (KOM-1420)."""
+    if draft_net is not None and (not isinstance(draft_net, str) or not draft_net):
+        raise ValueError(f"draft_net must be None or a non-empty path, got {draft_net!r}")
+    if (draft_net is None) != (draft_net_sha256 is None):
+        raise ValueError(
+            "draft_net and draft_net_sha256 are given together or not at all, got "
+            f"draft_net={draft_net!r}, draft_net_sha256={draft_net_sha256!r}"
+        )
+    if draft_net_sha256 is not None and not (
+        isinstance(draft_net_sha256, str)
+        and len(draft_net_sha256) == 64
+        and set(draft_net_sha256) <= _SHA256_HEX
+    ):
+        raise ValueError(
+            f"draft_net_sha256 must be 64 lowercase hex characters, got {draft_net_sha256!r}"
+        )
+    if isinstance(draft_seam, bool) or not isinstance(draft_seam, (int, float)):
+        raise ValueError(f"draft_seam must be finite and inside (-1, 1), got {draft_seam!r}")
+    try:
+        seam = float(draft_seam)
+    except OverflowError:
+        raise ValueError(
+            f"draft_seam must be finite and inside (-1, 1), got {draft_seam!r}"
+        ) from None
+    if not math.isfinite(seam) or not -1.0 < seam < 1.0:
+        raise ValueError(f"draft_seam must be finite and inside (-1, 1), got {draft_seam!r}")
+    if draft_net is None and draft_seam != 0.0:
+        raise ValueError(f"draft_seam must be 0.0 without a draft_net, got {draft_seam!r}")
 
 
 def _config_getstate(config: SelfPlayConfig) -> tuple[object, ...]:
@@ -929,37 +1079,54 @@ def _config_setstate(config: SelfPlayConfig, state: object) -> None:
     if len(state) == _LEGACY_STATE_FIELDS:
         values: tuple[object, ...] = (
             *state, "off", "off", "off", 0.8, 8, 0, "", 0.0, "legacy", 0,
-            0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0,
+            0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0, 0.0, 1.0,
+            None, None, 0.0,
         )
     elif len(state) == _KOM223_STATE_FIELDS:
         values = (
             *state, "off", 0.8, 8, 0, "", 0.0, "legacy", 0,
-            0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0,
+            0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0, 0.0, 1.0,
+            None, None, 0.0,
         )
     elif len(state) == _KOM249_STATE_FIELDS:
         values = (
             *state, "", 0.0, "legacy", 0, 0.0, 0.0, 8.0, 40, 1.0,
-            0.0, 0.0, 0, 0, 0.0, 0.0,
+            0.0, 0.0, 0, 0, 0.0, 0.0, 0.0, 1.0, None, None, 0.0,
         )
     elif len(state) == _KOM254_STATE_FIELDS:
         values = (
             *state, "legacy", 0, 0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0,
-            0.0,
+            0.0, 0.0, 1.0, None, None, 0.0,
         )
     elif len(state) == _KOM1224_PRE_STATE_FIELDS:
-        values = (*state, 0, 0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0)
+        values = (
+            *state, 0, 0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0, 0.0,
+            1.0, None, None, 0.0,
+        )
     elif len(state) == _KOM1296_PRE_STATE_FIELDS:
-        values = (*state, 0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0)
+        values = (
+            *state, 0.0, 0.0, 8.0, 40, 1.0, 0.0, 0.0, 0, 0, 0.0, 0.0, 0.0, 1.0,
+            None, None, 0.0,
+        )
     elif len(state) == _KOM1298_PRE_STATE_FIELDS:
-        values = (*state, 0.0, 0.0, 0, 0, 0.0, 0.0)
+        values = (*state, 0.0, 0.0, 0, 0, 0.0, 0.0, 0.0, 1.0, None, None, 0.0)
     elif len(state) == _KOM1322_PRE_STATE_FIELDS:
-        values = (*state, 0.0)
+        values = (*state, 0.0, 0.0, 1.0, None, None, 0.0)
+    elif len(state) == _KOM1356_PRE_STATE_FIELDS:
+        values = (*state, 0.0, 1.0, None, None, 0.0)
+    elif len(state) == _KOM1359_PRE_STATE_FIELDS:
+        values = (*state, 1.0, None, None, 0.0)
+    elif len(state) == _KOM1420_PRE_STATE_FIELDS:
+        values = (*state, None, None, 0.0)
     elif len(state) == _CURRENT_STATE_FIELDS:
         values = state
     else:
         raise ValueError(
             f"SelfPlayConfig.__setstate__ expects {_CURRENT_STATE_FIELDS} "
-            f"field values (or the legacy {_KOM1322_PRE_STATE_FIELDS}, "
+            f"field values (or the legacy {_KOM1420_PRE_STATE_FIELDS}, "
+            f"{_KOM1359_PRE_STATE_FIELDS}, "
+            f"{_KOM1356_PRE_STATE_FIELDS}, "
+            f"{_KOM1322_PRE_STATE_FIELDS}, "
             f"{_KOM1298_PRE_STATE_FIELDS}, "
             f"{_KOM1296_PRE_STATE_FIELDS}, "
             f"{_KOM1224_PRE_STATE_FIELDS}, "

@@ -20,6 +20,12 @@ cimport numpy as np
 from komugi.engine.cyboard cimport Board
 from komugi.engine.cyboard import PIECE_TYPES, PIECE_INDEX
 
+# Deferred-style reuse (D2: no cross-module cimport) -- a plain runtime
+# import, not cimport; cyengine's own import of this module is itself
+# deferred to function scope (see cyengine.pyx), so there is no module-level
+# cycle. Needed by generate_checking_moves's apply + in_check_rules verify.
+from komugi.engine.cyengine import apply_move as _apply_move
+
 # ---------------------------------------------------------------------------
 # Piece-type index constants (canonical order, matches cyboard)
 # ---------------------------------------------------------------------------
@@ -745,6 +751,18 @@ cdef list _generate_moves_for_square(Board b, int py, int px, int rules):
 
 cdef list _generate_arata(Board b, int piece_ti, int piece_color, int rules):
     """Generate arata moves for piece (piece_ti, piece_color) from hand."""
+    return _generate_arata_impl(b, piece_ti, piece_color, rules, 0, 0)
+
+
+cdef list _generate_arata_impl(Board b, int piece_ti, int piece_color,
+                                int rules, int kr, int kf):
+    """Generate arata moves for piece (piece_ti, piece_color) from hand.
+
+    Identical to the ``_generate_arata`` body except for one prune (KOM-1386
+    SCOPE 1): when *kr* != 0, a placement square is skipped unless the
+    dropped piece could itself reach (kr, kf) or it is a tactician dropping
+    onto a tower (h > 0), which may still produce a checking betrayal.
+    """
 
     # Must be the side to move and have pieces in hand.
     if piece_color != b.turn:
@@ -848,6 +866,10 @@ cdef list _generate_arata(Board b, int piece_ti, int piece_color, int rules):
                 else:
                     continue
             # -- end placement check --
+
+            if kr != 0 and not (_top_could_reach(piece_ti, piece_color, target_tier, sr, sf, kr, kf)
+                                 or (piece_ti == TACTICIAN and h > 0)):
+                continue
 
             # Get betrayal combos (tactician arata only).
             combos = []
@@ -1662,6 +1684,36 @@ cdef void _check_p0(Board b, int rules) except *:
         raise ValueError("marshal in hand during the play phase")
 
 
+cdef bint _p0_holds(Board b):
+    """Non-raising mirror of ``_check_p0``'s three conditions (KOM-1389):
+    returns False exactly where ``_check_p0`` would raise under a non-LEGACY
+    rules value (buried marshal, duplicate top marshal, marshal in hand
+    during the play phase). Applies independent of *rules* and never raises.
+    """
+    cdef int r, f, t, code, h
+    cdef int marshal_count[2]
+    marshal_count[0] = 0
+    marshal_count[1] = 0
+    for r in range(9):
+        for f in range(9):
+            h = 0
+            for t in range(3):
+                if b.cells[r, f, t] != 0:
+                    h = t + 1
+            for t in range(3):
+                code = b.cells[r, f, t]
+                if code != 0 and _type_index(code) == MARSHAL:
+                    if (t + 1) != h:
+                        return False
+                    marshal_count[_color(code)] += 1
+    if marshal_count[0] > 1 or marshal_count[1] > 1:
+        return False
+    if (b.draft_w == 0 and b.draft_b == 0
+            and (b.hand[MARSHAL, 0] > 0 or b.hand[MARSHAL, 1] > 0)):
+        return False
+    return True
+
+
 cdef bint _in_check_fast(Board b, int color, int rules):
     """The fast in-check: locate *color*'s marshal top (if any), then test
     whether any opposite-colour top's ``_ray_reaches_fast`` it.
@@ -1711,6 +1763,221 @@ def in_check_rules(Board b, int color, int rules):
         raise ValueError(f"unknown rules value: {rules!r} (expected 0, 1 or 2)")
     _check_p0(b, rules)
     return _in_check_fast(b, color, rules)
+
+
+cdef list _checking_moves_oracle(Board b, int rules):
+    """2a's body verbatim (KOM-1389 fallback): ``[m for m in
+    generate_all_moves(b, rules) if in_check_rules(c, 1 - b.turn, rules)]``,
+    where ``c = b.copy(); _apply_move(c, m)``. Exact on every input,
+    including P0-invalid and draft positions, and raises whatever
+    ``in_check_rules`` raises.
+    """
+    cdef list result = []
+    cdef Board c
+    for m in generate_all_moves(b, rules):
+        c = b.copy()
+        _apply_move(c, m)
+        if in_check_rules(c, 1 - b.turn, rules):
+            result.append(m)
+    return result
+
+
+def generate_checking_moves(Board b, int rules):
+    """The check-only generator (design section 9, Units 2a/2b; lives in
+    this module per R4/D7). Contract (unchanged since 2a): the oracle's
+    list, ``[m for m in generate_all_moves(b, rules) if
+    in_check_rules(after(m), opp, rules)]`` (section 3), *opp* = the side NOT
+    to move in *b*, in ``generate_all_moves``'s order. This body (KOM-1386,
+    U11) is the reverse-probe implementation behind that signature: every
+    pseudo-legal record is cheaply classified as a checking CANDIDATE or
+    not, and only candidates pay for ``b.copy()`` + ``_apply_move`` +
+    ``in_check_rules``.
+
+    Soundness (KOM-1386 SCOPE 3): ``in_check_rules(child)`` holds iff some
+    top of the mover's colour ``_ray_reaches_fast``'s opp's marshal in the
+    child. A top P of the mover's colour that neither moved nor was covered
+    reaches in the child iff it reaches in *b*, unless the move changed a
+    square in P's readset (the set of squares whose top or height P's walk
+    reads) -- so ``pre_check`` aside, no such P reaches in *b* at all (it
+    would already be reaching opp's marshal pre-move). A board move changes
+    only its origin (vacated or lowered) and its destination. Adding
+    occupancy or height never turns a False walk True: wing, reverse and
+    checkpoint squares only block when higher; forward squares only stop or
+    are passed -- so route, tsuke and drop destinations need no readset
+    test. Captures and betrayals at the destination remove or convert a
+    blocker there, so they ARE tested against R (conservative). The moved
+    piece itself, an uncovered piece revealed by vacating its cover, and
+    betrayal conversions (the converted piece's own reach, at its own tier)
+    are each covered by their own candidate test; converted pieces that stay
+    below the top never attack.
+
+    KOM-1389: the reverse-probe fast path above runs only on P0-valid
+    play-phase input; the draft, and any P0-invalid input (buried marshal,
+    duplicate top marshal, marshal in hand during play), takes
+    ``_checking_moves_oracle`` instead, which is exact (and raises exactly
+    where the oracle raises) on every input.
+    """
+    cdef bint is_draft = (b.draft_b != 0 or b.draft_w != 0)
+    if rules < _RULES_LEGACY or rules > _RULES_LIGUNGI_PSEUDO:
+        raise ValueError(f"unknown rules value: {rules!r} (expected 0, 1 or 2)")
+
+    if is_draft or not _p0_holds(b):
+        return _checking_moves_oracle(b, rules)
+
+    cdef bint use_filter = (rules == _RULES_LIGUNGI and not is_draft)
+    cdef _FilterCtx ctx
+    if use_filter:
+        _build_filter_context_fast(b, b.turn, rules, &ctx)
+        if ctx.buried:
+            raise ValueError("buried marshal: non-top marshal on the board")
+        if ctx.dup_marshal:
+            raise ValueError("multiple marshals: a colour has more than one top marshal")
+        if ctx.marshal_in_hand:
+            raise ValueError("marshal in hand during the play phase")
+
+    cdef int opp = 1 - b.turn
+    cdef int color = b.turn
+    cdef int i, rank, file_, top_code
+    cdef int kr = -1, kf = -1
+    for i in range(81):
+        rank = _SQUARES[i][0]
+        file_ = _SQUARES[i][1]
+        top_code = _board_top_code(b, rank, file_)
+        if (top_code != 0 and _type_index(top_code) == MARSHAL
+                and _color(top_code) == opp):
+            kr = rank
+            kf = file_
+            break
+    if kr == -1:
+        return _checking_moves_oracle(b, rules)
+
+    cdef bint pre_check = _in_check_fast(b, opp, rules)
+
+    cdef unsigned long long rlo = 0, rhi = 0
+    cdef unsigned long long plo, phi
+    cdef bint uncovered[10][10]
+    cdef int r, f, h, code_below, ti_below, sq
+
+    if not is_draft:
+        for r in range(10):
+            for f in range(10):
+                uncovered[r][f] = False
+        for r in range(1, 10):
+            for f in range(1, 10):
+                top_code = _board_top_code(b, r, f)
+                if top_code != 0 and _color(top_code) == color:
+                    _ray_reaches_fast(b, r, f, kr, kf, rules, True, &plo, &phi)
+                    sq = _sq_index(r, f)
+                    if sq < 64:
+                        plo &= ~((<unsigned long long>1) << sq)
+                    else:
+                        phi &= ~((<unsigned long long>1) << (sq - 64))
+                    rlo |= plo
+                    rhi |= phi
+
+                h = _board_height(b, r, f)
+                if h >= 2:
+                    code_below = b.cells[r - 1, f - 1, h - 2]
+                    if code_below != 0 and _color(code_below) == color:
+                        ti_below = _type_index(code_below)
+                        if _top_could_reach(ti_below, color, h - 1, r, f, kr, kf):
+                            uncovered[r][f] = True
+
+    cdef list result = []
+    cdef dict m
+    cdef Board c
+    cdef list pseudo, captured
+    cdef object cap
+    cdef int to_r1, to_f1, from_r1, from_f1, mt, to_tier, piece_ti, cap_ti, cap_tier
+    cdef bint is_candidate
+
+    if not is_draft:
+        for i in range(81):
+            rank = _SQUARES[i][0]
+            file_ = _SQUARES[i][1]
+            pseudo = _generate_moves_for_square(b, rank, file_, rules)
+            for m in pseudo:
+                if use_filter and not _rule1_move_legal_from_record(b, &ctx, rules, m, NULL):
+                    continue
+
+                from_r1 = m["from_r"] + 1
+                from_f1 = m["from_f"] + 1
+                to_r1 = m["to_r"] + 1
+                to_f1 = m["to_f"] + 1
+                mt = m["move_type"]
+                piece_ti = m["piece_type_index"]
+                to_tier = m["to_tier"]
+
+                is_candidate = pre_check
+                if not is_candidate:
+                    is_candidate = _top_could_reach(
+                        piece_ti, color, to_tier, to_r1, to_f1, kr, kf)
+                if not is_candidate and mt == MT_BETRAY:
+                    captured = m["captured"]
+                    for cap in captured:
+                        cap_ti = cap[0]
+                        cap_tier = cap[1]
+                        if _top_could_reach(cap_ti, color, cap_tier, to_r1, to_f1, kr, kf):
+                            is_candidate = True
+                            break
+                if not is_candidate:
+                    sq = _sq_index(from_r1, from_f1)
+                    is_candidate = _rs_get_sq(rlo, rhi, sq)
+                if not is_candidate:
+                    is_candidate = uncovered[from_r1][from_f1]
+                if not is_candidate and (mt == MT_CAPTURE or mt == MT_BETRAY):
+                    sq = _sq_index(to_r1, to_f1)
+                    is_candidate = _rs_get_sq(rlo, rhi, sq)
+
+                if is_candidate:
+                    c = b.copy()
+                    _apply_move(c, m)
+                    if in_check_rules(c, opp, rules):
+                        result.append(m)
+
+    cdef int ti, col
+    cdef list arata_pseudo
+    for hp in b._hand_order:
+        ti = hp[0]
+        col = hp[1]
+        if pre_check:
+            arata_pseudo = _generate_arata_impl(b, ti, col, rules, 0, 0)
+        else:
+            arata_pseudo = _generate_arata_impl(b, ti, col, rules, kr, kf)
+        if use_filter:
+            pseudo = []
+            for m in arata_pseudo:
+                if _rule1_move_legal_from_record(b, &ctx, rules, m, NULL):
+                    pseudo.append(m)
+            arata_pseudo = pseudo
+
+        for m in arata_pseudo:
+            to_r1 = m["to_r"] + 1
+            to_f1 = m["to_f"] + 1
+            mt = m["move_type"]
+            piece_ti = m["piece_type_index"]
+            to_tier = m["to_tier"]
+
+            is_candidate = pre_check
+            if not is_candidate:
+                is_candidate = _top_could_reach(
+                    piece_ti, color, to_tier, to_r1, to_f1, kr, kf)
+            if not is_candidate:
+                captured = m["captured"]
+                for cap in captured:
+                    cap_ti = cap[0]
+                    cap_tier = cap[1]
+                    if _top_could_reach(cap_ti, color, cap_tier, to_r1, to_f1, kr, kf):
+                        is_candidate = True
+                        break
+
+            if is_candidate:
+                c = b.copy()
+                _apply_move(c, m)
+                if in_check_rules(c, opp, rules):
+                    result.append(m)
+
+    return result
 
 
 cdef int _CTX_CHECKER_SLOTS = 16

@@ -74,7 +74,7 @@ from komugi.train.checkpoint import save_checkpoint
 from komugi.train.digest import parameter_keys
 from komugi.train.losses import LossAssembler
 from komugi.train.shards import FieldSpec, Schema, ShardReader, ShardWarning, ShardWriter
-from komugi.train.step import TOTAL_KEY, StepConfig, TrainStep, training_iteration
+from komugi.train.step import TOTAL_KEY, ExtraRows, StepConfig, TrainStep, training_iteration
 from komugi.train.window import IterationRef, RecencyWindow, SampleSource, WindowConfig
 from komugi.train.wiring import P0A_RECIPE
 
@@ -191,10 +191,12 @@ class _RecordingTrainStep(TrainStep):
         self.batches: list[dict[str, torch.Tensor]] = []
         self.losses: list[dict[str, float]] = []
 
-    def run(self, batch: Mapping[str, torch.Tensor]) -> dict[str, float]:
+    def run(
+        self, batch: Mapping[str, torch.Tensor], extra: ExtraRows | None = None
+    ) -> dict[str, float]:
         """Record a clone of `batch`, then train on it for real."""
         self.batches.append({name: tensor.clone() for name, tensor in batch.items()})
-        result = super().run(batch)
+        result = super().run(batch, extra)
         self.losses.append(result)
         return result
 

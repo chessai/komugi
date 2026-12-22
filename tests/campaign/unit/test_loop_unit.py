@@ -2797,6 +2797,7 @@ def test_the_campaign_passes_the_moves_left_arm_and_the_engines_cap_to_the_step(
         campaign_loop.RECIPE_P0B,
         campaign_loop.RECIPE_MLH,
         campaign_loop.RECIPE_MLH4,  # KOM-159d: the weight-4.0 moves-left arm
+        campaign_loop.RECIPE_MLH4_STV15,  # KOM-1406: mlh4 plus the short-term value head
     }, (
         f"LOSS_RECIPES holds {sorted(campaign_loop.LOSS_RECIPES)}; the campaign "
         f"config's refusal is written against this mapping's keys"

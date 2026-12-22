@@ -568,7 +568,9 @@ class PendingRow:
 
     ``in_draft`` is a field of the **buffer**, not of the schema: what reaches
     a shard is the masked ``draft_outcome`` vector, and this flag is what
-    :func:`finalize_rows` gates it on.
+    :func:`finalize_rows` gates it on -- and, with ``draft_value_routed``
+    (KOM-1419), what decides that a ``short_term_value`` lookup landing on this
+    row takes the result instead of this row's draft-net search value.
     """
 
     observation: npt.NDArray[np.float32]
@@ -581,6 +583,12 @@ class PendingRow:
     sims_used: int
     action: int
     in_draft: bool
+    # KOM-1356, appended last so existing keyword constructors (T3) still
+    # work: the searched (w, d, l) readout, already in this row's mover
+    # frame (`SearchResult.root_wdl`). `None` is what every row built before
+    # this field existed passed, implicitly -- and what `finalize_rows`
+    # still accepts unless `draft_return_half_life` asks it to read this.
+    root_wdl: npt.NDArray[np.float32] | None = None
 
 
 CAP_ADJUDICATION_OFF_MODE: Final[str] = "off"
@@ -669,6 +677,9 @@ def finalize_rows(
     cap_adjudication: CapAdjudication = CAP_ADJUDICATION_OFF,
     final_material: tuple[int, int] | None = None,
     capped: bool = False,
+    draft_return_half_life: float = 0.0,
+    draft_return_excluded: bool = False,
+    draft_value_routed: bool = False,
 ) -> list[dict[str, torch.Tensor]]:
     """Turn buffered moves into schema-shaped samples, once the game is over.
 
@@ -736,6 +747,13 @@ def finalize_rows(
       is still the row ``h`` plies later and "past the end of the buffer" is
       exactly "past the end of the game".
 
+      **Under a separate draft net** (``draft_value_routed``, KOM-1410 design
+      revision 4 section 2): a draft row's search value is the draft net's,
+      not the main net's, so a lookup whose row ``h`` plies later is still in
+      the draft (:attr:`PendingRow.in_draft`) takes ``z`` instead, exactly as a
+      lookup past the end does. No short-term target is then a draft-net value.
+      Off (the default), nothing changes.
+
       **What this column carries at ``mlh_utility_lambda > 0``** (KOM-159
       design review F5): ``root_value`` is the search's ``v_mix``, which
       averages leaf utilities, and at a positive lambda those leaves carry the
@@ -753,6 +771,29 @@ def finalize_rows(
       *is* ``wdl_target``, gated by a per-row boolean, so its label rule on
       resigned/adjudicated/truncated games is ``wdl_target``'s by construction.
       The zeros are the mask, and they cost no new seam.
+
+      **KOM-1356, Change A.** At ``draft_return_half_life`` (``H``) ``> 0``
+      and ``draft_return_excluded`` false, every draft row's ``draft_outcome``
+      is instead the draft-end lambda-return ``G`` (design section 2), in that
+      row's own mover frame:
+
+      * ``d`` is the index of the first row with ``in_draft`` false
+        (``len(rows)`` if none);
+      * ``Z`` is row 0's ``wdl_target`` in White's frame (cap adjudication
+        included);
+      * ``q_k`` is ``root_wdl`` of row ``d + k``, in White's frame (swap
+        win/loss when that row's ``to_play`` is Black);
+      * ``lam = 0.5 ** (1 / H)``, and
+        ``G = sum_k (1 - lam) * lam**k * q_k + lam**m * Z`` with
+        ``m = len(rows) - d`` (``m == 0`` gives ``G = Z`` exactly, the same
+        label a game that ends in the draft always had).
+
+      A row at or past ``d`` whose ``root_wdl`` is ``None`` or non-finite
+      raises ``ValueError`` naming its ``ply`` -- this is the only place that
+      field is read. ``draft_return_excluded`` is the worker's own
+      early-finish/seeded-game rule (KOM-1350's
+      ``worker_draws_early_finish``): those games keep the copy whatever
+      ``H`` is.
 
     Args:
         rows: The game's buffered moves, in play order (``ply`` ascending).
@@ -783,6 +824,16 @@ def finalize_rows(
             the engine's rule and a ply comparison here would be a second
             spelling of it that reads the *class* constant -- one a test engine
             with a shortened cap silently falsifies (review F3).
+        draft_return_half_life: KOM-1356's ``H``. ``0.0`` (default) keeps
+            ``draft_outcome`` the copy of ``wdl_target`` it is today, byte for
+            byte, and ``root_wdl`` is not read. See ``draft_outcome`` above.
+        draft_return_excluded: KOM-1356's rule for games the lambda-return
+            must not be written into (an early-finish or seeded game): such a
+            game keeps the copy whatever ``draft_return_half_life`` is.
+        draft_value_routed: True when the game's draft rows were searched with
+            a separate draft net's values (KOM-1410): a ``short_term_value``
+            lookup that lands on a draft row takes the result ``z`` instead.
+            False (the default) is today's behaviour, byte for byte.
 
     Returns:
         One dict per row, ready for :meth:`~komugi.train.shards.ShardWriter.append`.
@@ -792,7 +843,10 @@ def finalize_rows(
             has no targets, and writing zeros would be a lie the trainer cannot
             detect. Or if the cap rule fires with no `final_material` to read:
             a labelling rule with no input must refuse rather than fall back to
-            the label it was switched away from.
+            the label it was switched away from. Or if
+            `draft_return_half_life` is positive, `draft_return_excluded` is
+            false, and some row at or past the draft end has a `root_wdl`
+            that is `None` or not finite.
     """
     result = np.asarray(outcome, dtype=np.uint8)
     if not bool(result.any()):
@@ -835,6 +889,11 @@ def finalize_rows(
             leader = 0 if difference > 0 else 1
 
     samples: list[dict[str, torch.Tensor]] = []
+    # KOM-1356: row 0's own `wdl`, White's frame. Captured here rather than
+    # re-derived below because it is a function of `draw`/`leader`/`to_play`
+    # the loop has already computed -- a second copy of that arithmetic would
+    # be a second place for the two to disagree.
+    row0_wdl: npt.NDArray[np.float32] | None = None
     for index, row in enumerate(rows):
         wdl = np.zeros(3, dtype=np.float32)
         if draw:
@@ -867,7 +926,9 @@ def finalize_rows(
             # `len(rows)`, NOT `total_plies`: `rows` is a buffer and
             # `total_plies` is a ply counter, and a booked game's prefix makes
             # them differ. See the docstring.
-            if future < len(rows):
+            if future < len(rows) and not (
+                draft_value_routed and rows[future].in_draft
+            ):
                 value = rows[future].root_value
                 # Keyed off `to_play`, never off ply parity: the draft lets
                 # one side move twice, so the movers of consecutive rows need
@@ -880,6 +941,8 @@ def finalize_rows(
                 )
             else:
                 short_term_value[slot] = outcome_value
+        if index == 0:
+            row0_wdl = wdl.copy()
         draft_outcome = wdl.copy() if row.in_draft else np.zeros(
             3, dtype=np.float32
         )
@@ -924,7 +987,67 @@ def finalize_rows(
                 "draft_outcome": torch.from_numpy(draft_outcome),
             }
         )
+    # KOM-1356, Change A: at H > 0 and not excluded, every draft row's
+    # `draft_outcome` becomes the draft-end lambda-return `G` instead of the
+    # copy above -- see the docstring. `d == 0` (no draft rows) needs no `G`
+    # at all, so this is skipped rather than computing one nothing will use.
+    d = next((i for i, row in enumerate(rows) if not row.in_draft), len(rows))
+    if draft_return_half_life > 0.0 and not draft_return_excluded and d > 0:
+        assert row0_wdl is not None
+        g_white = _draft_end_return(rows, row0_wdl, draft_return_half_life, d)
+        for index, row in enumerate(rows):
+            if not row.in_draft:
+                continue
+            g_row = g_white if row.to_play == 0 else g_white[::-1]
+            samples[index]["draft_outcome"] = torch.from_numpy(
+                np.ascontiguousarray(g_row, dtype=np.float32)
+            )
     return samples
+
+
+def _white_frame_wdl(
+    wdl: npt.NDArray[np.float64], to_play: int
+) -> npt.NDArray[np.float64]:
+    """Return `wdl` ((w, d, l), the given row's own mover frame) in White's."""
+    return wdl if to_play == 0 else wdl[::-1]
+
+
+def _draft_end_return(
+    rows: Sequence[PendingRow],
+    row0_wdl: npt.NDArray[np.float32],
+    half_life: float,
+    d: int,
+) -> npt.NDArray[np.float32]:
+    """Return ``G`` (KOM-1356 design section 2), in White's frame.
+
+    ``Z`` is row 0's own ``wdl`` (cap adjudication included, since the caller
+    read it off the same per-row computation every other column uses),
+    re-expressed in White's frame. ``q_k`` is ``root_wdl`` of row ``d + k``,
+    likewise re-expressed. ``lam = 0.5 ** (1 / half_life)``,
+    ``G = sum_k (1 - lam) * lam**k * q_k + lam**m * Z``, ``m = len(rows) - d``
+    (``m == 0`` gives ``G = Z`` exactly).
+
+    Raises:
+        ValueError: If a row at or past ``d`` has a ``root_wdl`` that is
+            ``None`` or not finite -- named by its ``ply``.
+    """
+    z_white = _white_frame_wdl(row0_wdl.astype(np.float64), rows[0].to_play)
+    lam = 0.5 ** (1.0 / half_life)
+    m = len(rows) - d
+    g = np.zeros(3, dtype=np.float64)
+    for k in range(m):
+        row = rows[d + k]
+        rw = row.root_wdl
+        if rw is None or not bool(np.all(np.isfinite(np.asarray(rw)))):
+            raise ValueError(
+                f"draft_return_half_life={half_life!r} needs a finite "
+                f"root_wdl on every row at or past the draft end, but row "
+                f"{d + k} (ply {row.ply}) has root_wdl={rw!r}"
+            )
+        q_white = _white_frame_wdl(np.asarray(rw, dtype=np.float64), row.to_play)
+        g += (1.0 - lam) * (lam**k) * q_white
+    g += (lam**m) * z_white
+    return g.astype(np.float32)
 
 
 class LaneStopped(Exception):
@@ -1230,6 +1353,12 @@ class SelfPlayWorker:
         every full move, draft and not -- the field name carries the binding
         scope, and fast searches must stay byte-identical whether the flag is
         on or off.
+
+        ``c_scale`` (KOM-1359) is ``draft_c_scale`` while **the mover** is
+        drafting (``in_draft``, never the disjunction -- see
+        :meth:`_scale_for`) and ``1.0`` otherwise. At the shipped default
+        ``draft_c_scale == 1.0``, so this is the ``c_scale`` the config
+        carried before the field was threaded at all.
         """
         if fast:
             m, n = self._selfplay.gumbel_m_fast, self._selfplay.gumbel_n_fast
@@ -1240,6 +1369,7 @@ class SelfPlayWorker:
             m=m,
             n=n,
             seed=seed,
+            c_scale=self._selfplay.draft_c_scale if in_draft else 1.0,
             gumbel_scale=self._scale_for(fast, in_draft),
             proof_mode=self._selfplay.proof_mode,
             discovery_mode=self._selfplay.discovery_mode,
@@ -1821,14 +1951,17 @@ class SelfPlayWorker:
                         f"legal by the engine"
                     )
 
-            # KOM-173 (ii): `result` also carries `root_wdl`, `root_wdl_pi` and
-            # `played_wdl` -- the searched (w, d, l) readouts, already in this
-            # row's mover frame. They are NOT put on the row here: a row field
-            # only reaches a shard through `SCHEMA`, and appending those three
-            # columns is delegation (ii)'s fingerprint bump in `records.py`,
-            # which this task does not touch. Until then the readouts are
-            # produced and discarded, which is what keeps the shard bytes and
-            # the golden fingerprint identical.
+            # KOM-173 (ii): `result` also carries `root_wdl_pi` and
+            # `played_wdl` -- the other two searched (w, d, l) readouts,
+            # already in this row's mover frame. They are NOT put on the row
+            # here: a row field only reaches a shard through `SCHEMA`, and
+            # appending those two columns is delegation (ii)'s fingerprint
+            # bump in `records.py`, which this task does not touch. Until
+            # then they are produced and discarded, which is what keeps the
+            # shard bytes and the golden fingerprint identical.
+            # `root_wdl` itself is captured (KOM-1356): it never reaches a
+            # shard column either, but `finalize_rows` reads it off the row
+            # to write the draft-end lambda-return `G` into `draft_outcome`.
             rows.append(
                 PendingRow(
                     observation=observation,
@@ -1846,6 +1979,7 @@ class SelfPlayWorker:
                     # §3.1/B2). The PLAYED move (KOM-1298).
                     action=played,
                     in_draft=in_draft,
+                    root_wdl=result.root_wdl,
                 )
             )
             # keep_root: the position this move reaches is the NEXT ply's root,
@@ -1897,6 +2031,16 @@ class SelfPlayWorker:
             # constant -- which any engine with a shortened cap falsifies
             # silently (review F3).
             capped=state.game.termination_reason() == TERMINATION_TURN_CAP,
+            draft_return_half_life=float(self._selfplay.draft_return_half_life),
+            # KOM-1350's offline rule (`worker_draws_early_finish`): a game
+            # the worker scripted an early finish into keeps the copy, since
+            # its post-draft rows do not describe the mainline it would
+            # otherwise have played.
+            draft_return_excluded=early is not None,
+            # KOM-1420 (KOM-1410 S): with a separate draft net served, the
+            # draft rows' search values are that net's, so short-term value
+            # lookups landing on them take the result instead.
+            draft_value_routed=self._selfplay.draft_net is not None,
         )
         for sample in samples:
             self._writer.append(sample)

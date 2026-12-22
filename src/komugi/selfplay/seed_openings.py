@@ -120,13 +120,21 @@ seed-discipline internals that are documented as restatable. The tripwire that
 keeps the two numbers equal is a test, not an import."""
 
 MIN_CUT: Final[int] = 2 * _MAX_DRAFT_THRESHOLD + 2
-"""Lowest cut ply a seed entry may name (= 52): **no cut lands mid-draft**.
+"""A conservative, draft-length-independent floor (= 52): past both drafts
+for ANY game, by construction.
 
 A full draft is at most one hand per side plus each side's 終
 (:data:`_MAX_DRAFT_THRESHOLD` placements, twice, plus two finishes), so a cut
-at or above this is past both drafts by construction. Derived rather than
-written as ``52`` because the hand is :mod:`komugi.config`'s
-``_MAX_MIN_PLACEMENTS``.
+at or above this is past both drafts regardless of how short the source
+game's actual draft was. Derived rather than written as ``52`` because the
+hand is :mod:`komugi.config`'s ``_MAX_MIN_PLACEMENTS``.
+
+No longer the loader's enforced floor (design review T14, change C1): a
+block-C id places a piece and finishes a draft in one action, so a game's
+*actual* draft can end as early as ply 2, far below this bound, and an entry
+cut there is exactly as safe as one cut here. :data:`MIN_DRAFT_CUT` is the
+loader's floor now; this constant stays exported for the callers that still
+want a bound good for every game without replaying one.
 
 What it buys (design review F10): the prefix plies were played under the
 *source* run's DRAFTMIN thresholds, not this game's drawn ``(N_w, N_b)``, so a
@@ -134,6 +142,19 @@ cut inside a draft would leave this run's threshold silently vacuous for that
 game. Above :data:`MIN_CUT` a seeded game's draft is **entirely** the source's
 and this run's thresholds are vacuous for it *by construction* -- stated, not
 hidden.
+"""
+
+MIN_DRAFT_CUT: Final[int] = 2
+"""Lowest cut ply the loader accepts (design review T14, change C1).
+
+The earliest a draft can finish: a block-C id places a piece and ends that
+side's draft in one action, so each side can place+finish on its very first
+move. Below this, no replay of any game could have a cut past both drafts, so
+the loader refuses the file outright. At or above it, whether a *particular*
+entry's cut actually lands past both drafts is a per-game question this
+module cannot answer from the band alone -- :func:`revalidate_seed_entries`
+answers it by replaying, and drops an entry that does not with reason
+``"cut_in_draft"``.
 """
 
 
@@ -240,15 +261,19 @@ def load_seed_openings(
       out of a *booked* source game replays legally from ply 0 into a different
       position and the curriculum trains on plateaus that never occurred. The
       worker's legality check provably cannot catch it; only the field can.
-    * the entry bounds ``MIN_CUT <= cut_min <= cut_max <= MAX_TURNS -
+    * the entry bounds ``MIN_DRAFT_CUT <= cut_min <= cut_max <= MAX_TURNS -
       CONVERSION_HORIZON_PLIES`` **and** ``cut_max < len(actions)``, each
-      violation naming its numbers -- a cut below :data:`MIN_CUT` lands
-      mid-draft, one above the conversion horizon is a game the turn cap
-      decides, and one at ``len(actions)`` is a cut the replay is guaranteed to
-      refuse (impl review F2): ``actions[cut]`` existing is what proves the
-      position at the cut was non-terminal in the source game, so at equality
-      the top of the band is terminal by construction and kills a worker at
-      draw time rather than at load.
+      violation naming its numbers -- a cut below :data:`MIN_DRAFT_CUT` cannot
+      be past both drafts in ANY game, one above the conversion horizon is a
+      game the turn cap decides, and one at ``len(actions)`` is a cut the
+      replay is guaranteed to refuse (impl review F2): ``actions[cut]``
+      existing is what proves the position at the cut was non-terminal in the
+      source game, so at equality the top of the band is terminal by
+      construction and kills a worker at draw time rather than at load.
+      Whether a cut at or above :data:`MIN_DRAFT_CUT` lands past both drafts
+      *for this entry* is checked only by :func:`revalidate_seed_entries`
+      (design review T14, change C1), which replays the entry and drops it as
+      ``"cut_in_draft"`` if not.
 
     ``plane_map_version`` is deliberately **not** required: a prefix is action
     ids and a seeded game's rows are written fresh by this process's encoder,
@@ -361,12 +386,14 @@ def load_seed_openings(
                 f"seed openings {path} entry {entry.id} carries an action id "
                 f"outside [0, {action_size})"
             )
-        if entry.cut_min < MIN_CUT:
+        if entry.cut_min < MIN_DRAFT_CUT:
             raise ValueError(
                 f"seed openings {path} entry {entry.id} has cut_min "
-                f"{entry.cut_min}, below {MIN_CUT}: a cut below that can land "
-                f"mid-draft, where the prefix played under the SOURCE run's "
-                f"draft thresholds and this run's would be silently vacuous"
+                f"{entry.cut_min}, below MIN_DRAFT_CUT ({MIN_DRAFT_CUT}): no "
+                f"replay of any game could be past both drafts that early, "
+                f"so a cut here would land mid-draft, where the prefix played "
+                f"under the SOURCE run's draft thresholds and this run's "
+                f"would be silently vacuous"
             )
         if entry.cut_min > entry.cut_max:
             raise ValueError(
@@ -631,6 +658,16 @@ def revalidate_seed_entries(
     positions, so validity at ``cut_max`` implies validity at every one of
     them.
 
+    Also checked (design review T14, change C1): an entry is dropped with
+    reason ``"cut_in_draft"`` if either side is still drafting
+    (:meth:`~komugi.engine.game.Game.in_draft`) right after
+    ``actions[:cut_min]`` -- the loader's own floor, :data:`MIN_DRAFT_CUT`, is
+    a per-game question it cannot answer from the band alone, so the real
+    test is here. Checked at ``cut_min``, not ``cut_max``: the draft bits only
+    ever clear, never re-set, so once ``actions[:cut_min]`` is past both
+    drafts, every longer cut in the band is too -- the same monotonicity
+    argument as above, the other direction.
+
     Never raises on an invalid entry: raising is exactly the worker-side
     restart storm this tool exists to replace (design 6.1). An invalid entry
     is dropped; the report says why.
@@ -646,7 +683,8 @@ def revalidate_seed_entries(
         * ``total`` / ``kept`` / ``dropped`` -- entry counts.
         * ``reasons`` -- per-reason drop counts: ``illegal:self_exposure``,
           ``illegal:archer``, ``illegal:betrayal``, ``illegal:other`` (see
-          :func:`_classify_illegal`) and ``terminal``.
+          :func:`_classify_illegal`), ``terminal`` and ``cut_in_draft`` (a
+          side still drafting right after ``actions[:cut_min]``).
         * ``clippable`` -- how many dropped entries failed strictly after
           ``cut_min``, so SOME narrower cut band in ``[cut_min, cut_max)``
           might still replay cleanly. Report only (design 6.1 Q5): a
@@ -662,6 +700,7 @@ def revalidate_seed_entries(
         "illegal:betrayal": 0,
         "illegal:other": 0,
         "terminal": 0,
+        "cut_in_draft": 0,
     }
     clippable = 0
     failures: list[dict[str, Any]] = []
@@ -680,6 +719,11 @@ def revalidate_seed_entries(
                 fail_ply = ply
                 break
             game.play_action(action)
+            if ply + 1 == entry.cut_min and (
+                game.in_draft(0) or game.in_draft(1)
+            ):
+                reason, fail_ply = "cut_in_draft", ply + 1
+                break
         else:
             if bool(np.asarray(game.win_state()).any()):
                 reason = "terminal"

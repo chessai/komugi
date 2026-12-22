@@ -198,8 +198,10 @@ schema's fingerprint, so this tuple is not to be re-ordered for tidiness.
   -- :func:`komugi.selfplay.worker.finalize_rows` holds the whole buffer.
   Past-the-end is a **label, not a gap**: the value of a position after the
   game ended is the game's result. **Appended, not inserted.**
-* ``draft_outcome`` -- ``wdl_target`` on rows whose position was in the draft
-  phase, all zeros elsewhere (KOM-005b §1.4.2). The zeros *are* the mask: a
+* ``draft_outcome`` -- a copy of ``wdl_target`` on rows whose position was in
+  the draft phase when ``draft_return_half_life`` is ``0`` (the default); the
+  draft-end lambda-return ``G`` (KOM-1356) otherwise. All zeros elsewhere
+  (KOM-005b §1.4.2). The zeros *are* the mask: a
   target with no mass contributes exactly zero through the cross-entropy's
   zero-mass guard, so the draft-outcome head needs no per-head sample weight
   and no branch in the assembler. Draft-ness is

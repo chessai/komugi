@@ -37,7 +37,12 @@ from komugi.eval.v1bridge import BudgetBreach
 from komugi.eval.v1runner.counter import BudgetRefused, EvalCounter
 from komugi.search.match.adapter import as_match_state
 from komugi.search.match.config import MatchConfig
-from komugi.search.match.search import MatchResult, MatchSearch, TacticalProvider
+from komugi.search.match.search import (
+    DROP_MATE_MOVE_NODE_BUDGET,
+    MatchResult,
+    MatchSearch,
+    TacticalProvider,
+)
 from komugi.search.match.state import MatchState, MoverState, WdlEval, WdlEvaluator
 
 
@@ -116,6 +121,12 @@ class MatchPlayer:
             straight through to the search. ``None`` -- the default -- is the
             player that shipped before, to the byte. It costs no evaluation, so
             it does not interact with `ceiling` at all.
+        drop_mate_defence: KOM-1355's drop-mate defence, passed straight
+            through to the search. ``False`` -- the default -- is the player
+            that shipped before, to the byte.
+        drop_mate_move_node_budget: The drop-mate loop's per-move node
+            budget, passed straight through. Ignored when `drop_mate_defence`
+            is off.
     """
 
     def __init__(
@@ -126,6 +137,8 @@ class MatchPlayer:
         player_id: str = "",
         ceiling: int | None = None,
         tactical_provider: TacticalProvider | None = None,
+        drop_mate_defence: bool = False,
+        drop_mate_move_node_budget: int = DROP_MATE_MOVE_NODE_BUDGET,
     ) -> None:
         self._config = config
         self._player_id = player_id
@@ -138,7 +151,11 @@ class MatchPlayer:
             player_id,
         )
         self._search = MatchSearch(
-            config, counted, tactical_provider=tactical_provider
+            config,
+            counted,
+            tactical_provider=tactical_provider,
+            drop_mate_defence=drop_mate_defence,
+            drop_mate_move_node_budget=drop_mate_move_node_budget,
         )
         self._results: list[MatchResult] = []
         self._last_seed: int | None = None

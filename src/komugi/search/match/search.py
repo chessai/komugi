@@ -71,12 +71,28 @@ untouched and :attr:`MatchResult.evals_used` is the same number it would have
 been. What the pass did is reported on :attr:`MatchResult.tactical`, and a
 search built without a provider is byte-identical to the one that shipped
 before, with ``tactical`` ``None``.
+
+**KOM-1355's drop-mate defence** is a second, off-by-default layer on top of
+KOM-233's. **D4** runs ``own_mate`` at ``DROP_MATE_OWN_NODE_BUDGET``, before
+any playout, outside the draft and only after ``root_win`` has already
+returned ``None`` -- a proven own-mate is played outright the same way a
+decisive win is, so a witness there is never searched for twice. Otherwise,
+once the LCB choice and the KOM-233 filter have settled on a candidate,
+:func:`_drop_mate_select` walks the KOM-233 base mask from that candidate,
+asking the provider to verify each one at a per-candidate budget of
+``min(DROP_MATE_CANDIDATE_NODE_BUDGET, remaining)`` out of the move's own
+``drop_mate_move_node_budget``, striking out every proven self-mate until a
+candidate survives, the mask runs out, or the budget does. What either part
+did is reported on :attr:`MatchTactical.drop_mate_refuted` and
+:attr:`MatchTactical.drop_mate_witness`, empty and ``None`` respectively when
+the defence is off.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final, Any, Protocol
+from typing import Final, Any, Protocol, cast, runtime_checkable
 
 import numpy as np
 import numpy.typing as npt
@@ -131,6 +147,43 @@ class TacticalProvider(Protocol):
         ...
 
 
+#: KOM-1355 §4's per-candidate node budget for one ``drop_mate_verdict`` call.
+DROP_MATE_CANDIDATE_NODE_BUDGET: Final[int] = 500
+
+#: The whole selection loop's node budget for one move (``MatchSearch``'s default).
+DROP_MATE_MOVE_NODE_BUDGET: Final[int] = 2000
+
+#: D4's root-solve-and-witness budget for ``own_mate``.
+DROP_MATE_OWN_NODE_BUDGET: Final[int] = 500
+
+
+@runtime_checkable
+class DropMateProvider(Protocol):
+    """KOM-1355 §4's drop-mate adjudicator: is a candidate move a self-mate.
+
+    A second, narrower seam beside :class:`TacticalProvider` rather than an
+    extension of it: a provider may satisfy one without the other, and
+    :class:`MatchSearch` checks for this one only when ``drop_mate_defence``
+    is on. The state arguments are ``Any`` for the same reason
+    :class:`TacticalProvider`'s are -- what is handed over is the wrapped
+    engine state, which this package cannot name.
+    """
+
+    def drop_mate_verdict(
+        self, state: Any, action: int, node_budget: int
+    ) -> tuple[str, int]:
+        """Return ``(verdict, nodes spent)`` for *action* played from *state*.
+
+        ``verdict`` is ``"MATE"`` when the mover is forced into a mate after
+        playing it, ``"NO_MATE"`` or ``"UNKNOWN"`` otherwise.
+        """
+        ...
+
+    def own_mate(self, state: Any, node_budget: int) -> tuple[int | None, int]:
+        """Return ``(witness action or None, nodes spent)`` -- D4's root solve."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class MatchTactical:
     """What the KOM-233 root filter did on one move.
@@ -171,6 +224,11 @@ class MatchTactical:
             cap. ``True`` means :attr:`refuted` is a **partial** answer -- every
             action in it really is refuted, but the scan did not reach every
             root move -- so a reader must not treat an absent action as safe.
+        drop_mate_refuted: The root actions the KOM-1355 drop-mate loop struck
+            out because playing them forces a mate, ascending. Empty when the
+            loop is off, found nothing, or was skipped in the draft.
+        drop_mate_witness: D4's proven own-mate action, played at zero
+            playouts, or ``None`` when D4 did not fire.
     """
 
     provider_id: str
@@ -181,6 +239,8 @@ class MatchTactical:
     candidate_transitions: int = 0
     skipped_reason: str | None = None
     truncated: bool = False
+    drop_mate_refuted: tuple[int, ...] = ()
+    drop_mate_witness: int | None = None
 
 
 @dataclass(frozen=True)
@@ -290,6 +350,8 @@ class _TacticalSurvey:
         root_witness: int | None = None,
         overridden: int | None = None,
         skipped_reason: str | None = None,
+        drop_mate_refuted: tuple[int, ...] = (),
+        drop_mate_witness: int | None = None,
     ) -> MatchTactical:
         """Return what this survey did, as the result's diagnostic record."""
         return MatchTactical(
@@ -301,6 +363,8 @@ class _TacticalSurvey:
             candidate_transitions=self._transitions,
             skipped_reason=skipped_reason,
             truncated=self._truncated,
+            drop_mate_refuted=drop_mate_refuted,
+            drop_mate_witness=drop_mate_witness,
         )
 
     def root_win(self, state: MatchState) -> int | None:
@@ -469,6 +533,47 @@ def _legal_actions(state: MatchState) -> list[int]:
     return [int(action) for action in np.flatnonzero(state.legal_mask())]
 
 
+def _drop_mate_select(
+    root: MatchNode,
+    config: MatchConfig,
+    tree: MatchTree,
+    filtered: int,
+    actions: npt.NDArray[np.int32],
+    base: npt.NDArray[np.bool_],
+    verify: Callable[[int, int], tuple[str, int]],
+    move_budget: int,
+) -> tuple[int, tuple[int, ...]]:
+    """Run KOM-1355 §4's selection loop, verbatim, and return what it played.
+
+    `filtered` is the KOM-233-filtered candidate the loop starts from;
+    `verify` is ``(index, node_budget) -> (verdict, nodes spent)``, asked of
+    whichever index the loop is currently holding. The loop walks candidates
+    under `base`, striking each proven self-mate out as it goes, and stops the
+    moment a candidate survives, the mask runs out of edges to offer, or
+    `move_budget` is spent -- whichever comes first.
+
+    Returns:
+        ``(played index, refuted action ids ascending)``.
+    """
+    i = filtered
+    refuted: list[int] = []
+    struck = np.zeros(root.width, dtype=np.bool_)
+    remaining = move_budget
+    while True:
+        verdict, nodes = verify(i, min(DROP_MATE_CANDIDATE_NODE_BUDGET, remaining))
+        remaining -= nodes
+        if verdict != "MATE":
+            return i, tuple(sorted(refuted))
+        refuted.append(int(actions[i]))
+        struck[i] = True
+        mask = base & ~struck
+        if not bool(mask.any()):
+            return filtered, tuple(sorted(refuted))
+        i = select_action(root, config, bias=tree.bias, allowed=mask)
+        if remaining <= 0:
+            return i, tuple(sorted(refuted))
+
+
 class MatchSearch:
     """A reusable match search: one evaluator, one config, one retained tree.
 
@@ -502,11 +607,26 @@ class MatchSearch:
         *,
         tactical_provider: TacticalProvider | None = None,
         tactical_transition_cap: int = DEFAULT_TRANSITION_CAP,
+        drop_mate_defence: bool = False,
+        drop_mate_move_node_budget: int = DROP_MATE_MOVE_NODE_BUDGET,
     ) -> None:
+        if drop_mate_defence and not isinstance(tactical_provider, DropMateProvider):
+            raise ValueError(
+                "drop_mate_defence requires a tactical_provider satisfying "
+                "DropMateProvider (drop_mate_verdict and own_mate), got "
+                f"{tactical_provider!r}"
+            )
+        if drop_mate_defence and int(drop_mate_move_node_budget) < 1:
+            raise ValueError(
+                f"drop_mate_move_node_budget must be positive, got "
+                f"{drop_mate_move_node_budget!r}"
+            )
         self._config = config
         self._tree = MatchTree(config, evaluator)
         self._tactical_provider = tactical_provider
         self._tactical_transition_cap = int(tactical_transition_cap)
+        self._drop_mate_defence = bool(drop_mate_defence)
+        self._drop_mate_move_node_budget = int(drop_mate_move_node_budget)
 
     @property
     def tactical_provider(self) -> TacticalProvider | None:
@@ -517,6 +637,16 @@ class MatchSearch:
     def tactical_transition_cap(self) -> int:
         """Return the reply survey's per-move transition budget."""
         return self._tactical_transition_cap
+
+    @property
+    def drop_mate_defence(self) -> bool:
+        """Return whether the KOM-1355 drop-mate defence is on."""
+        return self._drop_mate_defence
+
+    @property
+    def drop_mate_move_node_budget(self) -> int:
+        """Return the drop-mate selection loop's per-move node budget."""
+        return self._drop_mate_move_node_budget
 
     @property
     def config(self) -> MatchConfig:
@@ -634,6 +764,23 @@ class MatchSearch:
                     evaluations_before=evaluations_before,
                     tactical=survey.record(root_witness=witness),
                 )
+            if self._drop_mate_defence:
+                # D4: a proven own-mate is played outright, the same way a
+                # KOM-233 decisive win is -- no playout buys anything once the
+                # move is already forced.
+                drop_mate_provider = cast(DropMateProvider, provider)
+                own_witness, _ = drop_mate_provider.own_mate(
+                    _inner_of(state), DROP_MATE_OWN_NODE_BUDGET
+                )
+                if own_witness is not None:
+                    return self._result(
+                        root,
+                        action=own_witness,
+                        playouts_used=0,
+                        nodes_at_entry=nodes_at_entry,
+                        evaluations_before=evaluations_before,
+                        tactical=survey.record(drop_mate_witness=own_witness),
+                    )
 
         playouts_used = 0
         if root.width > 1:
@@ -667,10 +814,39 @@ class MatchSearch:
                 )
             else:
                 filtered = index
+            # `overridden` keeps its KOM-233-only meaning: computed from
+            # `filtered` against the legacy choice before the drop-mate loop
+            # runs, never from the loop's own result.
+            overridden = int(root.actions[index]) if filtered != index else None
+            played = filtered
+            drop_mate_refuted: tuple[int, ...] = ()
+            if self._drop_mate_defence:
+                drop_mate_provider = cast(DropMateProvider, provider)
+                base = (
+                    allowed
+                    if bool(allowed.any()) and bool((~allowed).any())
+                    else np.ones(root.width, dtype=np.bool_)
+                )
+
+                def verify(i: int, budget: int) -> tuple[str, int]:
+                    return drop_mate_provider.drop_mate_verdict(
+                        _inner_of(state), int(root.actions[i]), budget
+                    )
+
+                played, drop_mate_refuted = _drop_mate_select(
+                    root,
+                    config,
+                    tree,
+                    filtered,
+                    root.actions,
+                    base,
+                    verify,
+                    self._drop_mate_move_node_budget,
+                )
             tactical = survey.record(
-                overridden=int(root.actions[index]) if filtered != index else None
+                overridden=overridden, drop_mate_refuted=drop_mate_refuted
             )
-            index = filtered
+            index = played
         return self._result(
             root,
             action=int(root.actions[index]),

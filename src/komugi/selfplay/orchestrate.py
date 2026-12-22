@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import functools
 import os
 import shutil
 import threading
@@ -94,6 +95,7 @@ from komugi.selfplay.asyncloop import (
     write_closed,
 )
 from komugi.selfplay.inference import (
+    DraftRoute,
     InferenceConfig,
     InProcessEvaluator,
     Slots,
@@ -569,7 +571,7 @@ def count_rows(shard_dir: str | Path) -> int:
     return total
 
 
-def require_module_level_factory(factory: Callable[[], torch.nn.Module]) -> None:
+def require_module_level_factory(factory: Callable[[], object]) -> None:
     """Reject a model factory a spawned process could not import (design F18).
 
     A model never crosses a process boundary as pickled bytes (design D2): the
@@ -585,14 +587,18 @@ def require_module_level_factory(factory: Callable[[], torch.nn.Module]) -> None
     that only works in serial debug would be a trap wearing a reproducibility
     claim.
 
-    A callable with no ``__qualname__`` at all -- a
-    :class:`functools.partial`, or an instance of a module-level class with
-    ``__call__`` -- is accepted: those are picklable by their own rules, and
-    the spawn's pickler is the honest arbiter for them.
+    A :class:`functools.partial` is unwrapped first (KOM-1427): the function
+    it wraps is checked by the same rule, so a partial of a closure is refused
+    here rather than at ``Process.start``. Its bound arguments, and an instance
+    of a module-level class with ``__call__`` (no ``__qualname__``), are left to
+    the spawn's pickler, the honest arbiter for them.
 
     Raises:
-        TypeError: If the factory is a lambda, a closure, or has no module.
+        TypeError: If the factory (or the function a partial wraps) is a
+            lambda, a closure, or has no module.
     """
+    while isinstance(factory, functools.partial):
+        factory = factory.func
     module = getattr(factory, "__module__", None)
     qualname = getattr(factory, "__qualname__", "")
     if not module or "<locals>" in qualname or qualname.endswith("<lambda>"):
@@ -1000,6 +1006,7 @@ def _launch(
     worker_stop: StopFlag | None = None,
     swap_cell: PublishCell | None = None,
     ack_dir: str | None = None,
+    draft_factory: Callable[[], DraftRoute] | None = None,
 ) -> _Incarnation:
     """Create incarnation `index`: fresh directories, fresh segments, processes.
 
@@ -1066,7 +1073,23 @@ def _launch(
     -- the same `swap_cell` object for every shard (it is the one channel the
     whole incarnation publishes through), but a `SwapSpec` of its own per
     shard, since each shard writes its acks under its own index.
+
+    With `draft_factory` given (KOM-1423, KOM-1410 S): every server shard is
+    also launched with ``kwargs["draft_factory"] = draft_factory`` and builds
+    the separate draft net itself. It must be given exactly when
+    ``selfplay.draft_net`` is set (``ValueError`` otherwise, before anything is
+    created): the workers route short-term values on that field, so a server
+    that served one net under it -- or two nets without it -- would train on
+    targets nobody configured. The synchronous ``run_selfplay`` path never
+    passes one, so it refuses a draft net here.
     """
+    if (draft_factory is None) != (selfplay.draft_net is None):
+        raise ValueError(
+            f"draft_factory is {'None' if draft_factory is None else 'given'} "
+            f"but selfplay.draft_net is {selfplay.draft_net!r}: the separate "
+            f"draft net (KOM-1410 S) is served by the bucket supervisor, and "
+            f"only when the config names one"
+        )
     if (bucket_plan is None) != (worker_stop is None):
         raise ValueError(
             "bucket_plan and worker_stop must be given together or not at "
@@ -1146,6 +1169,8 @@ def _launch(
                 server_kwargs["swap"] = SwapSpec(
                     cell=swap_cell, shard_index=shard_index, ack_dir=ack_dir
                 )
+            if draft_factory is not None:
+                server_kwargs["draft_factory"] = draft_factory
             server = ctx.Process(
                 target=serve_shard,
                 args=(model_factory, inference, shard_handles, stop_event),
@@ -1534,9 +1559,26 @@ class SelfPlaySupervisor:
         config: SupervisorConfig,
         selfplay: SelfPlayConfig,
         inference: InferenceConfig,
+        draft_factory: Callable[[], DraftRoute] | None = None,
     ) -> None:
-        """Validate the configuration; spawns nothing until :meth:`start`."""
+        """Validate the configuration; spawns nothing until :meth:`start`.
+
+        `draft_factory` (KOM-1423, KOM-1410 S) builds the separate draft net
+        inside each server; it must be module-level (or a ``functools.partial``
+        of a module-level function) and given exactly when
+        ``selfplay.draft_net`` is set -- ``TypeError`` / ``ValueError`` here,
+        at construction, rather than in a child at spawn.
+        """
         require_module_level_factory(model_factory)
+        if draft_factory is not None:
+            require_module_level_factory(draft_factory)
+        if (draft_factory is None) != (selfplay.draft_net is None):
+            raise ValueError(
+                f"draft_factory is "
+                f"{'None' if draft_factory is None else 'given'} but "
+                f"selfplay.draft_net is {selfplay.draft_net!r}: give both or "
+                f"neither (KOM-1410 S)"
+            )
         if not 1 <= inference.shards <= config.orchestrator.workers:
             raise ValueError(
                 f"shards={inference.shards} must be between 1 and "
@@ -1546,6 +1588,7 @@ class SelfPlaySupervisor:
             )
         validate_wave_fit(selfplay, inference)
         self._model_factory = model_factory
+        self._draft_factory = draft_factory
         self._config = config
         self._selfplay = selfplay
         self._inference = inference
@@ -1741,6 +1784,7 @@ class SelfPlaySupervisor:
                     worker_stop=worker_stop,
                     swap_cell=self._cell,
                     ack_dir=self._ack_dir,
+                    draft_factory=self._draft_factory,
                 )
                 with self._lock:
                     self._incarnation = incarnation
@@ -2029,8 +2073,17 @@ def serial_debug(
 
     Raises:
         TypeError: If `model_factory` is not module-level (design F18).
+        ValueError: If ``selfplay.draft_net`` is set (KOM-1423): this path
+            serves one net, and replaying an S game with one net would
+            reproduce a game nobody played.
     """
     require_module_level_factory(model_factory)
+    if selfplay.draft_net is not None:
+        raise ValueError(
+            f"serial_debug serves one net, but selfplay.draft_net is "
+            f"{selfplay.draft_net!r} (KOM-1410 S): it cannot replay a game "
+            f"played with a separate draft net"
+        )
     # KOM-048: forced off, on the config this path passes down, so that a
     # production config with forward_graph="on" still replays here. Two
     # reasons, and the second is the one that makes this a pinned property

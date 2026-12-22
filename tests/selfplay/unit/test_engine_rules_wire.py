@@ -47,8 +47,8 @@ def test_the_default_is_legacy_appended_last() -> None:
     config = _selfplay()
     assert config.engine_rules == "legacy"
     names = [f.name for f in dataclasses.fields(SelfPlayConfig)]
-    assert names[-13] == "engine_rules"
-    assert names[-12] == "virtual_loss_batch_full"
+    assert names[-18] == "engine_rules"
+    assert names[-17] == "virtual_loss_batch_full"
 
 
 def test_an_explicit_ligungi_constructs() -> None:
@@ -160,7 +160,7 @@ def test_a_payload_of_an_unknown_length_is_refused_naming_every_arm() -> None:
     config = SelfPlayConfig.__new__(SelfPlayConfig)
     with pytest.raises(
         ValueError,
-        match=r"40 field values \(or the legacy 39, 34, 29, 28, 27, 25, 21 or 19\), got 26",
+        match=r"45 field values \(or the legacy 42, 41, 40, 39, 34, 29, 28, 27, 25, 21 or 19\), got 26",
     ):
         config.__setstate__(_config_getstate(_selfplay())[:26])
 

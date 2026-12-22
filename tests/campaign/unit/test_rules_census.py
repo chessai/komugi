@@ -440,7 +440,7 @@ def test_profile_of_records_the_declared_engine_rules(tmp_path: Path) -> None:
         _selfplay(engine_rules="ligungi"), _campaign(tmp_path), 0
     )
     assert profile.engine_rules == "ligungi"
-    assert profile.schema == 3
+    assert profile.schema == 4
 
 
 def test_a_schema_2_line_decodes_engine_rules_as_legacy(tmp_path: Path) -> None:

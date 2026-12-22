@@ -34,6 +34,13 @@ def in_check_rules(b: Board, color: int, rules: int) -> bool: ...
 # points", D8). No default -- every caller must name the rules profile.
 def has_legal_move(b: Board, rules: int) -> bool: ...
 
+# KOM-1355 Units 2a/2b: the check-only generator (design section 9). Defined
+# by generate-then-filter: equal, as a list and in order, to
+# [m for m in generate_all_moves(b, rules) if in_check_rules(after(m),
+# opp, rules)]. The body is 2b's reverse-probe implementation, behind the
+# signature 2a introduced.
+def generate_checking_moves(b: Board, rules: int) -> list[dict[str, Any]]: ...
+
 # Test hooks (docs/design/training-rules-ligungi.md section 4.2) — public,
 # underscore-named by design.
 def _debug_reach_list(b: Board, r: int, f: int, rules: int) -> list[tuple[int, int]]: ...

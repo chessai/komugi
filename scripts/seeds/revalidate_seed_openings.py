@@ -9,6 +9,15 @@ the whole file: it drops every entry
 cleanly under the target rules profile, counts why, and writes a new file
 holding only what survived.
 
+It is also what checks that an entry's cut lies past the draft. A draft can end
+as early as ply 2, so the loader
+(:func:`~komugi.selfplay.seed_openings.load_seed_openings`) accepts any cut from
+ply 2 on (``MIN_DRAFT_CUT``; its floor used to be ``MIN_CUT``, ply 52) and cannot
+tell a cut inside a longer draft from one after it. This tool can, because it
+replays the entry: one whose lowest cut comes while either side is still
+drafting is dropped and counted as ``cut_in_draft``. Run it on every new seed
+file before self-play uses it.
+
 A REPLAY TOOL, not a test: it runs under whatever ``GUNGI_MODE`` the seed
 file itself was harvested under (the owner invokes it with
 ``GUNGI_MODE=advanced`` for a real campaign's seed files), and

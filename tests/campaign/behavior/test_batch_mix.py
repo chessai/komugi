@@ -79,6 +79,7 @@ from komugi.train.shards import FieldSpec, Schema, ShardWriter
 from komugi.train.step import (
     OBSERVATION_KEY,
     TOTAL_KEY,
+    ExtraRows,
     StepConfig,
     TrainStep,
     training_iteration,
@@ -263,8 +264,11 @@ class RecordingStep(TrainStep):
         self.seen: list[int] = []
         self.batches: int = 0
 
-    def run(self, batch: Mapping[str, torch.Tensor]) -> dict[str, float]:
+    def run(
+        self, batch: Mapping[str, torch.Tensor], extra: ExtraRows | None = None
+    ) -> dict[str, float]:
         """Record `batch`'s iteration column and return a stub breakdown."""
+        assert extra is None, "this stub records source batches only"
         assert set(batch) == set(TOY_SCHEMA.names), (
             f"batch fields {sorted(batch)} are not the source's "
             f"{sorted(TOY_SCHEMA.names)}: this is not a stacked source batch"
