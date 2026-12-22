@@ -12,8 +12,13 @@
 // `kom1195_compat_goldens_pre1355.json.gz` is a byte copy of the file as it
 // stood before that, and `golden_field_diff` bounds what the re-recording
 // may change.
+//
+// KOM-1413: re-recorded once more when the check went to 5 plies;
+// `kom1195_compat_goldens_pre1413.json.gz` is a byte copy of the 0.3.0 file,
+// and `kom1413_golden_diff` pins the four records that changed.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -37,6 +42,12 @@ const BY_NAME = new Map(GOLDENS.map((rec) => [rec.name, rec]));
 
 const PRE1355_PATH = resolve(dirname(GOLDENS_PATH), 'kom1195_compat_goldens_pre1355.json.gz');
 const PRE1355 = JSON.parse(gunzipSync(readFileSync(PRE1355_PATH)).toString('utf8')) as GoldenRecord[];
+
+const PRE1413_PATH = resolve(dirname(GOLDENS_PATH), 'kom1195_compat_goldens_pre1413.json.gz');
+const PRE1413_RAW = readFileSync(PRE1413_PATH);
+const PRE1413 = JSON.parse(gunzipSync(PRE1413_RAW).toString('utf8')) as GoldenRecord[];
+// The sha256 of kom1195_compat_goldens.json.gz as engine 0.3.0 shipped it.
+const PRE1413_SHA256 = 'ec4d2e917da97684095ed67a32284ee9d7ce4f385fe7f85d57951816a291f6eb';
 
 // The request fields KOM-1195 adds (section 2); no golden may carry one.
 const NEW_FIELDS = ['stoppable', 'progressEveryPlayouts', 'progressEveryMs', 'topN', 'analyze', 'nodeCeiling'];
@@ -147,4 +158,56 @@ test('golden_field_diff', () => {
     if (fired) continue;
     assert.equal(JSON.stringify(stripDropMate(now)), JSON.stringify(pre), now.name);
   }
+});
+
+// KOM-1413 (design 1.9): with the check at 5 plies exactly four records
+// change, the g0p168 parity ones: 5666 is mated in 5, so it is struck and
+// 28994 is played. Nothing else in them changes but the move's own fields
+// (san, action, descriptor); every other record is byte-identical to 0.3.0's.
+function withoutMove(reply: WorkerReply): unknown {
+  if ('err' in reply) return reply;
+  const rest = withoutKeys(reply, (key) => key === 'san' || key === 'action' || key === 'descriptor');
+  const stats = reply.stats;
+  if (stats.tactical === null) return rest;
+  return { ...rest, stats: { ...stats, tactical: withoutKeys(stats.tactical, (key) => key === 'dropMateRefuted') } };
+}
+
+const KOM1413_CHANGED = [
+  'parity-g0p168-b1-nomaxms',
+  'parity-g0p168-b1-maxms',
+  'parity-g0p168-b8-nomaxms',
+  'parity-g0p168-b8-maxms',
+];
+
+test('kom1413_golden_diff', () => {
+  assert.equal(createHash('sha256').update(PRE1413_RAW).digest('hex'), PRE1413_SHA256, 'pre1413 is 0.3.0\'s file');
+  assert.equal(GOLDENS.length, PRE1413.length, 'record count');
+  const changed: string[] = [];
+  for (let i = 0; i < GOLDENS.length; i++) {
+    const now = GOLDENS[i]!;
+    const pre = PRE1413[i]!;
+    const { reply: nowReply, ...nowRest } = now;
+    const { reply: preReply, ...preRest } = pre;
+    assert.equal(JSON.stringify(nowRest), JSON.stringify(preRest), `record ${i}: everything but the reply`);
+    if (JSON.stringify(nowReply) === JSON.stringify(preReply)) continue;
+    changed.push(now.name);
+    assert.ok(!('err' in nowReply) && !('err' in preReply), `${now.name}: error reply`);
+    if ('err' in nowReply || 'err' in preReply) continue;
+    assert.deepEqual(
+      [preReply.action, preReply.stats.tactical?.dropMateRefuted],
+      [5666, []],
+      `${now.name}: 0.3.0's reply`,
+    );
+    assert.deepEqual(
+      [nowReply.action, nowReply.stats.tactical?.dropMateRefuted],
+      [28994, [5666]],
+      `${now.name}: the reply at 5 plies`,
+    );
+    assert.equal(
+      JSON.stringify(withoutMove(nowReply)),
+      JSON.stringify(withoutMove(preReply)),
+      `${now.name}: only the move and dropMateRefuted change`,
+    );
+  }
+  assert.deepEqual(changed, KOM1413_CHANGED, 'the records that changed');
 });

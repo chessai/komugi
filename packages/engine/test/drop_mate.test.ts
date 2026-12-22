@@ -175,6 +175,9 @@ test('own_mate_in_three_played_before_playouts', () => {
   });
 });
 
+// At the 0.3.0 depth (3 plies). KOM-1413: at depth 5, s5p50 h=0's 2779 is
+// struck (mated in 5); drop_mate_depth5.test.ts pins that root at depth 5
+// (a1_roots) and the others (a3_depth5_non_interference).
 test('a2_non_interference', () => {
   const BY_H: Record<number, Record<string, number>> = {
     0: { s2p30: 3353, s3p30: 4494, s5p30: 4109, s5p50: 2779, s6p30: 3262, s6p50: 2961 },
@@ -189,7 +192,7 @@ test('a2_non_interference', () => {
       forBothBodies(makeS, { discovery: true }, ev, (r, label) => {
         assert.equal(r.action, action, `${label}: h=${h} ${posLabel} off action`);
       });
-      forBothBodies(makeS, { discovery: true, dropMateDefence: true }, ev, (r, label) => {
+      forBothBodies(makeS, { discovery: true, dropMateDefence: true, dropMateDepth: 3 }, ev, (r, label) => {
         const t = tactical(r);
         assert.equal(r.action, action, `${label}: h=${h} ${posLabel} on action`);
         assert.deepEqual(t.dropMateRefuted, [], `${label}: h=${h} ${posLabel} dropMateRefuted`);

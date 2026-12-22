@@ -163,7 +163,13 @@ test('search() reproduces exact fixture results, production tuple first (4.3 com
     }
 
     const state = rootStateFor(rec);
-    const result = search(tree!, state, rec.config, { discovery: rec.config.discovery, dropMateDefence: rec.config.drop_mate });
+    // The records come from the Python reference at its drop-mate depth, 3
+    // (KOM-1413); the engine's default is 5.
+    const result = search(tree!, state, rec.config, {
+      discovery: rec.config.discovery,
+      dropMateDefence: rec.config.drop_mate,
+      dropMateDepth: 3,
+    });
 
     const where = `${rec.position.fen} (discovery=${rec.config.discovery}, draftmin=${rec.config.draftmin}, lam=${rec.config.mlh.lam}, sims=${rec.config.playouts})`;
 

@@ -123,13 +123,16 @@ function rootState(fen: string): MatchGameState {
 export type MoveSample = { name: string; action: number; dropMateMs: number[] };
 
 // One Casual move at `fen`, check on, on a fresh tree and state: the
-// action played and phases.dropMateMs (D4 + the selection loop).
+// action played and phases.dropMateMs (D4 + the selection loop). The check
+// runs at the 3-ply depth this readout was registered for (KOM-1413: the
+// engine's default is now 5), so the A4-move line stays comparable.
 function casualMove(fen: string): { action: number; dropMateMs: number } {
   const ev = h0Evaluator();
   const tree = new MatchTree(CASUAL_CONFIG, ev, (states) => states.map(() => ev()));
   const result = search(tree, rootState(fen), CASUAL_CONFIG, {
     discovery: true,
     dropMateDefence: true,
+    dropMateDepth: 3,
     clock: () => performance.now(),
   });
   const ms = result.phases?.dropMateMs;

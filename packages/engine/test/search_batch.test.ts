@@ -166,6 +166,13 @@ function assertMatchesFixture(where: string, result: MatchResult, rec: SearchRec
   }
 }
 
+// The search options a record replays under. The records come from the
+// Python reference at its drop-mate depth, 3 (KOM-1413); the engine's
+// default is 5.
+function replayOptions(rec: SearchRecord): SearchOptions {
+  return { discovery: rec.config.discovery, dropMateDefence: rec.config.drop_mate, dropMateDepth: 3 };
+}
+
 function loadRecords(): SearchRecord[] {
   const fixture = loadFixture();
   assert.ok(fixture.searches.length > 0, 'no search records in the fixture');
@@ -178,7 +185,7 @@ test('searchFast(batch=1) equals the fixture on every record (6.1 dispatch ident
   for (const rec of loadRecords()) {
     const tree = runner.next(rec);
     const state = rootStateFor(rec);
-    const opts: SearchOptions = { discovery: rec.config.discovery, dropMateDefence: rec.config.drop_mate };
+    const opts = replayOptions(rec);
     const result = searchFast(tree, state, rec.config, opts, 1);
     assertMatchesFixture(`${rec.position.fen} (searchFast b=1)`, result, rec);
     checked++;
@@ -194,7 +201,7 @@ test('searchBatchedGen forced directly at batch=1 equals the fixture (1.7 degene
   for (const rec of loadRecords()) {
     const tree = runner.next(rec);
     const state = rootStateFor(rec);
-    const opts: SearchOptions = { discovery: rec.config.discovery, dropMateDefence: rec.config.drop_mate };
+    const opts = replayOptions(rec);
     const result = runBatchGenSync(searchBatchedGen(tree, state, rec.config, opts, null, 1));
     if (rec.config.drop_mate && result.tactical?.dropMateSkipped === null) dmChecked++;
     if (rec.config.drop_mate && result.tactical?.dropMateSkipped === 'draft') dmDraft++;
@@ -221,7 +228,7 @@ test('design 6.2 items 5-7 at batch 4/8: filters unchanged where they fire, inva
     for (const rec of loadRecords()) {
       const tree = runner.next(rec);
       const state = rootStateFor(rec);
-      const opts: SearchOptions = { discovery: rec.config.discovery, dropMateDefence: rec.config.drop_mate };
+      const opts = replayOptions(rec);
       const result = searchFast(tree, state, rec.config, opts, batch);
 
       if (rec.result.playouts_used === 0) {
