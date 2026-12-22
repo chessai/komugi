@@ -750,6 +750,8 @@ export class WorkerEngine {
         solver?: (() => MateSolver) | undefined;
         // The experiment's audits only (intree_mate.ts's InTreeMateEvent).
         observe?: ((event: InTreeMateEvent) => void) | undefined;
+        // The root own-mate tier's switch (InTreeMateOptions.rootOwnMate).
+        rootOwnMate?: boolean;
       } | null;
     } = {},
   ) {
@@ -764,10 +766,13 @@ export class WorkerEngine {
     } else {
       const wasm = mate.wasm;
       const solver = mate.solver ?? (wasm !== undefined ? () => wasmMateSolver(wasm) : () => tsMateSolver());
-      this._inTreeMate =
-        mate.observe === undefined
-          ? { plies: mate.plies, budget: mate.budget, solver }
-          : { plies: mate.plies, budget: mate.budget, solver, observe: mate.observe };
+      this._inTreeMate = {
+        plies: mate.plies,
+        budget: mate.budget,
+        solver,
+        ...(mate.observe === undefined ? {} : { observe: mate.observe }),
+        ...(mate.rootOwnMate === undefined ? {} : { rootOwnMate: mate.rootOwnMate }),
+      };
     }
   }
 

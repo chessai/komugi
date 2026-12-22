@@ -63,6 +63,10 @@ export interface InTreeMateConfig {
   readonly budget: number;
 }
 
+// The settings the check was measured with.
+export const IN_TREE_MATE_PLIES = 5;
+export const IN_TREE_MATE_BUDGET = 500;
+
 // What one call answers for the side to move. ERROR: the solver refused the
 // position (a marshal off the board, a generation refusal, a FEN the wasm
 // build cannot parse); it proves nothing.
@@ -72,10 +76,11 @@ export interface MateCheckResult {
   verdict: MateVerdict;
   nodes: number;
   // Which solver answered: the wasm build, the TS reference (every call
-  // after a wasm failure), or a test's script.
+  // after a wasm failure, unless wasmMateSolver was told 'error'), or a
+  // test's script.
   engine: 'wasm' | 'ts' | 'scripted';
-  // Set when this call found the wasm instance broken (a trap) and the TS
-  // solver answered instead.
+  // Set when this call found the wasm instance broken (a trap); the answer
+  // is then the TS solver's, or ERROR (wasmMateSolver's `onTrap`).
   wasmFailure?: boolean;
 }
 
@@ -124,6 +129,14 @@ export interface InTreeMateOptions extends InTreeMateConfig {
   readonly solver: () => MateSolver;
   readonly clock?: () => number;
   readonly observe?: (event: InTreeMateEvent) => void;
+  // The root own-mate tier (before the playouts, play the first move of a
+  // proven forced mate of at most 5 plies): whether it runs, whether the
+  // request's history replayed to its position (the tier needs it), and the
+  // node budgets of its two line searches (3 plies, then 5; for tests).
+  // Declared ahead of the tier: nothing reads them yet.
+  readonly rootOwnMate?: boolean;
+  readonly historyPresent?: boolean;
+  readonly rootLineBudgets?: readonly [number, number];
 }
 
 // D7: what one search's check did.
@@ -149,8 +162,8 @@ export interface InTreeMateStats {
   // downgrade a proof somewhere in this search).
   rootRepeatedKeys: number;
   r2ActiveAtRoot: boolean;
-  // Calls the TS solver answered, and wasm failures (each switches the rest
-  // of the search to the TS solver).
+  // Calls the TS solver answered, and wasm failures (after one, the rest of
+  // the search uses the TS solver or none: wasmMateSolver's `onTrap`).
   tsCalls: number;
   wasmFailures: number;
   solverNodes: number;
@@ -187,6 +200,17 @@ export interface InTreeMateStats {
   rootPlayed: 'win' | 'loss' | null;
   rootFrom: number | null;
   rootAlarms: number;
+  // The root own-mate tier: what it did ('off': it was not on; 'notRun': an
+  // earlier root check had already found the move), the guard that skipped
+  // it, the solver nodes and milliseconds it used, and the length in plies
+  // and the first move (an action id) of the mate it found. Nothing writes
+  // them yet: every run reports the defaults.
+  rootTier: 'off' | 'notRun' | 'skipped' | 'stopped' | 'none' | 'played';
+  rootTierSkip: 'discovery' | 'history' | 'draft' | 'hook' | 'rules' | 'check' | 'plycap' | 'repetition' | null;
+  rootTierNodes: number;
+  rootTierPlies: number | null;
+  rootTierAction: number | null;
+  rootTierMs: number;
 }
 
 export const PROVEN_WIN = 1;
@@ -255,16 +279,27 @@ export function compileMateWasm(bytes: BufferSource): WebAssembly.Module {
 // One instance of the wasm build (its own memory), answering D3's call for
 // the board's side to move. The position crosses as its FEN (fen.ts, which
 // the Rust parser was checked against in KOM-1446); the instance keeps
-// nothing between calls but its FEN buffer. A trap ends this instance's use:
-// that call and every later one go to the TS solver.
-export function wasmMateSolver(module: WebAssembly.Module): MateSolver {
-  const instance = new WebAssembly.Instance(module, {});
-  const ex = instance.exports as unknown as MateWasmExports;
+// nothing between calls but its FEN buffer. A trap ends this instance's use.
+// `onTrap` says what answers that call and every later one: the TS solver
+// ('ts'), or nothing ('error': ERROR, which proves nothing, without calling
+// the module again). Only 'error' also covers an instance that cannot start:
+// its first call reports the failure. With 'ts' that throws here.
+export function wasmMateSolver(module: WebAssembly.Module, onTrap: 'ts' | 'error' = 'ts'): MateSolver {
+  let ex: MateWasmExports | null = null;
+  try {
+    ex = new WebAssembly.Instance(module, {}).exports as unknown as MateWasmExports;
+  } catch (error) {
+    if (onTrap === 'ts') throw error;
+  }
   const encoder = new TextEncoder();
-  const fallback = tsMateSolver();
+  const fallback: MateSolver = onTrap === 'ts' ? tsMateSolver() : () => ({ verdict: 'ERROR', nodes: 0, engine: 'wasm' });
   let broken = false;
   return (board, config, plies, budget, profile) => {
     if (broken) return fallback(board, config, plies, budget, profile);
+    if (ex === null) {
+      broken = true;
+      return { ...fallback(board, config, plies, budget, profile), wasmFailure: true };
+    }
     const bytes = encoder.encode(boardToFen(board));
     let raw: number;
     try {
@@ -340,6 +375,12 @@ function freshStats(plies: number, budget: number): InTreeMateStats {
     rootPlayed: null,
     rootFrom: null,
     rootAlarms: 0,
+    rootTier: 'off',
+    rootTierSkip: null,
+    rootTierNodes: 0,
+    rootTierPlies: null,
+    rootTierAction: null,
+    rootTierMs: 0,
   };
 }
 
