@@ -26,6 +26,10 @@
       "types": "./dist/client.d.ts",
       "default": "./dist/client.js"
     },
+    "./mate": {
+      "types": "./dist/mate.d.ts",
+      "default": "./dist/mate.js"
+    },
     "./package.json": "./package.json"
   },
   "peerDependencies": {

@@ -20,7 +20,8 @@
       "@komugi-ai/engine": ["../../dist/index.d.ts"],
       "@komugi-ai/engine/rules": ["../../dist/rules.d.ts"],
       "@komugi-ai/engine/worker": ["../../dist/worker.d.ts"],
-      "@komugi-ai/engine/client": ["../../dist/client.d.ts"]
+      "@komugi-ai/engine/client": ["../../dist/client.d.ts"],
+      "@komugi-ai/engine/mate": ["../../dist/mate.d.ts"]
     }
   },
   "include": ["src/**/*.ts"]

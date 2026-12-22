@@ -7,7 +7,7 @@
 // position_builder.ts join as the 18th and 19th.)
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -20,6 +20,8 @@ const REPO_ROOT = resolve(HERE, '..', '..', '..');
 const RULES_ENTRY = resolve(HERE, '..', 'src', 'rules.ts');
 const INDEX_ENTRY = resolve(HERE, '..', 'src', 'index.ts');
 const WORKER_ENTRY = resolve(HERE, '..', 'src', 'worker.ts');
+const MATE_ENTRY = resolve(HERE, '..', 'src', 'mate.ts');
+const MATE_BYTES = 'packages/engine/src/mate/wasm_bytes.ts';
 
 const EXPECTED_MODULES = [
   'rules.ts',
@@ -58,8 +60,8 @@ test('src/rules.ts closure has no non-literal dynamic import()', () => {
   assert.deepEqual(result.nonLiteralImports, []);
 });
 
-// AC6 (design doc section 7.1): the browser-reachable import graph from both
-// src/index.ts and src/worker.ts has no node:/absolute-path/computed-
+// AC6 (design doc section 7.1): the browser-reachable import graph from
+// src/index.ts, src/worker.ts and src/mate.ts has no node:/absolute-path/computed-
 // import() escape, and its text (comments included) carries none of the
 // Node-vendor-path patterns a specifier-only walk would miss.
 const ALLOWED_PACKAGE_SPECIFIERS = ['onnxruntime-web/wasm', 'onnxruntime-web/webgpu'];
@@ -67,6 +69,7 @@ const ALLOWED_PACKAGE_SPECIFIERS = ['onnxruntime-web/wasm', 'onnxruntime-web/web
 for (const [label, entry] of [
   ['src/index.ts', INDEX_ENTRY],
   ['src/worker.ts', WORKER_ENTRY],
+  ['src/mate.ts', MATE_ENTRY],
 ] as const) {
   test(`${label} import graph has no node builtins`, () => {
     const result = walkImports(entry);
@@ -106,6 +109,26 @@ test('src/worker.ts reaches src/worker_host.ts and src/engine.ts (walk is not va
 test('src/index.ts reaches src/rules.ts (walk is not vacuous)', () => {
   const result = walkImports(INDEX_ENTRY);
   assert.ok(result.modules.includes('packages/engine/src/rules.ts'));
+});
+
+// KOM-1471: the mate solver's bytes (185 KB of base64) reach a bundle only
+// through src/mate.ts.
+for (const [label, entry] of [
+  ['src/index.ts', INDEX_ENTRY],
+  ['src/worker.ts', WORKER_ENTRY],
+] as const) {
+  test(`${label} does not reach the mate solver's bytes`, () => {
+    assert.ok(!walkImports(entry).modules.includes(MATE_BYTES));
+  });
+}
+
+test("src/mate.ts reaches the mate solver's bytes, and no other module imports them", () => {
+  assert.ok(walkImports(MATE_ENTRY).modules.includes(MATE_BYTES));
+
+  const src = resolve(HERE, '..', 'src');
+  const importers = readdirSync(src, { recursive: true, encoding: 'utf8' })
+    .filter((path) => path.endsWith('.ts') && /['"][^'"\n]*\bwasm_bytes\.ts['"]/.test(readFileSync(join(src, path), 'utf8')));
+  assert.deepEqual(importers, ['mate.ts']);
 });
 
 // Planted-fixture self-test (design doc section 7.1 fix 11): proves the text
