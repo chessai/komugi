@@ -230,7 +230,7 @@ def test_multi_row_batches_match_the_batch_of_one_reference() -> None:
         stop_event = rig.CTX.Event()
         barrier = rig.CTX.Barrier(_WORKERS)
         errors = rig.CTX.Queue()
-        answers = rig.CTX.Queue()
+        answers = rig.queue()
         report = rig.CTX.Queue()
 
         server = rig.spawn(
@@ -257,7 +257,7 @@ def test_multi_row_batches_match_the_batch_of_one_reference() -> None:
             for index, handle in enumerate(handles)
         ]
 
-        failures = rig.join_all(workers, rig.SPAWN_WALL_S, errors)
+        failures = rig.join_all(workers, rig.SPAWN_WALL_S, errors, results=[answers])
         # collect rather than drain: joinable and readable are not the same
         # instant for a queue the child wrote to just before exiting.
         collected = dict(rig.collect(answers, _WORKERS, rig.JOIN_GRACE_S))

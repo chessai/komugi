@@ -111,7 +111,7 @@ def test_every_worker_gets_its_own_response(max_batch: int) -> None:
         stop_event = rig.CTX.Event()
         barrier = rig.CTX.Barrier(_WORKERS)
         errors = rig.CTX.Queue()
-        dones = rig.CTX.Queue()
+        dones = rig.queue()
 
         server = rig.spawn(
             rig.server_main,
@@ -134,7 +134,7 @@ def test_every_worker_gets_its_own_response(max_batch: int) -> None:
             for handle in handles
         ]
 
-        failures = rig.join_all(workers, rig.SPAWN_WALL_S, errors)
+        failures = rig.join_all(workers, rig.SPAWN_WALL_S, errors, results=[dones])
         # collect rather than drain: joinable and readable are not the same
         # instant for a queue the child wrote to just before exiting.
         reported = dict(rig.collect(dones, _WORKERS, rig.JOIN_GRACE_S))

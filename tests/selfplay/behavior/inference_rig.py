@@ -31,9 +31,11 @@ KOM-005a's shapes and cost seconds per forward pass for nothing.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import importlib
 import queue as queue_mod
 import time
+import weakref
 from collections.abc import Iterator, Sequence
 from multiprocessing import get_context
 from multiprocessing.process import BaseProcess
@@ -324,6 +326,28 @@ def spawn(target: Any, *args: Any, name: str | None = None) -> BaseProcess:
     return proc
 
 
+_F_SETPIPE_SZ = 1031
+_F_GETPIPE_SZ = 1032
+
+
+def queue() -> Any:
+    """A spawn-context queue whose pipe is one page, the smallest the kernel allows (KOM-1426).
+
+    Shrinking is always permitted, so every box runs the worst case of the
+    KOM-1422 hang -- an answer bigger than the pipe -- and a join-then-collect
+    site that forgets ``results=`` fails everywhere, not only on a box whose
+    pipes the kernel has already cut to 8 KiB.
+    """
+    source: Any = CTX.Queue()
+    fcntl.fcntl(source._writer.fileno(), _F_SETPIPE_SZ, 1)
+    return source
+
+
+def pipe_bytes(source: Any) -> int:
+    """The capacity of a multiprocessing queue's pipe, in bytes."""
+    return int(fcntl.fcntl(source._writer.fileno(), _F_GETPIPE_SZ))
+
+
 def drain(source: Any) -> list[Any]:
     """Everything currently on a queue, without blocking."""
     items: list[Any] = []
@@ -334,9 +358,26 @@ def drain(source: Any) -> list[Any]:
             return items
 
 
+# Items join_all drained off a `results` queue while it waited, held here for
+# the collect() that reads that queue next (KOM-1422). Weak keys: a queue that
+# is gone takes its held items with it.
+_HELD: weakref.WeakKeyDictionary[Any, list[Any]] = weakref.WeakKeyDictionary()
+# `results` queues a sender may have died mid-write on (KOM-1426): never read
+# again, because the next read would block forever on the partial message.
+_ABANDONED: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
 def collect(source: Any, count: int, wall_s: float) -> list[Any]:
-    """Block for exactly `count` items, or fewer if `wall_s` runs out."""
-    items: list[Any] = []
+    """Block for exactly `count` items, or fewer if `wall_s` runs out.
+
+    Items join_all already drained off `source` (its ``results``) come first,
+    in the order they were put.
+    """
+    held = _HELD.get(source, [])
+    items: list[Any] = held[:count]
+    del held[:count]
+    if source in _ABANDONED:
+        return items
     deadline = time.monotonic() + wall_s
     while len(items) < count:
         remaining = deadline - time.monotonic()
@@ -350,7 +391,10 @@ def collect(source: Any, count: int, wall_s: float) -> list[Any]:
 
 
 def join_all(
-    procs: Sequence[BaseProcess], wall_s: float, errors: Any = None
+    procs: Sequence[BaseProcess],
+    wall_s: float,
+    errors: Any = None,
+    results: Sequence[Any] = (),
 ) -> list[str]:
     """Join every process inside one wall; return the failures found.
 
@@ -359,18 +403,40 @@ def join_all(
     and reading second is the classic way to turn a reported failure into a
     hang.  Anything still alive at the wall is killed and reported: this is the
     mechanism that keeps a deadlocked server from wedging ``ci/check.sh``.
+
+    `results` are the queues the caller will collect() after joining. They are
+    drained too, into a buffer collect() reads first (KOM-1422): a message
+    larger than the pipe -- a new pipe is 8 KiB, not 64 KiB, once the user's
+    pipes exceed fs.pipe-user-pages-soft -- otherwise keeps its sender alive
+    until the wall kills it mid-write, and the collect() after that blocks
+    forever on the partial message. Once any process has died on a signal, or
+    this wall kills one, those queues are abandoned: neither join_all nor
+    collect reads them again, and collect returns only what was held.
     """
     failures: list[str] = []
     deadline = time.monotonic() + wall_s
+
+    def drain_all() -> None:
+        if errors is not None:
+            failures.extend(str(item) for item in drain(errors))
+        if any(proc.exitcode is not None and proc.exitcode < 0 for proc in procs):
+            # Killed by a signal (SIGKILL, OOM, a segfault): it may have died
+            # mid-write, so its results queues are not read again (KOM-1426).
+            _ABANDONED.update(results)
+        for source in results:
+            if source not in _ABANDONED:
+                _HELD.setdefault(source, []).extend(drain(source))
+
     for proc in procs:
         while proc.is_alive() and time.monotonic() < deadline:
-            if errors is not None:
-                failures.extend(str(item) for item in drain(errors))
+            drain_all()
             proc.join(POLL_S)
-    if errors is not None:
-        failures.extend(str(item) for item in drain(errors))
+    drain_all()
 
     stuck = [proc for proc in procs if proc.is_alive()]
+    if stuck:
+        # Killed below, possibly mid-write: see drain_all.
+        _ABANDONED.update(results)
     for proc in stuck:
         proc.kill()
         proc.join(JOIN_GRACE_S)
