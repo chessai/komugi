@@ -607,6 +607,16 @@ export class InTreeMateRun {
     return lost === 0 || lost === node.width ? null : mask;
   }
 
+  // The other half of the root's rule: `node`'s edges proven won for its
+  // mover, or null when there is none.
+  wonMask(node: MatchNode): Uint8Array | null {
+    let mask: Uint8Array | null = null;
+    for (let i = 0; i < node.width; i++) {
+      if (this.edgeOutcome(node, i) > 0) (mask ??= new Uint8Array(node.width))[i] = 1;
+    }
+    return mask;
+  }
+
   private markLosing(node: MatchNode, info: EdgeInfo): void {
     if (info.losing === node.width && node.proven === 0) {
       node.proven = PROVEN_LOSS;

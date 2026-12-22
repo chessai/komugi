@@ -18,7 +18,7 @@ import { WorkerEngine } from '../src/engine.ts';
 import { makeFakeMlhEvaluator } from '../src/fake_evaluator.ts';
 import { registerMateSolver } from '../src/mate.ts';
 import { _resetMateRegistryForTests } from '../src/mate/registry.ts';
-import type { WorkerReplyOk } from '../src/protocol.ts';
+import type { WorkerProgressEvent, WorkerReplyOk } from '../src/protocol.ts';
 import {
   describeMatingRoot,
   describeRoot,
@@ -191,9 +191,32 @@ test('E2: the measured settings with the root tier off', async () => {
   if (FULL) assert.deepEqual(counters, TESTED.counters);
 });
 
-test('E2: the same from the roots with a forced mate', async () => {
+// The one thing the measured source reported otherwise. In root 2's M1 search
+// the 100th playout proves the win while another move still has the best score.
+// The event sent then shows the win, which the search would play; the measured
+// source's event showed the other move. With that move and its line put back,
+// the search must hash as the golden's does, so nothing else in it differs.
+const MEASURED_EVENT = {
+  key: '2/M1',
+  playouts: 100,
+  bestSan: '忍(8-2-2)(9-3-1)',
+  pv: [
+    '忍(8-2-2)(9-3-1)', '筒(2-6-3)(1-7-1)', '中(1-6-3)(2-7-1)', '槍(1-4-1)(2-4-2)付',
+    '中(2-7-1)(1-8-1)', '帥(2-9-1)取(1-8-1)', '弓(5-3-2)取(2-1-1)', '帥(1-8-1)(2-9-1)',
+  ],
+};
+
+test('E2: the same from the roots with a forced mate, but for the event that shows the win', async () => {
   const { variant, tiers } = tierOff();
-  const { hashes, bare, counters } = await runMatingRoots(HEAD, MATING_ROOTS, variant);
+  const replaced: string[] = [];
+  const shown = (key: string, event: WorkerProgressEvent): WorkerProgressEvent => {
+    const { key: search, playouts, bestSan, pv } = MEASURED_EVENT;
+    if (key !== search || event.playouts !== playouts) return event;
+    replaced.push(event.bestSan);
+    return { ...event, bestSan, pv };
+  };
+  const { hashes, bare, counters } = await runMatingRoots(HEAD, MATING_ROOTS, { ...variant, shown });
+  assert.deepEqual(replaced, ['中(1-6-3)(1-9-2)付']);
   const keys = matingKeys(MATING_ROOTS);
   assertSameSearches(hashes, TESTED.mating!.hashes, keys);
   assertSameSearches(bare, TESTED.mating!.bare, keys);

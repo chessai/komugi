@@ -1974,17 +1974,17 @@ export class WorkerEngine {
     });
   }
 
-  // KOM-1195 design section 4 (U4b): walks each node's chosen child's chosen
-  // child, cloning `preMoveGame` forward the same way `predictReply`/
-  // `snapshotStanding` already do. Stops at `width === 0`, depth 8, or --
-  // before pushing that move's SAN -- a child the search has not actually
-  // expanded (`node.children.get(idx)` undefined): a node with ANY weight at
-  // all still has at least one real child, so in practice this only ever
-  // truncates below the root, never at it (pv[0] is always the root's own
-  // best move whenever this is called mid-search, i.e. with playoutsUsed >=
-  // 1 -- see `emitProgress`).
+  // KOM-1195 design section 4 (U4b): walks from the root's edge `first` (the
+  // move `emitProgress` reports) to each node's chosen child, cloning
+  // `preMoveGame` forward the same way `predictReply`/`snapshotStanding`
+  // already do. Stops at `width === 0`, depth 8, or -- before pushing that
+  // move's SAN -- a child the search has not actually expanded
+  // (`node.children.get(idx)` undefined). Only `first` is pushed even so:
+  // with the mate check on it can be a move not tried yet, when every move
+  // tried is proven lost, and the line is then that move alone.
   private buildPv(
     root: MatchNode,
+    first: number,
     preMoveGame: Game,
     config: TreeConfig,
     bias: BiasReader,
@@ -1996,15 +1996,19 @@ export class WorkerEngine {
     let cloned = false;
     for (let depth = 0; depth < 8; depth++) {
       if (node.width === 0) break;
-      // KOM-1448 R9/R20: no proven-lost reply and no R4-flagged edge, as
-      // selection avoids them (no mask with the check off).
-      const lost = mate === null ? provenLostMask(node) : mate.lostMask(node);
-      const idx = lost === null ? selectAction(node, config, { bias }) : selectAction(node, config, { bias, allowed: lost });
+      let idx = first;
+      if (depth > 0) {
+        // KOM-1448 R9/R20: no proven-lost reply and no R4-flagged edge, as
+        // selection avoids them (no mask with the check off).
+        const lost = mate === null ? provenLostMask(node) : mate.lostMask(node);
+        idx = lost === null ? selectAction(node, config, { bias }) : selectAction(node, config, { bias, allowed: lost });
+      }
       const child = node.children.get(idx) as MatchNode | undefined;
-      if (child === undefined) break;
+      if (child === undefined && depth > 0) break;
       const action = node.actions[idx]!;
       const { struct } = decodeAction(game.board, action);
       pv.push(buildSan(game.board, struct));
+      if (child === undefined) break;
       if (!cloned) {
         game = game.clone();
         cloned = true;
@@ -2035,7 +2039,13 @@ export class WorkerEngine {
     const root = tree.root;
     if (root === null) return;
     const rootBoard = preMoveGame.board;
-    const bestIdx = selectAction(root, tree.config, { bias: tree.bias });
+    // The move the search would pick if its playouts ended here, before it
+    // tests that pick (the survey, the drop-mate defence). KOM-1471: with the
+    // mate check on, by `inTreeMateRootPick`'s rule (search/search.ts): a move
+    // proven won when there is one, else none proven lost while another is left.
+    const mate = tree.inTreeMate;
+    const allowed = mate === null ? null : (mate.wonMask(root) ?? mate.lostMask(root));
+    const bestIdx = selectAction(root, tree.config, allowed === null ? { bias: tree.bias } : { bias: tree.bias, allowed });
     const bestAction = root.actions[bestIdx]!;
     const { struct } = decodeAction(rootBoard, bestAction);
     const bestSan = buildSan(rootBoard, struct);
@@ -2047,7 +2057,7 @@ export class WorkerEngine {
     } else {
       rootWdl = [root.wdlNet[0]!, root.wdlNet[1]!, root.wdlNet[2]!];
     }
-    const pv = this.buildPv(root, preMoveGame, tree.config, tree.bias, tree.inTreeMate);
+    const pv = this.buildPv(root, bestIdx, preMoveGame, tree.config, tree.bias, mate);
     const event: WorkerProgressEvent = { id, type: 'progress', playouts: playoutsUsed, bestSan, bestAction, rootWdl, pv };
     if (topN !== undefined && topN > 0) {
       event.topMoves = this.rankedRootMoves(tree, rootBoard, topN, null);

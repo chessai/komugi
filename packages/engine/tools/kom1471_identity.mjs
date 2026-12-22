@@ -119,7 +119,8 @@ async function loadEngine(engineDir) {
 }
 
 // One engine with pondering off, and the function that runs a search on it.
-function player(engine, options) {
+// `shown` may replace a progress event before it is hashed.
+function player(engine, options, shown = (_label, event) => event) {
   const events = [];
   const worker = new engine.WorkerEngine({ clock: () => 0, onProgress: (event) => events.push(event), ...options });
   worker.handlePonderSettings({ id: 'p', type: 'ponderSettings', enabled: false });
@@ -145,7 +146,9 @@ function player(engine, options) {
       },
       pv: mostVisitedLine(root),
       replies: root && engine.predictReplies(root, reply.action, 3),
-      progress: events.map(({ playouts, bestSan, pv, rootWdl }) => ({ playouts, bestSan, pv, rootWdl })),
+      progress: events
+        .map((event) => shown(label, event))
+        .map(({ playouts, bestSan, pv, rootWdl }) => ({ playouts, bestSan, pv, rootWdl })),
     };
     const { stats } = record.reply;
     for (const key of Object.keys(stats.inTreeMate ?? {})) {
@@ -163,7 +166,8 @@ const measuredCheck = () => ({ plies: 5, budget: 500, wasm: new WebAssembly.Modu
 // Every root of `rootIds` in every mode, each on a new engine. `mode` is 'off'
 // (no option for the check) or 'on' (the measured check). `variant` is the
 // test's: `options` replaces constructor options, `check` adds to the measured
-// check's, `fields` adds to every request, and `onReply` sees every reply.
+// check's, `fields` adds to every request, `onReply` sees every reply, and
+// `shown` may replace a progress event before it is hashed.
 export function runBattery(engineDir, mode, rootIds, variant) {
   return playAll(engineDir, mode, rootIds, rootOf, MODES, variant);
 }
@@ -186,7 +190,7 @@ async function playAll(engineDir, mode, rootIds, rootById, modes, variant = {}) 
   for (const i of rootIds) {
     for (const m of Object.keys(modes)) {
       const key = `${i}/${m}`;
-      const result = await player(engine, options).search(key, rootById(i), m, variant.fields);
+      const result = await player(engine, options, variant.shown).search(key, rootById(i), m, variant.fields);
       hashes[key] = result.hash;
       bare[key] = result.bare;
       variant.onReply?.(key, result.reply);
