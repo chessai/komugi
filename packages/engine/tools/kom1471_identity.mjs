@@ -5,6 +5,10 @@
 // frozen clock, and hashes everything each search did. Two sources whose
 // hashes agree played the same searches.
 //
+// No search from those roots proves a win at the root, so with the check on it
+// also plays six roots that have one, a forced mate of 5 plies (tier5 in
+// test/fixtures/kom1471_tier.json).
+//
 // test/kom1471_identity.test.ts runs it on this tree and compares with the two
 // committed goldens, which this command wrote from other sources:
 //
@@ -52,6 +56,10 @@ export const MODES = {
   M6: { batch: 4, sims: 400, maxMs: 600_000 },
   M7: { batch: 2, sims: 100, maxMs: 600_000 },
 };
+// The mating roots run in one mode more, casual's 100 playouts on one-thread
+// wasm. From root 2 it proves the win with its last playouts, while another
+// move still leads: the one search here in which the proof changes the move.
+export const MATING_MODES = { ...MODES, M8: { batch: 1, sims: 100, maxMs: 600_000 } };
 const EXACT_MODE = 'M3';
 const SEQUENCE_MODE = 'M5';
 const PV_PLIES = 6;
@@ -91,6 +99,9 @@ function rootOf(i) {
   return roots.get(i);
 }
 
+const matingRoots = JSON.parse(readFileSync(new URL('../test/fixtures/kom1471_tier.json', import.meta.url), 'utf8')).tier5;
+export const MATING_ROOT_IDS = matingRoots.map((_, i) => i);
+
 // The position two plies before the root, in the same game.
 function twoPliesEarlier({ history, profile }) {
   const earlier = history.slice(0, -2);
@@ -119,7 +130,7 @@ function player(engine, options) {
   // both: the measured source did not have them.
   const search = async (label, { fen, history, profile }, mode, fields) => {
     events.length = 0;
-    const request = { id: 'b1', fen, history, rules: profile, ...MODES[mode], ...fields };
+    const request = { id: 'b1', fen, history, rules: profile, ...MATING_MODES[mode], ...fields };
     const reply = mode === EXACT_MODE ? await worker.handleAsync(request) : await worker.handleFast(request, engine.evaluate);
     if ('err' in reply) throw new Error(`${label}: ${reply.err}`);
     // A forced move is answered without a search; the tree is then an older one's.
@@ -153,16 +164,29 @@ const measuredCheck = () => ({ plies: 5, budget: 500, wasm: new WebAssembly.Modu
 // (no option for the check) or 'on' (the measured check). `variant` is the
 // test's: `options` replaces constructor options, `check` adds to the measured
 // check's, `fields` adds to every request, and `onReply` sees every reply.
-export async function runBattery(engineDir, mode, rootIds, variant = {}) {
+export function runBattery(engineDir, mode, rootIds, variant) {
+  return playAll(engineDir, mode, rootIds, rootOf, MODES, variant);
+}
+
+// The same for the mating roots, with the check on.
+export function runMatingRoots(engineDir, rootIds, variant) {
+  return playAll(engineDir, 'on', rootIds, (i) => matingRoots[i], MATING_MODES, variant);
+}
+
+async function playAll(engineDir, mode, rootIds, rootById, modes, variant = {}) {
   const engine = await loadEngine(engineDir);
   const options = mode === 'on' ? { inTreeMate: { ...measuredCheck(), ...variant.check } } : { ...variant.options };
   const hashes = {};
   const bare = {};
-  const counters = { searches: 0, checks: 0, provenLeaves: 0, downgraded: 0, rootFlagged: 0, wasmFailures: 0, tsCalls: 0 };
+  // rootWins: searches that proved a winning move at the root; choiceChanged:
+  // searches that played another move because of what they had proved there.
+  const counters = {
+    searches: 0, checks: 0, provenLeaves: 0, downgraded: 0, rootFlagged: 0, rootWins: 0, choiceChanged: 0, wasmFailures: 0, tsCalls: 0,
+  };
   for (const i of rootIds) {
-    for (const m of Object.keys(MODES)) {
+    for (const m of Object.keys(modes)) {
       const key = `${i}/${m}`;
-      const result = await player(engine, options).search(key, rootOf(i), m, variant.fields);
+      const result = await player(engine, options).search(key, rootById(i), m, variant.fields);
       hashes[key] = result.hash;
       bare[key] = result.bare;
       variant.onReply?.(key, result.reply);
@@ -170,6 +194,8 @@ export async function runBattery(engineDir, mode, rootIds, variant = {}) {
       if (mate === undefined) continue;
       counters.searches += 1;
       counters.rootFlagged += mate.rootPL + mate.rootPW >= 1 ? 1 : 0;
+      counters.rootWins += mate.rootPL >= 1 ? 1 : 0;
+      counters.choiceChanged += mate.rootFrom !== null ? 1 : 0;
       for (const name of ['checks', 'provenLeaves', 'downgraded', 'wasmFailures', 'tsCalls']) counters[name] += mate[name];
     }
   }
@@ -201,6 +227,11 @@ export function describeRoot(id) {
   return { i, seed, profile, post, mode, fen, historyLength: history.length };
 }
 
+export function describeMatingRoot(i) {
+  const { seed, profile, history } = matingRoots[i];
+  return { i, seed, profile, historyLength: history.length };
+}
+
 // The git tree id of a directory: what `git rev-parse COMMIT:path` prints.
 export function gitTreeId(dir) {
   const object = (type, body) => createHash('sha1').update(`${type} ${body.length}\0`).update(body).digest();
@@ -229,7 +260,9 @@ export async function buildGolden(engineDir, mode, rootIds) {
     roots: rootIds.map(describeRoot),
     hashes,
     bare,
-    ...(mode === 'on' ? { counters } : {}),
+    ...(mode === 'on'
+      ? { mating: { roots: MATING_ROOT_IDS.map(describeMatingRoot), ...(await runMatingRoots(engineDir, MATING_ROOT_IDS)) }, counters }
+      : {}),
   };
 }
 
@@ -251,7 +284,7 @@ async function main() {
   const golden = await buildGolden(engine, mode, parseRoots(rootText));
   writeFileSync(out, `${JSON.stringify(golden, null, 1)}\n`);
   console.log(`${out}: ${Object.keys(golden.hashes).length} hashes of src tree ${golden.engineSrcTree}`);
-  if (golden.counters !== undefined) console.log(JSON.stringify(golden.counters));
+  if (golden.counters !== undefined) console.log(`${JSON.stringify(golden.counters)}\nmating: ${JSON.stringify(golden.mating.counters)}`);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

@@ -3,10 +3,10 @@
 // the engine before the check did (E1), and with it on, and the root own-mate
 // tier off, exactly as the source the check was measured with (E2).
 // tools/kom1471_identity.mjs plays battery B1, 32 synthetic roots in 7 modes,
-// and hashes each search; its header says how the two goldens were made. The
-// searches here run on four roots, and on all 32 with KOM_FULL_REGRESSION=1
-// (about a quarter of an hour). Nothing skips: no_python_regression.test.ts
-// pins the suite's skips.
+// and six roots with a forced mate, and hashes each search; its header says how
+// the two goldens were made. The searches here run on four roots and one mating
+// root, and on all of them with KOM_FULL_REGRESSION=1 (about a quarter of an
+// hour). Nothing skips: no_python_regression.test.ts pins the suite's skips.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -19,7 +19,17 @@ import { makeFakeMlhEvaluator } from '../src/fake_evaluator.ts';
 import { registerMateSolver } from '../src/mate.ts';
 import { _resetMateRegistryForTests } from '../src/mate/registry.ts';
 import type { WorkerReplyOk } from '../src/protocol.ts';
-import { describeRoot, GENERATOR, MODES, runBattery, runSequence } from '../tools/kom1471_identity.mjs';
+import {
+  describeMatingRoot,
+  describeRoot,
+  GENERATOR,
+  MATING_MODES,
+  MATING_ROOT_IDS,
+  MODES,
+  runBattery,
+  runMatingRoots,
+  runSequence,
+} from '../tools/kom1471_identity.mjs';
 import { B1_ROOT_COUNT } from './support/kom1471_roots.ts';
 
 const FULL = process.env.KOM_FULL_REGRESSION === '1';
@@ -27,6 +37,8 @@ const ALL_ROOTS = Array.from({ length: B1_ROOT_COUNT }, (_, i) => i);
 // One plain and one rep root of each profile.
 const ROOTS = FULL ? ALL_ROOTS : [0, 1, 8, 9];
 const MODE_NAMES = Object.keys(MODES);
+// Root 2 is the one whose winning move the searches prove.
+const MATING_ROOTS = FULL ? MATING_ROOT_IDS : [2];
 const HEAD = fileURLToPath(new URL('..', import.meta.url));
 
 type Hashes = Record<string, string>;
@@ -36,6 +48,7 @@ interface Golden {
   roots: { i: number }[];
   hashes: Hashes;
   bare: Hashes;
+  mating?: { roots: unknown[]; hashes: Hashes; bare: Hashes; counters: Record<string, number> };
   counters?: Record<string, number>;
 }
 const golden = (name: string): Golden =>
@@ -44,12 +57,13 @@ const MAIN = golden('main');
 const TESTED = golden('tested');
 
 const batteryKeys = (roots: number[]): string[] => roots.flatMap((i) => MODE_NAMES.map((mode) => `${i}/${mode}`));
+const matingKeys = (roots: number[]): string[] => roots.flatMap((i) => Object.keys(MATING_MODES).map((mode) => `${i}/${mode}`));
 const pick = (hashes: Hashes, keys: string[]): Hashes => Object.fromEntries(keys.map((key) => [key, hashes[key]!]));
 
-// Every battery hash of the run equals the golden's; a failure lists the
-// searches that differ.
-function assertSameSearches(got: Hashes, want: Hashes): void {
-  assert.deepEqual(got, pick(want, batteryKeys(ROOTS)));
+// Every hash of the run equals the golden's; a failure lists the searches that
+// differ.
+function assertSameSearches(got: Hashes, want: Hashes, keys: string[] = batteryKeys(ROOTS)): void {
+  assert.deepEqual(got, pick(want, keys));
 }
 
 beforeEach(() => _resetMateRegistryForTests());
@@ -60,7 +74,7 @@ function register(): void {
 
 // ---- the goldens ---------------------------------------------------------------
 
-test('the goldens: the two sources, and every search of the 32 roots', () => {
+test('the goldens: the two sources, and every search of the 32 roots and the 6 mating roots', () => {
   assert.equal(MAIN.engineSrcTree, '0e89f1d1baecbbd8e12e304d87c205316e405cff');
   assert.equal(TESTED.engineSrcTree, '1077234b839703371160aa69030bb8acba7897ef');
   const sequences = ALL_ROOTS.map((i) => `seq/${i}`);
@@ -73,6 +87,12 @@ test('the goldens: the two sources, and every search of the 32 roots', () => {
     assert.deepEqual(roots.map(({ i }) => i), ALL_ROOTS);
     assert.deepEqual(roots.filter(({ i }) => ROOTS.includes(i)), ROOTS.map(describeRoot));
   }
+  const { roots, hashes, bare } = TESTED.mating!;
+  assert.equal(MATING_ROOT_IDS.length, 6);
+  assert.deepEqual(roots, MATING_ROOT_IDS.map(describeMatingRoot));
+  assert.deepEqual(Object.keys(hashes), matingKeys(MATING_ROOT_IDS));
+  assert.deepEqual(Object.keys(bare), matingKeys(MATING_ROOT_IDS));
+  for (const hash of [...Object.values(hashes), ...Object.values(bare)]) assert.match(hash, /^[0-9a-f]{64}$/);
 });
 
 test('the goldens can tell searches apart: the roots in each mode, and the check from no check', () => {
@@ -94,6 +114,18 @@ test('the measured searches proved leaves, dropped proofs near repetitions and r
   assert.ok(provenLeaves! >= 1);
   assert.ok(rootFlagged! >= 1);
   assert.ok(downgraded! >= 1);
+  assert.equal(wasmFailures, 0);
+  assert.equal(tsCalls, 0);
+});
+
+test('the measured searches of the mating roots proved the win at the root, and once it changed the move', () => {
+  const { hashes, bare, counters } = TESTED.mating!;
+  const { searches, rootWins, choiceChanged, wasmFailures, tsCalls } = counters;
+  assert.equal(searches, matingKeys(MATING_ROOT_IDS).length);
+  assert.equal(new Set(Object.values(hashes)).size, searches);
+  assert.ok(Object.keys(hashes).every((key) => bare[key] !== hashes[key]));
+  assert.ok(rootWins! >= 1);
+  assert.ok(choiceChanged! >= 1);
   assert.equal(wasmFailures, 0);
   assert.equal(tsCalls, 0);
 });
@@ -143,17 +175,30 @@ test('E1 (e): an unchecked game plays as before the check, and a checked game le
 
 // ---- E2: on, without the tier, is the measured source ------------------------------
 
-test('E2: the measured settings with the root tier off', async () => {
+// The hashes leave out the root tier's own stats, so `tiers` collects them.
+function tierOff(): { variant: object; tiers: Set<string> } {
   const tiers = new Set<string>();
-  const { hashes, bare, counters } = await runBattery(HEAD, 'on', ROOTS, {
-    check: { rootOwnMate: false },
-    onReply: (_key: string, reply: WorkerReplyOk) => tiers.add(reply.stats.inTreeMate!.rootTier),
-  });
+  const onReply = (_key: string, reply: WorkerReplyOk): unknown => tiers.add(reply.stats.inTreeMate!.rootTier);
+  return { variant: { check: { rootOwnMate: false }, onReply }, tiers };
+}
+
+test('E2: the measured settings with the root tier off', async () => {
+  const { variant, tiers } = tierOff();
+  const { hashes, bare, counters } = await runBattery(HEAD, 'on', ROOTS, variant);
   assertSameSearches(hashes, TESTED.hashes);
   assertSameSearches(bare, TESTED.bare);
-  // The hashes leave out the tier's own stats: it was off in every search.
   assert.deepEqual([...tiers], ['off']);
   if (FULL) assert.deepEqual(counters, TESTED.counters);
+});
+
+test('E2: the same from the roots with a forced mate', async () => {
+  const { variant, tiers } = tierOff();
+  const { hashes, bare, counters } = await runMatingRoots(HEAD, MATING_ROOTS, variant);
+  const keys = matingKeys(MATING_ROOTS);
+  assertSameSearches(hashes, TESTED.mating!.hashes, keys);
+  assertSameSearches(bare, TESTED.mating!.bare, keys);
+  assert.deepEqual([...tiers], ['off']);
+  if (FULL) assert.deepEqual(counters, TESTED.mating!.counters);
 });
 
 // ---- topMoves ----------------------------------------------------------------------
