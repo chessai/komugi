@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { ACTION_SIZE, ADVANCED_POSITION } from '../src/constants.ts';
 import { WorkerEngine } from '../src/engine.ts';
 import { makeFakeEvaluator, makeFakeMlhEvaluator } from '../src/fake_evaluator.ts';
-import { boardFromFen } from '../src/fen.ts';
+import { boardFromFen, boardToFen } from '../src/fen.ts';
 import { Game } from '../src/game.ts';
 import { keyFor, RepetitionRule, squaresChanged, type RepetitionCounts } from '../src/repetition.ts';
 import { rootGame } from '../src/root.ts';
@@ -110,10 +110,15 @@ async function run(
     ...extra,
     inTreeMate: { plies: 5, budget: 500, solver, clock: () => 0, rootOwnMate: true, historyPresent: true, ...mate },
   };
+  const state = stateOf(game);
+  const standing = (): unknown[] => [boardToFen(game.board), game.turns, game.repetitionCount(), state.isRoot];
+  const before = standing();
   const result =
     body === 'search'
-      ? search(tree, stateOf(game), CONFIG, opts)
-      : await searchFastAsync(tree, stateOf(game), CONFIG, opts, body === 'fast1' ? 1 : 8);
+      ? search(tree, state, CONFIG, opts)
+      : await searchFastAsync(tree, state, CONFIG, opts, body === 'fast1' ? 1 : 8);
+  // Whatever the tier did, the caller's root is as it was.
+  assert.deepEqual(standing(), before);
   assert.ok(result.inTreeMate !== undefined);
   return result as MatchResult & { inTreeMate: InTreeMateStats };
 }
