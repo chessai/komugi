@@ -103,7 +103,7 @@ test('(i) a page that does not forward the field sends none and gets no check, n
   }
 });
 
-test("(ii), (iii) a fallback to wasm turns 'auto' off for that move and the next; true turns it on there", async () => {
+test("(ii), (iii) 'auto' stays on through a fallback to one-thread wasm, for that move and the next; false turns it off there", async () => {
   const { client, info } = await start(3);
   try {
     assert.equal(info.backend, 'webgpu');
@@ -111,9 +111,10 @@ test("(ii), (iii) a fallback to wasm turns 'auto' off for that move and the next
     const retried = await move(client, request);
     assert.equal(retried.stats.backend, 'wasm');
     assert.equal(typeof retried.stats.fallback, 'string', 'the search did not fall back');
-    assert.equal(retried.stats.inTreeMate, undefined, 'the retry');
-    const next = await move(client, request);
-    assert.equal(next.stats.inTreeMate, undefined, 'the next play, from the record init gave');
+    assertChecked(retried, 'the retry');
+    assertChecked(await move(client, request), 'the next play, from the record init gave');
+    const refused = await move(client, { ...request, inTreeMate: false });
+    assert.equal(refused.stats.inTreeMate, undefined, 'false after the fallback');
     assertChecked(await move(client, { ...request, inTreeMate: true }), 'true after the fallback');
   } finally {
     client.dispose();

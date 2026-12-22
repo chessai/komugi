@@ -70,7 +70,7 @@ export interface InTreeMateBackends {
 export const IN_TREE_MATE_BACKENDS: Readonly<InTreeMateBackends> = Object.freeze({
   webgpu: true,
   wasmMt: false,
-  wasm1t: false,
+  wasm1t: true,
 });
 
 // Whether `'auto'` means on for the backend `record` names.
