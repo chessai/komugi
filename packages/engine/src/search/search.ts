@@ -45,6 +45,7 @@ import { MARSHAL, WHITE } from '../constants.ts';
 import { inCheck } from '../terminal.ts';
 import { ownMateWitness, verifyOpponentMate } from '../tsume.ts';
 import { InTreeMateRun, type InTreeMateOptions, type InTreeMateStats } from './intree_mate.ts';
+import { rootOwnMate } from './root_tier.ts';
 
 const WDL = 3;
 
@@ -168,7 +169,8 @@ export interface SearchOptions {
   // mid-batch, since an in-flight evaluation cannot be cancelled (design
   // 5.3). Present => searchFast/searchFastAsync route through
   // searchBatchedGen regardless of the requested batch (the deadline has
-  // exactly one implementation). Unread by search()/searchAsync().
+  // exactly one implementation). Unread by search()/searchAsync(), except
+  // that the root own-mate tier (root_tier.ts) polls it in every body.
   shouldStop?: () => boolean;
   // KOM-1195 U3 (design section 4): called at every chunk boundary of the
   // chunked loop, the last included, right after playoutsUsed is updated and
@@ -1069,6 +1071,24 @@ function* searchGen(
     }
   }
 
+  // KOM-1471: the root own-mate tier, when the check has it on: a proven mate
+  // of at most 5 plies that nothing above played is played outright too.
+  if (tree.inTreeMate?.rootOwnMate === true) {
+    const own = rootOwnMate(tree.inTreeMate, state, opts);
+    timer?.lap('rootWinMs');
+    if (own !== null) {
+      return withInTreeMate(buildResult(tree, config, root, {
+        action: own,
+        playoutsUsed: 0,
+        nodesAtEntry,
+        evaluationsBefore,
+        // The tier plays only with the survey on (its 'discovery' guard).
+        tactical: survey!.record({ dropMate: dropMateIdle }),
+        deadlineHit: false,
+      }, timer), tree, root, state);
+    }
+  }
+
   let playoutsUsed = 0;
   if (root.width > 1) {
     for (let i = 0; i < config.playouts; i++) {
@@ -1254,6 +1274,24 @@ export function* searchBatchedGen(
           deadlineHit: false,
         }, timer), tree, root, state);
       }
+    }
+  }
+
+  // KOM-1471: the root own-mate tier, when the check has it on: a proven mate
+  // of at most 5 plies that nothing above played is played outright too.
+  if (tree.inTreeMate?.rootOwnMate === true) {
+    const own = rootOwnMate(tree.inTreeMate, state, opts);
+    timer?.lap('rootWinMs');
+    if (own !== null) {
+      return withInTreeMate(buildResult(tree, config, root, {
+        action: own,
+        playoutsUsed: 0,
+        nodesAtEntry,
+        evaluationsBefore,
+        // The tier plays only with the survey on (its 'discovery' guard).
+        tactical: survey!.record({ dropMate: dropMateIdle }),
+        deadlineHit: false,
+      }, timer), tree, root, state);
     }
   }
 

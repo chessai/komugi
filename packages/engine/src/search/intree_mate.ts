@@ -132,8 +132,8 @@ export interface InTreeMateOptions extends InTreeMateConfig {
   // The root own-mate tier (before the playouts, play the first move of a
   // proven forced mate of at most 5 plies): whether it runs, whether the
   // request's history replayed to its position (the tier needs it), and the
-  // node budgets of its two line searches (3 plies, then 5; for tests).
-  // Declared ahead of the tier: nothing reads them yet.
+  // node budgets of its two line searches (3 plies, then 5; for tests). See
+  // root_tier.ts.
   readonly rootOwnMate?: boolean;
   readonly historyPresent?: boolean;
   readonly rootLineBudgets?: readonly [number, number];
@@ -163,7 +163,8 @@ export interface InTreeMateStats {
   rootRepeatedKeys: number;
   r2ActiveAtRoot: boolean;
   // Calls the TS solver answered, and wasm failures (after one, the rest of
-  // the search uses the TS solver or none: wasmMateSolver's `onTrap`).
+  // the search uses the TS solver or none: wasmMateSolver's `onTrap`). A
+  // failure the root tier's pre-check meets is counted here too.
   tsCalls: number;
   wasmFailures: number;
   solverNodes: number;
@@ -200,11 +201,11 @@ export interface InTreeMateStats {
   rootPlayed: 'win' | 'loss' | null;
   rootFrom: number | null;
   rootAlarms: number;
-  // The root own-mate tier: what it did ('off': it was not on; 'notRun': an
-  // earlier root check had already found the move), the guard that skipped
-  // it, the solver nodes and milliseconds it used, and the length in plies
-  // and the first move (an action id) of the mate it found. Nothing writes
-  // them yet: every run reports the defaults.
+  // The root own-mate tier (root_tier.ts): what it did ('off': it was not on;
+  // 'notRun': an earlier root check had already found the move; 'none': no
+  // mate it could play), the guard that skipped it, the nodes of its solver
+  // calls, the length in plies of the mate it played or skipped for its
+  // length, the move it played (an action id), and its milliseconds.
   rootTier: 'off' | 'notRun' | 'skipped' | 'stopped' | 'none' | 'played';
   rootTierSkip: 'discovery' | 'history' | 'draft' | 'hook' | 'rules' | 'check' | 'plycap' | 'repetition' | null;
   rootTierNodes: number;
@@ -228,7 +229,7 @@ export function mateProfileOf(config: RulesConfig): MateProfile | null {
 
 // tsume.ts's marshalMissing: a marshal not on the board in exactly one copy
 // per colour (verifyOpponentMate refuses such a board).
-function marshalOffBoard(board: Board): boolean {
+export function marshalOffBoard(board: Board): boolean {
   let white = 0;
   let black = 0;
   for (const code of board.cells) {
@@ -390,9 +391,13 @@ export class InTreeMateRun {
   readonly plies: number;
   readonly budget: number;
   readonly stats: InTreeMateStats;
+  // Whether the root own-mate tier runs in this search, and its line budgets
+  // when the caller set them.
+  readonly rootOwnMate: boolean;
+  readonly rootLineBudgets: readonly [number, number] | undefined;
+  readonly clock: () => number;
   private readonly makeSolver: () => MateSolver;
   private solve: MateSolver | null = null;
-  private readonly clock: () => number;
   private readonly observe: ((event: InTreeMateEvent) => void) | undefined;
   private readonly edges = new Map<MatchNode, EdgeInfo>();
   // The nodes the solver proved (built terminal-shaped by tree.ts).
@@ -412,6 +417,10 @@ export class InTreeMateRun {
     this.makeSolver = opts.solver;
     this.clock = opts.clock ?? DEFAULT_CLOCK;
     this.observe = opts.observe;
+    this.rootOwnMate = opts.rootOwnMate === true;
+    this.rootLineBudgets = opts.rootLineBudgets;
+    // Until the tier runs: a root check before it may end the search.
+    if (this.rootOwnMate) this.stats.rootTier = 'notRun';
     if (rootGame !== undefined) {
       this.stats.rootRepeatedKeys = rootGame.repeatedKeyCount();
       this.stats.r2ActiveAtRoot = this.stats.rootRepeatedKeys > 0;
@@ -432,6 +441,17 @@ export class InTreeMateRun {
   // a proven leaf or a flagged node that is not a real terminal.
   noteStop(node: MatchNode): void {
     if (this.leaves.has(node) || (!node.isTerminal && node.proven !== 0)) this.stats.provenStops += 1;
+  }
+
+  // The root own-mate tier's pre-check: one call, on the solver instance the
+  // tree's checks then use. It is not one of `checks`; a wasm failure is
+  // counted, because the instance reports it only once.
+  solveRoot(board: Board, config: RulesConfig, plies: number, budget: number): MateVerdict {
+    if (this.solve === null) this.solve = this.makeSolver();
+    const result = this.solve(board, config, plies, budget, mateProfileOf(config)!);
+    this.stats.rootTierNodes += result.nodes;
+    if (result.wasmFailure === true) this.stats.wasmFailures += 1;
+    return result.verdict;
   }
 
   // D2 + D3: whether the side to move at `state` (a new, non-terminal,
