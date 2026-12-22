@@ -116,6 +116,10 @@ each entry is the exact size for whatever version the CLI actually
 copied. The `.onnx` model's size is the card's `assets.onnx.bytes` when
 the card carries it, otherwise the size of the file the CLI copied.
 
+A worker file that registers the mate check's solver (The mate check, below)
+carries its WebAssembly in its own JavaScript: about 185 KB more, or 67 KB
+gzipped. A worker file that does not import it carries none of it.
+
 **Extern-wasm caveat.** None of the files above lands in your own
 JavaScript bundle — *only* when your bundler resolves the
 `onnxruntime-web-use-extern-wasm` condition described in Bundler
@@ -193,7 +197,31 @@ document.addEventListener('visibilitychange', () => client.setPonder({ hidden: d
 call it when the player abandons a game. Not between moves of a game that
 continues: it drops the pondered result the next move could have used.
 
-## 10. Checklist
+## 10. The mate check
+
+The engine can test the positions its search reaches for a forced mate. It
+needs its solver registered in the worker file, next to the import of the
+worker entry:
+
+```ts
+import { registerMateSolver } from '@komugi-ai/engine/mate';
+import '@komugi-ai/engine/worker';
+registerMateSolver();
+```
+
+The page must use the same version of the package, spread the whole of
+`resolveLevel(level, ready.info)` into `play()`, and send the game's `history`
+with every play. If one of these is missing the check stays off, with no
+error, and the engine plays as it does without it. With all of them it is on
+for WebGPU and for single-threaded wasm, and off for multi-threaded wasm.
+The engine README's
+[Mate check](https://github.com/chessai/komugi/blob/main/packages/engine/README.md#mate-check)
+section has the exact rules.
+
+If your worker script is served with a CSP, its `script-src` needs
+`'wasm-unsafe-eval'` for the solver too, as in Headers, above.
+
+## 11. Checklist
 
 1. Run `npx @komugi-ai/engine assets <public-dir> --release-dir <dir> [--model <id>] [--webgpu]`.
 2. Serve `<public-dir>` with the headers in Headers, above.
@@ -202,5 +230,8 @@ continues: it drops the pondered result the next move could have used.
 5. Fetch `ort-assets.json` from an absolute URL and resolve every `path`
    and the card URL against it, as in Wiring the paths, above, then pass
    the resolved `ortAssets` and `loadModel({ manifestUrl: cardUrl })`.
-6. Before shipping, check that every file under `<public-dir>` returns
+6. Register the mate check's solver in the worker file, spread
+   `resolveLevel()` into `play()` and send `history`, as in The mate check,
+   above.
+7. Before shipping, check that every file under `<public-dir>` returns
    `200` with the `Content-Type` documented above.
