@@ -11,6 +11,7 @@
 
 import type { BackendKind, BackendRecord } from './backend.ts';
 import type {
+  InTreeMateMode,
   RequestConfig,
   WorkerAnalyzeRequest,
   WorkerInitReplyErr,
@@ -160,6 +161,9 @@ interface PlayRequestFields {
   batch?: number;
   threads?: number;
   config?: RequestConfig;
+  // KOM-1471: the in-tree mate check (protocol.ts's InTreeMateMode). Spreading
+  // resolveLevel(level, ready.info) into play() sends `'auto'`.
+  inTreeMate?: InTreeMateMode;
   // KOM-1195 design section 7: opts the search in to `moveNow()`/progress;
   // forwarded to the wire with no other new field (`isOptedIn`, section 2).
   stoppable?: true;
@@ -171,8 +175,9 @@ interface PlayRequestFields {
 export type PlayRequest = PlayRequestFields & ThinkCap;
 
 // KOM-1195 design section 7: PlayRequest minus sims/maxMs/stoppable (an
-// analysis always opts in and has no sims to bound it), plus nodeCeiling.
-export type AnalyzeRequest = Omit<PlayRequest, 'sims' | 'maxMs' | 'stoppable'> & {
+// analysis always opts in and has no sims to bound it) and inTreeMate (the
+// check never runs in an analysis), plus nodeCeiling.
+export type AnalyzeRequest = Omit<PlayRequest, 'sims' | 'maxMs' | 'stoppable' | 'inTreeMate'> & {
   nodeCeiling?: number;
 };
 
@@ -651,6 +656,7 @@ export class KomugiClient {
     if (request.batch !== undefined) message.batch = request.batch;
     if (request.threads !== undefined) message.threads = request.threads;
     if (request.config !== undefined) message.config = request.config;
+    if (request.inTreeMate !== undefined) message.inTreeMate = request.inTreeMate;
     if (request.stoppable !== undefined) message.stoppable = request.stoppable;
     if (request.topN !== undefined) message.topN = request.topN;
     if (request.progressEveryPlayouts !== undefined) message.progressEveryPlayouts = request.progressEveryPlayouts;

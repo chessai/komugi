@@ -58,10 +58,36 @@ export function backendCaseOf(backend: BackendRecord['backend'], threads: number
   return threads > 1 ? 'wasm-mt' : 'wasm-1t';
 }
 
+// KOM-1471: on which backends the in-tree mate check runs for a request that
+// leaves it to the engine (`inTreeMate: 'auto'`), the same for every level. A
+// backend is on once a match at equal time has shown a gain there.
+export interface InTreeMateBackends {
+  webgpu: boolean;
+  wasmMt: boolean;
+  wasm1t: boolean;
+}
+
+export const IN_TREE_MATE_BACKENDS: Readonly<InTreeMateBackends> = Object.freeze({
+  webgpu: true,
+  wasmMt: false,
+  wasm1t: false,
+});
+
+// Whether `'auto'` means on for the backend `record` names.
+export function inTreeMateAutoOn(record: Pick<BackendRecord, 'backend' | 'threads'>): boolean {
+  const kase = backendCaseOf(record.backend, record.threads);
+  if (kase === 'webgpu') return IN_TREE_MATE_BACKENDS.webgpu;
+  return kase === 'wasm-mt' ? IN_TREE_MATE_BACKENDS.wasmMt : IN_TREE_MATE_BACKENDS.wasm1t;
+}
+
 export interface ResolvedLevel {
   sims: number;
   batch: number;
   maxMs: number;
+  // KOM-1471: every level leaves the in-tree mate check to the engine, which
+  // decides it by the backend a search runs on (`inTreeMateAutoOn`). Optional
+  // so that a host's own ResolvedLevel literals still compile.
+  inTreeMate?: 'auto';
 }
 
 // `record` only needs backend/threads; a full BackendRecord satisfies this
@@ -73,5 +99,5 @@ export function resolveLevel(
   const def = LEVELS[name];
   const kase = backendCaseOf(record.backend, record.threads);
   const batch = kase === 'webgpu' ? def.batch.webgpu : kase === 'wasm-mt' ? def.batch.wasmMt : def.batch.wasm1t;
-  return { sims: def.playouts, batch, maxMs: def.capMs };
+  return { sims: def.playouts, batch, maxMs: def.capMs, inTreeMate: 'auto' };
 }

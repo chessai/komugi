@@ -29,7 +29,8 @@ import { ACTION_SIZE, ADVANCED_POSITION } from './constants.ts';
 import { boardToFen } from './fen.ts';
 import { makeFakeMlhEvaluator } from './fake_evaluator.ts';
 import type { Game } from './game.ts';
-import { parseLevel, resolveLevel } from './levels.ts';
+import { inTreeMateAutoOn, parseLevel, resolveLevel } from './levels.ts';
+import { registeredMateModule } from './mate/registry.ts';
 import { describeRecord } from './move_io.ts';
 import {
   DEFAULT_PONDER_GATING,
@@ -57,6 +58,9 @@ import { childMeanWdl, lcbEligible, lcbScores, rankRootMoves, selectAction } fro
 import type { BiasReader } from './search/select.ts';
 import { DEFAULT_TRANSITION_CAP, search, searchAsync, searchFastAsync, soleLegalAction } from './search/search.ts';
 import {
+  IN_TREE_MATE_BUDGET,
+  IN_TREE_MATE_PLIES,
+  mateProfileOf,
   provenLostMask,
   tsMateSolver,
   wasmMateSolver,
@@ -286,8 +290,8 @@ interface PreparedSearch {
     // wrapper, and only when this engine has a constructor `onProgress`
     // callback and the request carries a `progressEvery*` field.
     onProgress?: (playoutsUsed: number) => void;
-    // KOM-1448 (experiment): present only on an engine constructed with
-    // `inTreeMate`.
+    // KOM-1448/KOM-1471: present only when the in-tree mate check runs in this
+    // search (`inTreeMateFor`).
     inTreeMate?: InTreeMateOptions;
   };
   rootBoard: RootBoard;
@@ -428,16 +432,23 @@ const WALL_CLOCK = (): number => performance.now();
 // off case -- `dropMateDefence: false`, or discovery off -- keeps the old
 // string byte for byte, and a ponder entry computed with the check one way
 // never answers a request with it the other way.
+// KOM-1471: `inTreeMate` (whether the in-tree mate check runs in the search,
+// `inTreeMateFor`, never the request's own value) is appended last, by the
+// same rule.
 export function configIdentityString(
   discovery: boolean,
   draftmin: number,
   mlhConfig: MlhConfig,
   dropMateDefence: boolean,
+  inTreeMate = false,
 ): string {
-  if (dropMateEffective(discovery, dropMateDefence)) {
-    return JSON.stringify({ discovery, draftmin, mlh: mlhConfig, dropMateDefence: true });
-  }
-  return JSON.stringify({ discovery, draftmin, mlh: mlhConfig });
+  return JSON.stringify({
+    discovery,
+    draftmin,
+    mlh: mlhConfig,
+    ...(dropMateEffective(discovery, dropMateDefence) ? { dropMateDefence: true } : {}),
+    ...(inTreeMate ? { inTreeMate: true } : {}),
+  });
 }
 
 // KOM-1203 unit 6 (advisor correction on section 5's F2(c)/section 4's "no
@@ -527,6 +538,8 @@ interface PonderContext {
   draftmin: number;
   discovery: boolean;
   dropMateDefence: boolean;
+  // KOM-1471: see `PonderStartCtx.inTreeMate`.
+  inTreeMate: InTreeMateOptions | null;
   mlhConfig: MlhConfig;
   maxMs: number | null;
 }
@@ -555,6 +568,10 @@ interface PonderStartCtx {
   draftmin: number;
   discovery: boolean;
   dropMateDefence: boolean;
+  // KOM-1471: the in-tree mate check the search that started this session ran
+  // with (its last attempt's, after a backend failure), or null for off. The
+  // pondered searches run the same, and the cache key says which.
+  inTreeMate: InTreeMateOptions | null;
   mlhConfig: MlhConfig;
   maxMs: number | null;
   // KOM-1195 design section 6 (re-review N2): `= target.stoppable` at the
@@ -640,6 +657,18 @@ interface BiasState {
 interface GameRecord {
   start: string;
   history: string[];
+}
+
+// KOM-1448/KOM-1471: `WorkerEngine`'s `inTreeMate` constructor option.
+interface InTreeMateEngineOption {
+  plies: number;
+  budget: number;
+  wasm?: WebAssembly.Module | undefined;
+  solver?: (() => MateSolver) | undefined;
+  // The experiment's audits only (intree_mate.ts's InTreeMateEvent).
+  observe?: ((event: InTreeMateEvent) => void) | undefined;
+  // The root own-mate tier's switch (InTreeMateOptions.rootOwnMate).
+  rootOwnMate?: boolean;
 }
 
 export class WorkerEngine {
@@ -729,9 +758,9 @@ export class WorkerEngine {
   // option instead of posting directly. `undefined` when the host never
   // wired one (no progress event is ever built in that case).
   private readonly _onProgress: ((event: WorkerProgressEvent) => void) | undefined;
-  // KOM-1448 (experiment, D1): the in-tree mate check every search of this
-  // engine runs (live and ponder), or null (off, the default).
-  private readonly _inTreeMate: InTreeMateOptions | null;
+  // KOM-1471: the constructor's `inTreeMate` as given; read by
+  // `inTreeMateFor` only.
+  private readonly _inTreeMate: InTreeMateEngineOption | null | undefined;
 
   constructor(
     opts: {
@@ -740,19 +769,13 @@ export class WorkerEngine {
       clock?: () => number;
       scoreTerminal?: ScoreTerminalHook | undefined;
       onProgress?: (event: WorkerProgressEvent) => void;
-      // KOM-1448 (experiment): { plies, budget } turns the in-tree mate check
-      // on; its solver is `solver` when given, else one instance of `wasm`
-      // (crates/gungi-core's build) per search, else the TS solver.
-      inTreeMate?: {
-        plies: number;
-        budget: number;
-        wasm?: WebAssembly.Module | undefined;
-        solver?: (() => MateSolver) | undefined;
-        // The experiment's audits only (intree_mate.ts's InTreeMateEvent).
-        observe?: ((event: InTreeMateEvent) => void) | undefined;
-        // The root own-mate tier's switch (InTreeMateOptions.rootOwnMate).
-        rootOwnMate?: boolean;
-      } | null;
+      // KOM-1448/KOM-1471: the in-tree mate check. Absent: each request
+      // decides (`WorkerRequest.inTreeMate`). null: off for every request. An
+      // object: on for every request that does not send `inTreeMate: false`,
+      // with these settings; its solver is `solver` when given, else one
+      // instance per search of `wasm` or of the registered module, else the
+      // TS solver.
+      inTreeMate?: InTreeMateEngineOption | null | undefined;
     } = {},
   ) {
     this.leafEvaluator = opts.leafEvaluator ?? makeFakeMlhEvaluator(ACTION_SIZE);
@@ -760,20 +783,7 @@ export class WorkerEngine {
     this.clock = opts.clock ?? WALL_CLOCK;
     this._scoreTerminal = opts.scoreTerminal;
     this._onProgress = opts.onProgress;
-    const mate = opts.inTreeMate ?? null;
-    if (mate === null) {
-      this._inTreeMate = null;
-    } else {
-      const wasm = mate.wasm;
-      const solver = mate.solver ?? (wasm !== undefined ? () => wasmMateSolver(wasm) : () => tsMateSolver());
-      this._inTreeMate = {
-        plies: mate.plies,
-        budget: mate.budget,
-        solver,
-        ...(mate.observe === undefined ? {} : { observe: mate.observe }),
-        ...(mate.rootOwnMate === undefined ? {} : { rootOwnMate: mate.rootOwnMate }),
-      };
-    }
+    this._inTreeMate = opts.inTreeMate;
   }
 
   // KOM-1226: lets a host that built this engine before the model sha was
@@ -989,6 +999,61 @@ export class WorkerEngine {
         slope: request.config?.mlh?.slope ?? PRODUCTION_IDENTITY.mlh.slope,
       },
     };
+  }
+
+  // KOM-1471: the in-tree mate check one search runs with, or null for off.
+  // Off means no run is created: the search is then exactly the one an engine
+  // without the check runs. `request` is a resolved one (a level request says
+  // `'auto'` unless it says otherwise); `backendNow` is the backend the
+  // search is about to run on, null when it runs on none (exact mode, or
+  // before `init`), which turns `'auto'` off. Decided when a search attempt
+  // starts, so a retry on another backend decides again.
+  private inTreeMateFor(
+    request: WorkerRequest,
+    built: Pick<RootBuild, 'stamp' | 'config'>,
+    backendNow: Pick<BackendRecord, 'backend' | 'threads'> | null,
+    analysis: boolean,
+  ): InTreeMateOptions | null {
+    const option = this._inTreeMate;
+    if (option === null) return null;
+    const registered = registeredMateModule();
+    const historyPresent = built.stamp === HISTORY_PRESENT;
+    if (option !== undefined) {
+      if (request.inTreeMate === false) return null;
+      const wasm = option.wasm ?? registered;
+      return {
+        plies: option.plies,
+        budget: option.budget,
+        solver: option.solver ?? (wasm !== null ? () => wasmMateSolver(wasm, 'ts') : tsMateSolver),
+        ...(option.observe === undefined ? {} : { observe: option.observe }),
+        rootOwnMate: analysis ? false : (option.rootOwnMate ?? true),
+        historyPresent,
+      };
+    }
+    if (analysis) return null;
+    // Any other value an untyped host sends is off.
+    const mode: unknown = request.inTreeMate;
+    const wanted = mode === true || (mode === 'auto' && backendNow !== null && inTreeMateAutoOn(backendNow));
+    if (!wanted) return null;
+    if (registered === null) return null;
+    // The solver sees no game history. The search makes up for that with the
+    // game's repetition counts, which only a replayed history gives.
+    if (!historyPresent) return null;
+    // Under other rules, or a scoring hook, every node would be skipped.
+    if (mateProfileOf(built.config) === null) return null;
+    if (this._scoreTerminal !== undefined) return null;
+    return {
+      plies: IN_TREE_MATE_PLIES,
+      budget: IN_TREE_MATE_BUDGET,
+      solver: () => wasmMateSolver(registered, 'error'),
+      rootOwnMate: true,
+      historyPresent: true,
+    };
+  }
+
+  // The backend a fast search starting now runs on, null before `init`.
+  private backendNow(): Pick<BackendRecord, 'backend' | 'threads'> | null {
+    return this._backend === null ? null : { backend: this._backend, threads: this._threads };
   }
 
   // Validates the request and builds the root state -- everything
@@ -1207,7 +1272,10 @@ export class WorkerEngine {
       ply: turns,
       tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
     };
-    if (this._inTreeMate !== null) searchOpts.inTreeMate = this._inTreeMate;
+    // Exact mode evaluates with `leafEvaluator`, never on the backend `init`
+    // chose, so `'auto'` is off.
+    const inTreeMate = this.inTreeMateFor(request, built, null, false);
+    if (inTreeMate !== null) searchOpts.inTreeMate = inTreeMate;
     if (clock !== null) searchOpts.clock = clock;
     return {
       tree: this._tree,
@@ -1349,7 +1417,8 @@ export class WorkerEngine {
       ply: turns,
       tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
     };
-    if (this._inTreeMate !== null) searchOpts.inTreeMate = this._inTreeMate;
+    const inTreeMate = this.inTreeMateFor(request, built, this.backendNow(), target.analysis);
+    if (inTreeMate !== null) searchOpts.inTreeMate = inTreeMate;
     if (clock !== null) searchOpts.clock = clock;
     if (shouldStop !== undefined) searchOpts.shouldStop = shouldStop;
     // The survey's sweep stops at the deadline or a user stop (pure reads;
@@ -1526,7 +1595,7 @@ export class WorkerEngine {
         }
         // KOM-1195 design section 6 (review F4): an analysis never takes a
         // ponder-cache hit (nor starts pondering, `attemptFast`).
-        const hit = stopTarget.analysis ? null : this.lookupPonder(resolved, batchEvaluator, stopTarget);
+        const hit = stopTarget.analysis ? null : this.lookupPonder(resolved, built, batchEvaluator, stopTarget);
         if (hit !== null) return hit;
         return this.runFast(resolved, batchEvaluator, stopTarget);
       })
@@ -1583,9 +1652,11 @@ export class WorkerEngine {
     if (this._backend === null) {
       throw new Error('level requires a selected backend; call init() first');
     }
-    const { sims, batch, maxMs } = resolveLevel(name, { backend: this._backend, threads: this._threads });
-    const { level: _level, ...rest } = levelRequest;
-    return { ...rest, sims, batch, maxMs };
+    const resolved = resolveLevel(name, { backend: this._backend, threads: this._threads });
+    const { level: _level, inTreeMate, ...rest } = levelRequest;
+    // KOM-1471: the request's own `inTreeMate`, when it has one, wins over the
+    // level's `'auto'`.
+    return { ...rest, ...resolved, ...(inTreeMate === undefined ? {} : { inTreeMate }) };
   }
 
   // Design 3.3/M-5: a mid-search backend failure (U4's BackendError, or any
@@ -1828,6 +1899,7 @@ export class WorkerEngine {
           draftmin: prepared.draftmin,
           discovery: prepared.discovery,
           dropMateDefence: prepared.dropMateDefence,
+          inTreeMate: prepared.searchOpts.inTreeMate ?? null,
           mlhConfig: prepared.mlhConfig,
           maxMs: request.maxMs ?? null,
           chunked: target.stoppable,
@@ -1864,10 +1936,10 @@ export class WorkerEngine {
 
   // KOM-1195 design section 5 (U4b): shared by `finish()` (called only when
   // `request.topN > 0`; `rootWitness` is the proven win played before the
-  // search, `tactical.rootWitness` or our own mate, or null) and
-  // `emitProgress` (`rootWitness = null`: progress is emitted only inside
-  // the chunked loop, which the root-win path never enters). `n` is a
-  // validated non-negative integer by the time either caller reaches here.
+  // search, `tactical.rootWitness`, our own mate or the root own-mate tier's,
+  // or null) and `emitProgress` (`rootWitness = null`: progress is emitted
+  // only inside the chunked loop, which the root-win path never enters). `n`
+  // is a validated non-negative integer by the time either caller reaches here.
   private rankedRootMoves(
     tree: MatchTree,
     rootBoard: RootBoard,
@@ -2026,7 +2098,13 @@ export class WorkerEngine {
     if (predictions.length === 0) return null;
     const targets = this.ponderTargets(ctx, predictions, {
       mainTableEpoch: ctx.tree.evaluations,
-      configIdentity: configIdentityString(ctx.discovery, ctx.draftmin, ctx.mlhConfig, ctx.dropMateDefence),
+      configIdentity: configIdentityString(
+        ctx.discovery,
+        ctx.draftmin,
+        ctx.mlhConfig,
+        ctx.dropMateDefence,
+        ctx.inTreeMate !== null,
+      ),
       backend: this._backend,
       modelSha256: this.modelSha256,
     });
@@ -2159,7 +2237,7 @@ export class WorkerEngine {
         tacticalTransitionCap: DEFAULT_TRANSITION_CAP,
       };
       if (shouldStop !== undefined) searchOpts.shouldStop = shouldStop;
-      if (this._inTreeMate !== null) searchOpts.inTreeMate = this._inTreeMate;
+      if (ctx.inTreeMate !== null) searchOpts.inTreeMate = ctx.inTreeMate;
       // The survey runs synchronously inside the search's last generator
       // step, where no abort can land, so a ponder search skips its sweep:
       // only the move a hit would play (and any replacement) is surveyed.
@@ -2193,6 +2271,7 @@ export class WorkerEngine {
           draftmin: ctx.draftmin,
           discovery: ctx.discovery,
           dropMateDefence: ctx.dropMateDefence,
+          inTreeMate: ctx.inTreeMate,
           mlhConfig: ctx.mlhConfig,
           maxMs: ctx.maxMs,
         },
@@ -2207,7 +2286,11 @@ export class WorkerEngine {
   // start and lookup" a built-in miss (ponder.ts's own `ponderKey` doc).
   // `null` when the request carries no history array at all (nothing was
   // ever cached under such a key, design 5.1) or on any miss.
-  private ponderEntryFor(request: WorkerRequest, target: StopTarget): PonderCacheEntry<PonderContext> | null {
+  private ponderEntryFor(
+    request: WorkerRequest,
+    built: RootBuild,
+    target: StopTarget,
+  ): PonderCacheEntry<PonderContext> | null {
     if (!Array.isArray(request.history)) return null;
     const { discovery, dropMateDefence, draftmin, mlhConfig } = this.effectiveIdentity(request);
     // Already validated by handleFast before this call; re-resolved here
@@ -2217,7 +2300,11 @@ export class WorkerEngine {
     const planeMapVersion = parsePlaneMapVersion(request.planeMapVersion);
     const batch = request.batch ?? 1;
     const maxMs = request.maxMs ?? null;
-    const configIdentity = configIdentityString(discovery, draftmin, mlhConfig, dropMateDefence);
+    // KOM-1471: whether this request's own search would run the in-tree mate
+    // check, so a result found with it never answers a request without it, nor
+    // the reverse.
+    const inTreeMate = this.inTreeMateFor(request, built, this.backendNow(), target.analysis) !== null;
+    const configIdentity = configIdentityString(discovery, draftmin, mlhConfig, dropMateDefence, inTreeMate);
     const mainTableEpoch = this._tree === null ? 0 : this._tree.evaluations;
     const historyForKey = historyKey(request.history, request.start, config);
     if (historyForKey === null) return null;
@@ -2239,8 +2326,13 @@ export class WorkerEngine {
     return this._ponderCache.get(key);
   }
 
-  private lookupPonder(request: WorkerRequest, batchEvaluator: MlhBatchEvaluator, target: StopTarget): WorkerReply | null {
-    const entry = this.ponderEntryFor(request, target);
+  private lookupPonder(
+    request: WorkerRequest,
+    built: RootBuild,
+    batchEvaluator: MlhBatchEvaluator,
+    target: StopTarget,
+  ): WorkerReply | null {
+    const entry = this.ponderEntryFor(request, built, target);
     if (entry === null) return null;
     // A hit moves the position on, so no other entry can match a later
     // request. A miss leaves the cache to `runFast`, which empties it once
@@ -2297,6 +2389,7 @@ export class WorkerEngine {
         draftmin: entry.context.draftmin,
         discovery: entry.context.discovery,
         dropMateDefence: entry.context.dropMateDefence,
+        inTreeMate: entry.context.inTreeMate,
         mlhConfig: entry.context.mlhConfig,
         maxMs: entry.context.maxMs,
         chunked: target.stoppable,
@@ -2494,6 +2587,7 @@ export class WorkerEngine {
       deadlineHit: result.deadlineHit,
     };
     if (extra.forced === true) stats.forced = true;
+    // KOM-1471: present exactly when a run existed in this reply's search.
     if (result.inTreeMate !== undefined) stats.inTreeMate = result.inTreeMate;
     if (this._backend !== null) stats.backend = this._backend;
     if (fallback !== null) stats.fallback = fallback;
@@ -2546,7 +2640,9 @@ export class WorkerEngine {
         built.tree,
         built.rootBoard,
         request.topN,
-        result.tactical?.rootWitness ?? result.tactical?.dropMateWitness ?? null,
+        result.tactical?.rootWitness ??
+          result.tactical?.dropMateWitness ??
+          (result.inTreeMate?.rootTier === 'played' ? result.inTreeMate.rootTierAction : null),
       );
     }
     reply.descriptor = describeRecord(built.rootBoard, struct);

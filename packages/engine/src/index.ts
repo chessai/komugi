@@ -14,6 +14,7 @@ export type {
   WorkerStats,
   WorkerPhases,
   RequestConfig,
+  InTreeMateMode,
   MlhRequestConfig,
   WorkerInitRequest,
   WorkerInitReply,
@@ -88,8 +89,18 @@ export { encodeStatesBatch } from './host_encode.ts';
 export type { PlaneMapVersion } from './rule_features.ts';
 export { parsePlaneMapVersion } from './rule_features.ts';
 
-export { LEVEL_NAMES, DEFAULT_LEVEL, LEVELS, parseLevel, backendCaseOf, resolveLevel } from './levels.ts';
-export type { LevelName, LevelBatch, LevelDef, BackendCase, ResolvedLevel } from './levels.ts';
+export {
+  LEVEL_NAMES,
+  DEFAULT_LEVEL,
+  LEVELS,
+  parseLevel,
+  backendCaseOf,
+  resolveLevel,
+  IN_TREE_MATE_BACKENDS,
+  inTreeMateAutoOn,
+} from './levels.ts';
+export type { LevelName, LevelBatch, LevelDef, BackendCase, ResolvedLevel, InTreeMateBackends } from './levels.ts';
+export type { InTreeMateStats } from './search/intree_mate.ts';
 
 export { KomugiClient, TIME_ONLY_NODE_CEILING } from './client.ts';
 export type {
