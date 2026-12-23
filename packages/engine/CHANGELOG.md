@@ -20,6 +20,10 @@ are the same as in 0.4.0, below. Upgrade the page and the worker together, as al
     sides, so the gain in a normal game was not measured and may be smaller. The match stopped when a sequential test
     accepted a gain, which tends to overstate its size.
   - `casual`, `sharp` and `awakened` use the check on this backend too, but nothing was measured for them.
+- **Software WebGPU adapters.** One is refused again on current Chromium, which has moved the flag that marks it from the
+  adapter to `adapter.info`. A browser whose only WebGPU adapter is a software one now starts on WebAssembly, as
+  intended. Before, the engine first tried that adapter, which could cost about 10 s, and used it if it measured faster.
+  Nothing changes with a real GPU or without WebGPU.
 
 ## 0.4.0
 
