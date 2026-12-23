@@ -31,7 +31,8 @@ export type TestWorkerMode =
   | 'init-threads-timeout'
   // KOM-1471: a host with the mate solver registered, whose init settles on a
   // fake WebGPU and, with workerData's `throwAfter`, loses it after that many
-  // batches and falls back to one-thread wasm.
+  // batches and falls back to wasm: on four threads with workerData's
+  // `isolated`, else on one.
   | 'mate-webgpu';
 
 // The probeRecord the 'init-threads-timeout' mode replies with.
@@ -48,7 +49,7 @@ if (parentPort === null) {
   throw new Error('client_test_worker.ts must run inside a worker thread');
 }
 const port = parentPort;
-const { mode, throwAfter } = workerData as { mode: TestWorkerMode; throwAfter?: number };
+const { mode, throwAfter, isolated = false } = workerData as { mode: TestWorkerMode; throwAfter?: number; isolated?: boolean };
 
 // `test/worker_host.test.ts`'s `fakeSessionFactory()`/`fakeProbeSession()`
 // shape, duplicated here on purpose (review F4): that file's helper is
@@ -89,7 +90,8 @@ function mateWebgpuEnv(): WorkerInitEnv {
       createWasm: async () => session(14),
     },
     gpu: { requestAdapter: async () => ({ isFallbackAdapter: false }) },
-    isolated: false,
+    isolated,
+    hardwareConcurrency: 8,
     now: () => now,
     createBatchBackend: async (backend) => {
       const evaluate = fakeBatchEvaluator();
