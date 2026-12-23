@@ -671,9 +671,9 @@ It is on only when all of this holds:
 - the request asks for it: `inTreeMate: 'auto'`, which `resolveLevel()` returns
   and a `level` request implies, or `inTreeMate: true`;
 - with `'auto'`, the search runs on a backend where `IN_TREE_MATE_BACKENDS` has it
-  on: `webgpu: true`, `wasm1t: true` (one thread), `wasmMt: false` (more threads).
-  It is the same for every level. `inTreeMateAutoOn({ backend, threads })` answers
-  for one backend. `true` means on for any backend;
+  on. That is every backend, at every level: `webgpu: true`, `wasm1t: true` (one
+  thread) and `wasmMt: true` (more threads). `inTreeMateAutoOn({ backend, threads })`
+  answers for one backend. `true` means on whatever the table says;
 - the request's `history` leads to its `fen`;
 - the rules are `komugi` or `ligungi`, and the game has no `scoreTerminal` hook;
 - the request is not an analysis.
@@ -684,7 +684,7 @@ solver:
 
 | The host | The mate check |
 | --- | --- |
-| spreads `resolveLevel(level, ready.info)` into `play()` | on for WebGPU and one-thread wasm, off for multi-threaded wasm |
+| spreads `resolveLevel(level, ready.info)` into `play()` | on, for WebGPU and for wasm on any number of threads |
 | sends `{ level }` to the worker itself | the same |
 | reads `LEVELS`, or passes on only `sims`, `batch` and `maxMs` | off: also pass on `inTreeMate` |
 | sends its own `sims` or `maxMs` | off, unless the request has `inTreeMate: 'auto'` or `true` |
@@ -692,24 +692,23 @@ solver:
 | adds `inTreeMate: false` | off |
 
 A search that loses its backend and is retried on another one is decided again
-there: after WebGPU, `'auto'` stays on when wasm runs on one thread and turns off
-when it runs on more. A ponder search runs the check when the search before it
-did, and its result only answers a request that would run it the same way.
-`config.dropMateDefence` is a separate switch, for the forced-mate test of the move
-about to be played (see "What `capMs` bounds"). An engine built with
-`new WorkerEngine({ inTreeMate: null })` never runs the check.
+there; `'auto'` stays on, since the table has every backend on. A ponder search runs
+the check when the search before it did, and its result only answers a request that
+would run it the same way. `config.dropMateDefence` is a separate switch, for the
+forced-mate test of the move about to be played (see "What `capMs` bounds"). An
+engine built with `new WorkerEngine({ inTreeMate: null })` never runs the check.
 
 A reply whose search ran the check has `stats.inTreeMate`: how many positions were
 tested, how many were proven, and what the look before the search did. It is for
 diagnosis, and its fields may change in any minor release.
 
-Strength was measured near 400 simulations per move, `focused`'s number, on WebGPU
-and on one-thread wasm: the check gained in both matches (the CHANGELOG has the
-figures). Every match game began after a draft played at random, the same for both
-colours, so the engine's own drafting is not part of the result; the gain in a
-normal game was not measured and may be smaller. Each match stopped when it
-accepted a gain, and such a match tends to overstate the gain's size. Nothing was
-measured at `casual`, `sharp` or `awakened`, nor on multi-threaded wasm.
+Strength was measured near 400 simulations per move, `focused`'s number, on WebGPU,
+on one-thread wasm and on multi-threaded wasm (4 threads): the check gained in each
+of the three matches (the CHANGELOG has the figures). Every match game began after a
+draft played at random, the same for both colours, so the engine's own drafting is
+not part of the result; the gain in a normal game was not measured and may be
+smaller. Each match stopped when it accepted a gain, and such a match tends to
+overstate the gain's size. Nothing was measured at `casual`, `sharp` or `awakened`.
 
 The check misses mates that need a quiet move or more than five plies, and
 positions the search does not reach, so the engine can still be mated.

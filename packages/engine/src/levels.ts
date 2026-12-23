@@ -69,7 +69,7 @@ export interface InTreeMateBackends {
 
 export const IN_TREE_MATE_BACKENDS: Readonly<InTreeMateBackends> = Object.freeze({
   webgpu: true,
-  wasmMt: false,
+  wasmMt: true,
   wasm1t: true,
 });
 

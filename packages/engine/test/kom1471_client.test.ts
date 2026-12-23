@@ -21,12 +21,10 @@ const { fen, history, profile } = b1Root(5);
 const POSITION = { fen, history, rules: profile };
 
 // One client on one worker, ready; `posted` is every message sent to it.
-async function start(throwAfter?: number): Promise<{ client: KomugiClient; info: KomugiReady; posted: unknown[] }> {
+async function start(fallback: { throwAfter?: number; isolated?: boolean } = {}): Promise<{ client: KomugiClient; info: KomugiReady; posted: unknown[] }> {
   const posted: unknown[] = [];
   const createWorker = (): KomugiWorkerLike => {
-    const worker = new Worker(WORKER_PATH, {
-      workerData: { mode: 'mate-webgpu', ...(throwAfter === undefined ? {} : { throwAfter }) },
-    });
+    const worker = new Worker(WORKER_PATH, { workerData: { mode: 'mate-webgpu', ...fallback } });
     return {
       postMessage(message: unknown): void {
         posted.push(message);
@@ -103,20 +101,23 @@ test('(i) a page that does not forward the field sends none and gets no check, n
   }
 });
 
-test("(ii), (iii) 'auto' stays on through a fallback to one-thread wasm, for that move and the next; false turns it off there", async () => {
-  const { client, info } = await start(3);
-  try {
-    assert.equal(info.backend, 'webgpu');
-    const request: PlayRequest = { ...POSITION, ...resolveLevel('focused', info) };
-    const retried = await move(client, request);
-    assert.equal(retried.stats.backend, 'wasm');
-    assert.equal(typeof retried.stats.fallback, 'string', 'the search did not fall back');
-    assertChecked(retried, 'the retry');
-    assertChecked(await move(client, request), 'the next play, from the record init gave');
-    const refused = await move(client, { ...request, inTreeMate: false });
-    assert.equal(refused.stats.inTreeMate, undefined, 'false after the fallback');
-    assertChecked(await move(client, { ...request, inTreeMate: true }), 'true after the fallback');
-  } finally {
-    client.dispose();
+test("(ii), (iii) 'auto' stays on through a fallback to wasm, for that move and the next; false turns it off there", async () => {
+  for (const [isolated, threads] of [[false, 1], [true, 4]] as const) {
+    const { client, info } = await start({ throwAfter: 3, isolated });
+    try {
+      assert.equal(info.backend, 'webgpu');
+      const request: PlayRequest = { ...POSITION, ...resolveLevel('focused', info) };
+      const retried = await move(client, request);
+      const on = `wasm on ${threads}`;
+      assert.deepEqual([retried.stats.backend, retried.stats.probeRecord?.threads], ['wasm', threads]);
+      assert.equal(typeof retried.stats.fallback, 'string', 'the search did not fall back');
+      assertChecked(retried, `the retry, ${on}`);
+      assertChecked(await move(client, request), `the next play, from the record init gave, ${on}`);
+      const refused = await move(client, { ...request, inTreeMate: false });
+      assert.equal(refused.stats.inTreeMate, undefined, `false after the fallback, ${on}`);
+      assertChecked(await move(client, { ...request, inTreeMate: true }), `true after the fallback, ${on}`);
+    } finally {
+      client.dispose();
+    }
   }
 });
