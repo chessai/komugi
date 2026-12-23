@@ -212,9 +212,8 @@ registerMateSolver();
 The page must use the same version of the package, spread the whole of
 `resolveLevel(level, ready.info)` into `play()`, and send the game's `history`
 with every play. If one of these is missing the check stays off, with no
-error, and the engine plays as it does without it. With all of them it is on
-for WebGPU and for single-threaded wasm, and off for multi-threaded wasm.
-The engine README's
+error, and the engine plays as it does without it. With all of them it is on,
+for WebGPU and for wasm on any number of threads. The engine README's
 [Mate check](https://github.com/chessai/komugi/blob/main/packages/engine/README.md#mate-check)
 section has the exact rules.
 

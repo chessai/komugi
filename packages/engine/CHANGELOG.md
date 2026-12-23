@@ -2,7 +2,25 @@
 
 ## Unreleased
 
-- A software WebGPU adapter is refused again on current Chromium, which has moved the flag that marks one from the
+The mate check is now on by default on multi-threaded WebAssembly too, at every strength level, `casual` included. With
+WebGPU and one-thread WebAssembly, on since 0.4.0, that is every backend. What a host must do, the limits and the cost
+are the same as in 0.4.0, below. Upgrade the page and the worker together, as always.
+
+- **When it is on.** `IN_TREE_MATE_BACKENDS.wasmMt` is now `true`, so `inTreeMate: 'auto'`, which `resolveLevel()`
+  returns and a `level` request implies, turns the check on there. A search that fails on WebGPU and is retried on
+  multi-threaded WebAssembly keeps it. `inTreeMate: false` still turns it off for one request, and a worker that has not
+  registered the solver plays as before.
+- **Strength.** In a self-play match at equal time per move on multi-threaded WebAssembly, against the same engine
+  without the check, it scored +42.5 Elo (95% interval +10.2 to +75.5, 115 game pairs). The match ran on 4 threads in
+  headless Chromium.
+  - The conditions were those of the two matches in 0.4.0's notes. Each move had the time the engine without the check
+    takes for about 400 simulations, under the `komugi` and `ligungi` rules, with pondering off. The match was played
+    without the look, before the search, for the engine's own mate of up to five plies.
+  - The same limits apply. Every game began after a draft played at random, used for two games with the engines changing
+    sides, so the gain in a normal game was not measured and may be smaller. The match stopped when a sequential test
+    accepted a gain, which tends to overstate its size.
+  - `casual`, `sharp` and `awakened` use the check on this backend too, but nothing was measured for them.
+- **Software WebGPU adapters.** One is refused again on current Chromium, which has moved the flag that marks it from the
   adapter to `adapter.info`. A browser whose only WebGPU adapter is a software one now starts on WebAssembly, as
   intended. Before, the engine first tried that adapter, which could cost about 10 s, and used it if it measured faster.
   Nothing changes with a real GPU or without WebGPU.

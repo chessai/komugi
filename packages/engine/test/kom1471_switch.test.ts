@@ -38,6 +38,8 @@ import { tsMateSolver } from '../src/search/intree_mate.ts';
 import type { MateSolver } from '../src/search/intree_mate.ts';
 import { B1_ROOT_COUNT, b1Root } from './support/kom1471_roots.ts';
 import type { G1Root } from './support/kom1471_roots.ts';
+import { sourceWithBackends } from './support/kom1471_table.ts';
+import type { EngineSource } from './support/kom1471_table.ts';
 import { tscOrSkip } from './support/tsc.ts';
 
 // ---- fixtures ------------------------------------------------------------------
@@ -76,26 +78,41 @@ function fakeBatchEvaluator(): MlhBatchEvaluator {
 const cleanBackend: WorkerInitEnv['createBatchBackend'] = async () => fakeBatchEvaluator();
 
 // levels_worker.test.ts's: WebGPU loses its device after `throwAfter` batches.
-function throwingWebgpuBackend(throwAfter: number): WorkerInitEnv['createBatchBackend'] {
+// `source` is the engine's, as in `engineOn`.
+function throwingWebgpuBackend(throwAfter: number, source?: EngineSource): WorkerInitEnv['createBatchBackend'] {
+  const DeviceError = source?.errors.BackendError ?? BackendError;
   let calls = 0;
   const evaluate = fakeBatchEvaluator();
   return async (backend) => {
     if (backend !== 'webgpu') return fakeBatchEvaluator();
     return (states) => {
       calls += 1;
-      if (calls > throwAfter) throw new BackendError('fake: webgpu device lost mid-search');
+      if (calls > throwAfter) throw new DeviceError('fake: webgpu device lost mid-search');
       return evaluate(states);
     };
   };
 }
 
-// An engine on a frozen clock whose `init` settled on `kase` (null: no init).
+// A copy of the engine whose table has threaded wasm off and the rest on, its
+// solver registered. The shipped table has no backend off.
+let threadedOff: Promise<EngineSource> | undefined;
+function threadedWasmOff(): Promise<EngineSource> {
+  threadedOff ??= sourceWithBackends({ webgpu: true, wasmMt: false, wasm1t: true }).then((source) => {
+    assert.equal(source.mate.registerMateSolver(), 'registered');
+    return source;
+  });
+  return threadedOff;
+}
+
+// An engine on a frozen clock whose `init` settled on `kase` (null: no init),
+// of `extra.source` when it is given.
 async function engineOn(
   kase: BackendCase | null,
   options: EngineOptions = {},
-  extra: { ponder?: boolean; createBatchBackend?: WorkerInitEnv['createBatchBackend'] } = {},
+  extra: { ponder?: boolean; createBatchBackend?: WorkerInitEnv['createBatchBackend']; source?: EngineSource } = {},
 ): Promise<WorkerEngine> {
-  const engine = new WorkerEngine({ clock: () => 0, ...options });
+  const Engine = extra.source?.engine.WorkerEngine ?? WorkerEngine;
+  const engine = new Engine({ clock: () => 0, ...options });
   if (extra.ponder !== true) engine.handlePonderSettings({ id: 'p', type: 'ponderSettings', enabled: false });
   if (kase === null) return engine;
   let now = 0;
@@ -167,8 +184,8 @@ beforeEach(() => _resetMateRegistryForTests());
 
 // ---- S1, S2: the table -----------------------------------------------------------
 
-test('S1: the table has WebGPU and one-thread wasm on and is frozen, and LEVELS is unchanged', () => {
-  assert.deepEqual(IN_TREE_MATE_BACKENDS, { webgpu: true, wasmMt: false, wasm1t: true });
+test('S1: the table has every backend on and is frozen, and LEVELS is unchanged', () => {
+  assert.deepEqual(IN_TREE_MATE_BACKENDS, { webgpu: true, wasmMt: true, wasm1t: true });
   assert.ok(Object.isFrozen(IN_TREE_MATE_BACKENDS));
   assert.deepEqual(LEVELS, {
     casual: { playouts: 100, capMs: 2_000, batch: { webgpu: 2, wasmMt: 2, wasm1t: 1 } },
@@ -178,11 +195,12 @@ test('S1: the table has WebGPU and one-thread wasm on and is frozen, and LEVELS 
   });
 });
 
-test("S2: 'auto' is on for WebGPU at any thread count and for wasm on one thread, and every level resolves to it", () => {
+test("S2: 'auto' is on for WebGPU and for wasm at any thread count, and every level resolves to it", () => {
   for (const [backend, threads, on] of [
     ['webgpu', 1, true],
     ['webgpu', 4, true],
-    ['wasm', 4, false],
+    ['wasm', 4, true],
+    ['wasm', 2, true],
     ['wasm', 1, true],
   ] as const) {
     assert.equal(inTreeMateAutoOn({ backend, threads }), on, `${backend} ${threads}`);
@@ -192,6 +210,22 @@ test("S2: 'auto' is on for WebGPU at any thread count and for wasm on one thread
       const resolved = resolveLevel(level, record);
       assert.equal(resolved.inTreeMate, 'auto');
       assert.deepEqual(Object.keys(resolved), ['sims', 'batch', 'maxMs', 'inTreeMate']);
+    }
+  }
+});
+
+test("S2: 'auto' is off where the table has the backend off, and only there", async () => {
+  const records = {
+    webgpu: [BACKENDS.webgpu, BACKENDS['webgpu-mt']],
+    wasmMt: [BACKENDS['wasm-mt'], { backend: 'wasm', threads: 2 }],
+    wasm1t: [BACKENDS['wasm-1t']],
+  } as const;
+  for (const off of Object.keys(records)) {
+    const { levels } = await sourceWithBackends({ webgpu: true, wasmMt: true, wasm1t: true, [off]: false });
+    for (const [entry, of] of Object.entries(records)) {
+      for (const record of of) {
+        assert.equal(levels.inTreeMateAutoOn(record), entry !== off, `${off} off: ${record.backend} ${record.threads}`);
+      }
     }
   }
 });
@@ -226,15 +260,36 @@ const NOT_FALSE = ['absent', 'auto', 'true', 'yes'];
 const ALWAYS: OnFields = { level: everywhere(NOT_FALSE), raw: everywhere(NOT_FALSE) };
 const ON: Record<string, OnFields> = {
   'absent/empty': NEVER,
-  'absent/registered': {
-    level: { webgpu: ['absent', 'auto', 'true'], 'wasm-mt': ['true'], 'wasm-1t': ['absent', 'auto', 'true'] },
-    raw: { webgpu: ['auto', 'true'], 'wasm-mt': ['true'], 'wasm-1t': ['auto', 'true'] },
-  },
+  'absent/registered': { level: everywhere(['absent', 'auto', 'true']), raw: everywhere(['auto', 'true']) },
   'null/empty': NEVER,
   'null/registered': NEVER,
   'object/empty': ALWAYS,
   'object/registered': ALWAYS,
 };
+
+// Every field, kind of request and backend: how many were played, and those that
+// are not as `on` says.
+async function fieldMatrix(
+  on: OnFields,
+  kinds: string[],
+  options: EngineOptions = {},
+  source?: EngineSource,
+): Promise<{ cases: number; wrong: string[] }> {
+  let cases = 0;
+  const wrong: string[] = [];
+  for (const [field, fields] of Object.entries(FIELDS)) {
+    for (const kind of kinds) {
+      for (const backend of ROWS) {
+        const engine = await engineOn(backend, options, { source });
+        const reply = await play(engine, requestFor(rootOf(5), { ...REQUESTS[kind], ...fields }));
+        const expected = on[kind === 'raw' ? 'raw' : 'level'][backend].includes(field);
+        if (isOn(reply) !== expected) wrong.push(`field ${field}, ${kind}, ${backend}: ${isOn(reply) ? 'on' : 'off'}`);
+        cases += 1;
+      }
+    }
+  }
+  return { cases, wrong };
+}
 
 test('S3: constructor option x registry x field x request x backend, all 270', async () => {
   let cases = 0;
@@ -243,23 +298,19 @@ test('S3: constructor option x registry x field x request x backend, all 270', a
     for (const registry of ['empty', 'registered']) {
       _resetMateRegistryForTests();
       if (registry === 'registered') register();
-      const on = ON[`${constructor}/${registry}`]!;
-      for (const [field, fields] of Object.entries(FIELDS)) {
-        for (const [kind, request] of Object.entries(REQUESTS)) {
-          for (const backend of ROWS) {
-            const engine = await engineOn(backend, options);
-            const reply = await play(engine, requestFor(rootOf(5), { ...request, ...fields }));
-            const expected = on[kind === 'raw' ? 'raw' : 'level'][backend].includes(field);
-            const label = `constructor ${constructor}, registry ${registry}, field ${field}, ${kind}, ${backend}`;
-            if (isOn(reply) !== expected) wrong.push(`${label}: ${isOn(reply) ? 'on' : 'off'}`);
-            cases += 1;
-          }
-        }
-      }
+      const played = await fieldMatrix(ON[`${constructor}/${registry}`]!, Object.keys(REQUESTS), options);
+      cases += played.cases;
+      wrong.push(...played.wrong.map((label) => `constructor ${constructor}, registry ${registry}, ${label}`));
     }
   }
   assert.deepEqual(wrong, []);
   assert.equal(cases, 270);
+});
+
+test("S3: with threaded wasm off in the table 'auto' is off there, sent or implied, and true is on", async () => {
+  const { level, raw } = ON['absent/registered']!;
+  const on: OnFields = { level: { ...level, 'wasm-mt': ['true'] }, raw: { ...raw, 'wasm-mt': ['true'] } };
+  assert.deepEqual(await fieldMatrix(on, ['casual', 'raw'], {}, await threadedWasmOff()), { cases: 30, wrong: [] });
 });
 
 test("S3: with no backend under the search 'auto' is off: before init, and in exact mode even after it", async () => {
@@ -374,8 +425,13 @@ test("S4: the ponder key's config identity names the check last, and only when i
 
 test("S5: 'auto' is decided again for a retry on another backend, and stays as decided after it", async () => {
   register();
-  for (const [first, threads, on] of [['webgpu-mt', 4, false], ['webgpu', 1, true]] as const) {
-    const engine = await engineOn(first, {}, { createBatchBackend: throwingWebgpuBackend(5) });
+  const off = await threadedWasmOff();
+  for (const [first, threads, on, source] of [
+    ['webgpu-mt', 4, true, undefined],
+    ['webgpu', 1, true, undefined],
+    ['webgpu-mt', 4, false, off],
+  ] as const) {
+    const engine = await engineOn(first, {}, { source, createBatchBackend: throwingWebgpuBackend(5, source) });
     const retried = await play(engine, requestFor(rootOf(5), { level: 'focused' }));
     assert.equal(typeof retried.stats.fallback, 'string', 'the search did not fall back');
     const { probeRecord } = retried.stats;
@@ -387,25 +443,26 @@ test("S5: 'auto' is decided again for a retry on another backend, and stays as d
       'the next level request': await play(engine, requestFor(rootOf(5), { level: 'focused' })),
     };
     for (const [name, reply] of Object.entries(replies)) {
-      const label = `${name}, wasm on ${threads}`;
+      const label = `${name}, wasm on ${threads}, 'auto' ${on ? 'on' : 'off'} there`;
       if (on) assertChecked(reply, label);
       else assert.equal(isOn(reply), false, label);
     }
-    const off = await play(engine, requestFor(rootOf(5), { level: 'focused', inTreeMate: false }));
-    assert.equal(isOn(off), false, `false after it, wasm on ${threads}`);
+    const refused = await play(engine, requestFor(rootOf(5), { level: 'focused', inTreeMate: false }));
+    assert.equal(isOn(refused), false, `false after it, wasm on ${threads}`);
     assertChecked(await play(engine, requestFor(rootOf(5), { level: 'focused', inTreeMate: true })), `true after it, wasm on ${threads}`);
   }
 });
 
-// The next three fall back to threaded wasm, where 'auto' is off.
+// The next three fall back to a backend where 'auto' is off: threaded wasm, in
+// the copy that has it off.
 
 test("S5: a failed attempt's proofs leave nothing behind: the retry and the next move are an engine's that never checked", async () => {
-  register();
+  const source = await threadedWasmOff();
   // Late enough (40 of 51 batches) for the attempt's proofs to have changed
   // the bias table a retry would start from.
   const replies: unknown[][] = [];
   for (const fields of [{}, { inTreeMate: false }]) {
-    const engine = await engineOn('webgpu-mt', {}, { createBatchBackend: throwingWebgpuBackend(40) });
+    const engine = await engineOn('webgpu-mt', {}, { source, createBatchBackend: throwingWebgpuBackend(40, source) });
     const retried = await play(engine, requestFor(rootOf(5), { level: 'focused', ...fields }));
     assert.equal(typeof retried.stats.fallback, 'string', 'the search did not fall back');
     const next = await play(engine, requestFor(predicted(rootOf(5), retried), { level: 'focused', ...fields }));
@@ -415,16 +472,16 @@ test("S5: a failed attempt's proofs leave nothing behind: the retry and the next
 });
 
 test('S5: true stays on through a fallback', async () => {
-  register();
-  const engine = await engineOn('webgpu-mt', {}, { createBatchBackend: throwingWebgpuBackend(5) });
+  const source = await threadedWasmOff();
+  const engine = await engineOn('webgpu-mt', {}, { source, createBatchBackend: throwingWebgpuBackend(5, source) });
   const retried = await play(engine, requestFor(rootOf(5), { level: 'focused', inTreeMate: true }));
   assert.equal(typeof retried.stats.fallback, 'string', 'the search did not fall back');
   assertChecked(retried, 'the retry');
 });
 
 test('S5: pondering after a fallback runs as the retry did, not as the failed attempt', async () => {
-  register();
-  const engine = await engineOn('webgpu-mt', {}, { ponder: true, createBatchBackend: throwingWebgpuBackend(5) });
+  const source = await threadedWasmOff();
+  const engine = await engineOn('webgpu-mt', {}, { source, ponder: true, createBatchBackend: throwingWebgpuBackend(5, source) });
   // What a page sends for both moves, from the record it got at init.
   const settings = { ...resolveLevel('focused', BACKENDS['webgpu-mt']) };
   const r1 = await play(engine, requestFor(rootOf(5), settings));
@@ -560,25 +617,26 @@ test('S7: a constructed engine given a solver uses that one', async () => {
 
 // ---- S8, E2b: the product path against its raw and constructed twins -----------------
 
-test("S8: every level on every backend is its raw 'auto' twin, checked on WebGPU and on wasm with one thread", async () => {
+test("S8: every level on every backend is its raw 'auto' twin, checked", async () => {
   register();
   for (const level of LEVEL_NAMES) {
     for (const kase of ROWS) {
       const byLevel = await play(await engineOn(kase), requestFor(rootOf(7), { level }));
       const raw = await play(await engineOn(kase), requestFor(rootOf(7), { ...resolveLevel(level, BACKENDS[kase]) }));
       assert.deepEqual(plain(byLevel), plain(raw), `${level}, ${kase}`);
-      if (kase === 'wasm-mt') assert.equal(isOn(byLevel), false, `${level}, ${kase}`);
-      else assertChecked(byLevel, `${level}, ${kase}`);
+      assertChecked(byLevel, `${level}, ${kase}`);
     }
   }
 });
 
-test('E2b: on WebGPU and on wasm with one thread a level plays exactly what the measured engine plays', async () => {
+test('E2b: on every backend a level plays exactly what the measured engine plays', async () => {
   register();
   for (const i of BATTERY_ROOTS) {
     for (const [kase, level, raw] of [
       ['webgpu', 'focused', { sims: 400, batch: 8, maxMs: 8000 }],
       ['webgpu', 'casual', { sims: 100, batch: 2, maxMs: 2000 }],
+      ['wasm-mt', 'focused', { sims: 400, batch: 4, maxMs: 8000 }],
+      ['wasm-mt', 'casual', { sims: 100, batch: 2, maxMs: 2000 }],
       ['wasm-1t', 'focused', { sims: 400, batch: 1, maxMs: 8000 }],
       ['wasm-1t', 'casual', { sims: 100, batch: 1, maxMs: 2000 }],
     ] as const) {
@@ -590,15 +648,15 @@ test('E2b: on WebGPU and on wasm with one thread a level plays exactly what the 
   }
 });
 
-test('E2b: on threaded wasm a level plays exactly the raw request without the check', async () => {
-  register();
+test('E2b: with threaded wasm off in the table a level plays there exactly the raw request without the check', async () => {
+  const source = await threadedWasmOff();
   for (const i of BATTERY_ROOTS) {
     for (const [level, raw] of [
       ['focused', { sims: 400, batch: 4, maxMs: 8000 }],
       ['casual', { sims: 100, batch: 2, maxMs: 2000 }],
     ] as const) {
-      const product = await play(await engineOn('wasm-mt'), requestFor(rootOf(i), { level }));
-      const main = await play(await engineOn('wasm-mt'), requestFor(rootOf(i), raw));
+      const product = await play(await engineOn('wasm-mt', {}, { source }), requestFor(rootOf(i), { level }));
+      const main = await play(await engineOn('wasm-mt', {}, { source }), requestFor(rootOf(i), raw));
       assert.equal(isOn(product), false, `root ${i}, ${level}`);
       assert.deepEqual(plain(product), plain(main), `root ${i}, ${level}`);
     }

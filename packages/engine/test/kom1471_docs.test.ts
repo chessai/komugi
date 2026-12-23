@@ -51,6 +51,14 @@ function mateNotes(): { heading: string; body: string } {
   return notes;
 }
 
+// The release notes that turn the check on for multi-threaded wasm: the oldest
+// section naming its entry of the table.
+function threadedNotes(): { heading: string; body: string } {
+  const notes = sections(changelog).filter((part) => part.body.includes('`IN_TREE_MATE_BACKENDS.wasmMt`')).at(-1);
+  assert.ok(notes !== undefined, 'the CHANGELOG names IN_TREE_MATE_BACKENDS.wasmMt');
+  return notes;
+}
+
 test("the README and the guide show the example's worker file, character for character", () => {
   assert.equal(tsBlocks(section(readme, /^Running in a worker$/))[0], workerFile);
   assert.deepEqual(tsBlocks(section(guide, /The mate check$/)), [workerFile]);
@@ -58,11 +66,12 @@ test("the README and the guide show the example's worker file, character for cha
 
 test('the notes stand under one Unreleased heading until a release renames it to its version', () => {
   const version = (JSON.parse(read('package.json')) as { version: string }).version;
-  const { heading } = mateNotes();
-  assert.notEqual(heading, '0.3.0');
-  if (version === '0.3.0') {
-    assert.equal(heading, 'Unreleased');
-    assert.equal(changelog.match(/^## Unreleased$/gm)?.length, 1);
+  for (const [{ heading }, released] of [[mateNotes(), '0.3.0'], [threadedNotes(), '0.4.0']] as const) {
+    assert.notEqual(heading, released);
+    if (version === released) {
+      assert.equal(heading, 'Unreleased');
+      assert.equal(changelog.match(/^## Unreleased$/gm)?.length, 1);
+    }
   }
 });
 
@@ -85,15 +94,21 @@ test('no page says the engine cannot be mated', () => {
 });
 
 test('no Elo figure is given for a level that was not measured', () => {
-  const items = mateNotes().body.split(/\n(?=\s*- )/);
-  const withElo = items.filter((item) => /\bElo\b/.test(item));
-  assert.ok(withElo.length > 0);
-  for (const item of withElo) assert.doesNotMatch(item, /casual|sharp|awakened/, item);
+  for (const { heading, body } of [mateNotes(), threadedNotes()]) {
+    const items = body.split(/\n(?=\s*- )/);
+    const withElo = items.filter((item) => /\bElo\b/.test(item));
+    assert.ok(withElo.length > 0, heading);
+    for (const item of withElo) assert.doesNotMatch(item, /casual|sharp|awakened/, item);
+  }
   assert.doesNotMatch(section(readme, /^Mate check$/), /\bElo\b/);
 });
 
 test('the CHANGELOG and the README say what the match results leave out', () => {
-  const pages = { changelog: flat(mateNotes().body), readme: flat(section(readme, /^Mate check$/)) };
+  const pages = {
+    changelog: flat(mateNotes().body),
+    'newer changelog': flat(threadedNotes().body),
+    readme: flat(section(readme, /^Mate check$/)),
+  };
   for (const [name, page] of Object.entries(pages)) {
     for (const text of ['began after a draft played at random', 'was not measured and may be smaller', 'tends to overstate']) {
       assert.ok(page.includes(text), `the ${name} is missing ${JSON.stringify(text)}`);
