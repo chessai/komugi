@@ -7,8 +7,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { defaultThreads, probeBackend } from '../src/backend.ts';
-import type { BackendRecord, GpuLike, ProbeSession, SessionFactory, StorageLike } from '../src/backend.ts';
+import { backendCacheKey, defaultThreads, probeBackend } from '../src/backend.ts';
+import type { BackendRecord, GpuAdapterLike, GpuLike, ProbeSession, SessionFactory, StorageLike } from '../src/backend.ts';
 
 const THIRTY_ONE_DAYS_MS = 31 * 24 * 60 * 60 * 1000;
 
@@ -145,14 +145,52 @@ test('requestAdapter retries once after a null, and picks WebGPU when it wins th
   assert.equal(result.backend, 'webgpu');
 });
 
-test('a fallback/software adapter is never used, even though it is a real non-null response', async () => {
+// KOM-1473: an adapter says that it is a software one on itself (older
+// browsers) or on its `info` (current Chromium).
+const SOFTWARE_INFO = { vendor: 'google', architecture: 'swiftshader', isFallbackAdapter: true };
+const HARDWARE_INFO = { vendor: 'fakevendor', architecture: 'fakearch', isFallbackAdapter: false };
+const ADAPTERS: [name: string, adapter: GpuAdapterLike, backend: 'webgpu' | 'wasm'][] = [
+  ['flag on the adapter, no info', { isFallbackAdapter: true }, 'wasm'],
+  ['flag on the adapter, info without it', { isFallbackAdapter: true, info: { vendor: 'google' } }, 'wasm'],
+  ['flag on info', { info: SOFTWARE_INFO }, 'wasm'],
+  ['flag on both', { isFallbackAdapter: true, info: SOFTWARE_INFO }, 'wasm'],
+  ['true on info, false on the adapter', { isFallbackAdapter: false, info: SOFTWARE_INFO }, 'wasm'],
+  ['true on the adapter, false on info', { isFallbackAdapter: true, info: HARDWARE_INFO }, 'wasm'],
+  ['false on both', { isFallbackAdapter: false, info: HARDWARE_INFO }, 'webgpu'],
+  ['flag on neither', { info: { vendor: 'fakevendor', architecture: 'fakearch' } }, 'webgpu'],
+  ['info missing', {}, 'webgpu'],
+];
+for (const [name, adapter, backend] of ADAPTERS) {
+  test(`a software adapter is never used, a real one is: ${name}`, async () => {
+    const clock = makeClock();
+    const { factory, calls } = makeFakeFactory({ clock, webgpuMsPerPosition: 1, wasmMsPerPosition: 14 });
+
+    const result = await probeBackend({
+      factory,
+      gpu: { requestAdapter: async () => adapter },
+      isolated: true,
+      hardwareConcurrency: 8,
+      modelSha256: 'sha-a',
+      now: clock.now,
+    });
+
+    assert.equal(result.backend, backend);
+    assert.equal(calls.webgpuCreate, backend === 'webgpu' ? 1 : 0, 'WebGPU sessions created');
+  });
+}
+
+test('an adapter whose info cannot be read counts as no adapter', async () => {
   const clock = makeClock();
-  const gpu: GpuLike = { requestAdapter: async () => ({ isFallbackAdapter: true }) };
   const { factory, calls } = makeFakeFactory({ clock, webgpuMsPerPosition: 1, wasmMsPerPosition: 14 });
+  const adapter: GpuAdapterLike = {
+    get info(): never {
+      throw new Error('fake: adapter.info failed');
+    },
+  };
 
   const result = await probeBackend({
     factory,
-    gpu,
+    gpu: { requestAdapter: async () => adapter },
     isolated: true,
     hardwareConcurrency: 8,
     modelSha256: 'sha-a',
@@ -160,7 +198,28 @@ test('a fallback/software adapter is never used, even though it is a real non-nu
   });
 
   assert.equal(result.backend, 'wasm');
-  assert.equal(calls.webgpuCreate, 0, 'a fallback adapter must never reach WebGPU session creation');
+  assert.equal(calls.webgpuCreate, 0);
+});
+
+test('a WebGPU record an earlier version made on a software adapter is not used', async () => {
+  const clock = makeClock();
+  const { factory, calls } = makeFakeFactory({ clock, webgpuMsPerPosition: 1, wasmMsPerPosition: 14 });
+  const shape = { isolated: true, hardwareConcurrency: 8, modelSha256: 'sha-a' };
+  const adapter: GpuAdapterLike = { info: SOFTWARE_INFO };
+  const cachedRecord: BackendRecord = {
+    backend: 'webgpu',
+    threads: 4,
+    msPerPosition: { 8: 1 },
+    chosenBatch: 8,
+    probedAt: clock.now(),
+    key: backendCacheKey({ ...shape, adapter }),
+  };
+
+  const result = await probeBackend({ ...shape, factory, gpu: { requestAdapter: async () => adapter }, now: clock.now, cachedRecord });
+
+  assert.equal(result.fromCache, false);
+  assert.equal(result.backend, 'wasm');
+  assert.equal(calls.webgpuCreate, 0);
 });
 
 test('WebGPU slower than wasm at batch 1 loses the ladder to wasm', async () => {

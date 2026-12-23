@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A software WebGPU adapter is refused again on current Chromium, which has moved the flag that marks one from the
+  adapter to `adapter.info`. A browser whose only WebGPU adapter is a software one now starts on WebAssembly, as
+  intended. Before, the engine first tried that adapter, which could cost about 10 s, and used it if it measured faster.
+  Nothing changes with a real GPU or without WebGPU.
+
 ## 0.4.0
 
 The engine can now look for short forced mates inside its search, and play a forced mate of its own of up to five plies

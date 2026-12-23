@@ -42,11 +42,13 @@ const WEBGPU_TIMEOUT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // Real ids are `vendor/architecture`, so it cannot collide with one.
 const ADAPTER_TIMEOUT_ID = 'timeout';
 
-// Structural shape of a WebGPU adapter -- only the two fields this module
-// reads (navigator.gpu's real GPUAdapter has many more).
+// Structural shape of a WebGPU adapter -- only the fields this module reads
+// (navigator.gpu's real GPUAdapter has many more). A software adapter says so
+// with `isFallbackAdapter`: on the adapter in older browsers, only on its
+// `info` in current Chromium.
 export interface GpuAdapterLike {
   readonly isFallbackAdapter?: boolean;
-  readonly info?: { readonly vendor?: string; readonly architecture?: string };
+  readonly info?: { readonly vendor?: string; readonly architecture?: string; readonly isFallbackAdapter?: boolean };
 }
 
 export interface GpuLike {
@@ -310,7 +312,7 @@ async function requestRealAdapter(
   const request = (async (): Promise<GpuAdapterLike | null> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const adapter = await gpu.requestAdapter();
-      if (adapter) return adapter.isFallbackAdapter ? null : adapter;
+      if (adapter) return adapter.isFallbackAdapter || adapter.info?.isFallbackAdapter ? null : adapter;
     }
     return null;
   })();
