@@ -119,7 +119,9 @@ function leafEvaluation(node: MatchNode): WdlEval {
 // evaluator never actually suspends (isPromiseLike is false, so the `yield`
 // inside evaluateGen is never reached), so runGenSync's single `.next()`
 // always sees `done: true` -- the pre-KOM-1078 control flow, byte for byte.
-export type MaybeAsyncWdlEvaluator = (state: MatchState) => WdlEval | Promise<WdlEval>;
+// `legal` is the state's legal action ids, ascending, which the tree has worked
+// out by then; an evaluator may ignore it.
+export type MaybeAsyncWdlEvaluator = (state: MatchState, legal?: Int32Array) => WdlEval | Promise<WdlEval>;
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
   return typeof value === 'object' && value !== null && typeof (value as Promise<T>).then === 'function';
@@ -157,7 +159,7 @@ export async function runGenAsync<T>(gen: Generator<Promise<WdlEval>, T, WdlEval
 // seam. Same discipline as the single-leaf seam: a synchronous batch
 // evaluator never suspends, so runBatchGenSync's single `.next()` sees
 // `done: true`; the async driver awaits each yielded batch.
-export type BatchWdlEvaluator = (states: MatchState[]) => WdlEval[] | Promise<WdlEval[]>;
+export type BatchWdlEvaluator = (states: MatchState[], legal?: Int32Array[]) => WdlEval[] | Promise<WdlEval[]>;
 
 export function runBatchGenSync<T>(gen: Generator<Promise<WdlEval[]>, T, WdlEval[]>): T {
   const step = gen.next();
@@ -182,8 +184,8 @@ export async function runBatchGenAsync<T>(gen: Generator<Promise<WdlEval[]>, T, 
 // The default batch seam over a single-leaf evaluator: the evaluator mapped
 // over rows, in row order; a promise only if some row answered with one.
 export function mapEvaluatorOverRows(evaluator: MaybeAsyncWdlEvaluator): BatchWdlEvaluator {
-  return (states: MatchState[]) => {
-    const rows = states.map((state) => evaluator(state));
+  return (states: MatchState[], legal?: Int32Array[]) => {
+    const rows = states.map((state, i) => evaluator(state, legal?.[i]));
     if (rows.some((row) => isPromiseLike(row))) return Promise.all(rows);
     return rows as WdlEval[];
   };
@@ -246,7 +248,7 @@ export class MatchTree {
   constructor(config: MatchConfig, evaluator: MaybeAsyncWdlEvaluator, batchEvaluator?: BatchWdlEvaluator) {
     this._config = config;
     this._evaluator = evaluator;
-    this._batchEvaluator = batchEvaluator ?? mapEvaluatorOverRows((state) => this._evaluator(state));
+    this._batchEvaluator = batchEvaluator ?? mapEvaluatorOverRows((state, legal) => this._evaluator(state, legal));
     this._bias = new SubtreeValueBias({
       freeProp: config.bias_free_prop,
       weightFloor: config.bias_weight_floor,
@@ -592,8 +594,10 @@ export class MatchTree {
       if (held.length === 0) continue;
 
       this._evaluations += held.length;
-      const states = held.map((leaf) => leaf.simulation);
-      const maybe = this._batchEvaluator(states);
+      const maybe = this._batchEvaluator(
+        held.map((leaf) => leaf.simulation),
+        held.map((leaf) => leaf.actions),
+      );
       const rows = isPromiseLike(maybe) ? yield maybe : maybe;
       if (!Array.isArray(rows) || rows.length !== held.length) {
         throw new Error(
@@ -659,7 +663,7 @@ export class MatchTree {
       return { node: this.provenNode(state, biasKey), evaluation: null };
     }
     const actions = expandableActions(state);
-    const evaluation = yield* this.evaluateGen(state);
+    const evaluation = yield* this.evaluateGen(state, actions);
     const built = this.buildNode(state, biasKey, actions, evaluation);
     if (outcome === MATE_FLAG_EXPOSING) mate!.flagExposing(built.node, state);
     return built;
@@ -735,9 +739,9 @@ export class MatchTree {
   // Promise of one; only the latter ever executes `yield`, so a sync
   // evaluator's generator runs to completion on the first `.next()` with
   // exactly the statements evaluate() used to run, in the same order.
-  private *evaluateGen(state: MatchState): Generator<Promise<WdlEval>, WdlEval, WdlEval> {
+  private *evaluateGen(state: MatchState, actions: Int32Array): Generator<Promise<WdlEval>, WdlEval, WdlEval> {
     this._evaluations += 1;
-    const maybe = this._evaluator(state);
+    const maybe = this._evaluator(state, actions);
     if (isPromiseLike(maybe)) {
       return yield maybe;
     }

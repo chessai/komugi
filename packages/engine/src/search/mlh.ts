@@ -108,12 +108,13 @@ export class MlhContext {
 // local to the MLH seam, analogous to the real ORT evaluator's `movesLeft`
 // (design section 2.7, U8, not yet built).
 export type MlhLeafEval = { policyLogits: Float32Array; wdl: Float64Array; movesLeft: number };
-export type MlhLeafEvaluator = (state: MatchState) => MlhLeafEval;
+// `legal`, when given, is the state's legal action ids (tree.ts passes them).
+export type MlhLeafEvaluator = (state: MatchState, legal?: Int32Array) => MlhLeafEval;
 
 // KOM-1078: the async-leaf-evaluator shape, for a real per-leaf-async
 // evaluator (onnxruntime-web). Mirrors MlhLeafEvaluator exactly, apart from
 // the return type.
-export type MlhLeafEvaluatorAsync = (state: MatchState) => MlhLeafEval | Promise<MlhLeafEval>;
+export type MlhLeafEvaluatorAsync = (state: MatchState, legal?: Int32Array) => MlhLeafEval | Promise<MlhLeafEval>;
 
 // The arithmetic make_evaluator_mlh / _make_mlh_evaluator apply to one leaf
 // (the Python MLH search wrapper and the fixture exporter), factored
@@ -152,8 +153,8 @@ export function wrapMlhEvaluator(
   config: MlhConfig,
   ctx: MlhContext,
 ): WdlEvaluator {
-  return (state: MatchState): WdlEval => {
-    const { policyLogits, wdl, movesLeft } = inner(state);
+  return (state: MatchState, legal?: Int32Array): WdlEval => {
+    const { policyLogits, wdl, movesLeft } = inner(state, legal);
     return applyMlh(policyLogits, wdl, movesLeft, config, ctx);
   };
 }
@@ -167,8 +168,8 @@ export function wrapMlhEvaluatorAsync(
   config: MlhConfig,
   ctx: MlhContext,
 ): MaybeAsyncWdlEvaluator {
-  return (state: MatchState): WdlEval | Promise<WdlEval> => {
-    const maybe = inner(state);
+  return (state: MatchState, legal?: Int32Array): WdlEval | Promise<WdlEval> => {
+    const maybe = inner(state, legal);
     if (maybe instanceof Promise) {
       return maybe.then(({ policyLogits, wdl, movesLeft }) => applyMlh(policyLogits, wdl, movesLeft, config, ctx));
     }

@@ -47,7 +47,7 @@ export interface MatchState {
 // policyLogits raw and unmasked (A,), wdl a (3,) [w, d, l] probability in
 // the mover's perspective.
 export type WdlEval = { policyLogits: Float32Array; wdl: Float64Array };
-export type WdlEvaluator = (state: MatchState) => WdlEval;
+export type WdlEvaluator = (state: MatchState, legal?: Int32Array) => WdlEval;
 
 // GameState (adapter.py:269-499) + MatchGameState (match/adapter.py:50-120):
 // the DRAFTMIN root mask, make/unmake play, clone, and terminal_wdl's frame

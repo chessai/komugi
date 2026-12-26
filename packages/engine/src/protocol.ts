@@ -83,6 +83,10 @@ export interface WorkerRequest {
   config?: RequestConfig;
   // KOM-1471: see `InTreeMateMode`. A level request without it is `'auto'`.
   inTreeMate?: InTreeMateMode;
+  // `false`: this search, and the pondering that follows it, neither uses the
+  // engine's memory of the network's answers (answer_memory.ts) nor adds to it.
+  // Any other value leaves it on. For tests and comparisons.
+  answerMemory?: boolean;
   // KOM-1081: true -> the reply's stats carry `phases`. Off by default, so a
   // reply stays a pure function of the request apart from `ms`.
   timing?: boolean;
@@ -171,7 +175,12 @@ export interface RootMoveStat {
 
 export interface WorkerStats {
   playouts: number;
+  // Positions whose network answer the search took, wherever it came from.
   evaluations: number;
+  // How many of `evaluations` came from the engine's memory of the network's
+  // answers; the network was asked for the others. Absent when the memory was
+  // off, and on a forced reply, which has no search.
+  remembered?: number;
   nodes: number;
   rootWdl: number[];
   q: number;

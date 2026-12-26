@@ -36,6 +36,8 @@ function statsOf(reply: WorkerReply): Record<string, unknown> {
   const stats = { ...(reply as { stats: Record<string, unknown> }).stats };
   delete stats.ms;
   delete stats.pondered;
+  // Where an answer came from depends on what the engine was asked before.
+  delete stats.remembered;
   return stats;
 }
 

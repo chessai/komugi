@@ -164,6 +164,9 @@ interface PlayRequestFields {
   // KOM-1471: the in-tree mate check (protocol.ts's InTreeMateMode). Spreading
   // resolveLevel(level, ready.info) into play() sends `'auto'`.
   inTreeMate?: InTreeMateMode;
+  // `false` leaves the engine's memory of the network's answers out of this
+  // search (protocol.ts).
+  answerMemory?: boolean;
   // KOM-1195 design section 7: opts the search in to `moveNow()`/progress;
   // forwarded to the wire with no other new field (`isOptedIn`, section 2).
   stoppable?: true;
@@ -656,6 +659,7 @@ export class KomugiClient {
     if (request.batch !== undefined) message.batch = request.batch;
     if (request.threads !== undefined) message.threads = request.threads;
     if (request.config !== undefined) message.config = request.config;
+    if (request.answerMemory !== undefined) message.answerMemory = request.answerMemory;
     if (request.inTreeMate !== undefined) message.inTreeMate = request.inTreeMate;
     if (request.stoppable !== undefined) message.stoppable = request.stoppable;
     if (request.topN !== undefined) message.topN = request.topN;
@@ -702,6 +706,7 @@ export class KomugiClient {
     if (request.batch !== undefined) message.batch = request.batch;
     if (request.threads !== undefined) message.threads = request.threads;
     if (request.config !== undefined) message.config = request.config;
+    if (request.answerMemory !== undefined) message.answerMemory = request.answerMemory;
     if (request.topN !== undefined) message.topN = request.topN;
     if (request.nodeCeiling !== undefined) message.nodeCeiling = request.nodeCeiling;
     if (request.progressEveryPlayouts !== undefined) message.progressEveryPlayouts = request.progressEveryPlayouts;
