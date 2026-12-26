@@ -243,7 +243,7 @@ class PhaseTimer {
   // The same evaluator, timed: a sync answer is charged on return, an async
   // one when its promise settles. The value passes through untouched.
   wrap(inner: MaybeAsyncWdlEvaluator): MaybeAsyncWdlEvaluator {
-    return (state: MatchState, legal?: Int32Array) => {
+    return (state: MatchState, legal: Int32Array) => {
       const t0 = this.clock();
       this.phases.evaluatorCalls += 1;
       const out = inner(state, legal);
@@ -266,7 +266,7 @@ class PhaseTimer {
   // evaluator that does not itself call through the wrapped single-leaf
   // seam, or the root's one call would be charged twice.
   wrapBatch(inner: BatchWdlEvaluator): BatchWdlEvaluator {
-    return (states: MatchState[], legal?: Int32Array[]) => {
+    return (states: MatchState[], legal: Int32Array[]) => {
       const t0 = this.clock();
       this.phases.evaluatorCalls += 1;
       const out = inner(states, legal);

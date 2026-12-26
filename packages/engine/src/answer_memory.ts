@@ -86,6 +86,7 @@ function bytesOf(answer: Answer): number {
 class Table {
   readonly answers = new Map<string, Answer>();
   bytes = 0;
+  private closed = false;
 
   find(key: string): Answer | undefined {
     const answer = this.answers.get(key);
@@ -98,7 +99,7 @@ class Table {
 
   // An answer already there (two equal rows in one batch) stays.
   keep(key: string, answer: Answer, limit: number): void {
-    if (this.answers.has(key)) return;
+    if (this.closed || this.answers.has(key)) return;
     this.answers.set(key, answer);
     this.bytes += bytesOf(answer);
     for (const [oldest, old] of this.answers) {
@@ -106,6 +107,14 @@ class Table {
       this.answers.delete(oldest);
       this.bytes -= bytesOf(old);
     }
+  }
+
+  // Frees the answers for good: a search still holding the table finds nothing
+  // in it and adds nothing to it.
+  close(): void {
+    this.closed = true;
+    this.answers.clear();
+    this.bytes = 0;
   }
 }
 
@@ -141,6 +150,14 @@ export interface AnswerTally {
   remembered: number;
 }
 
+// What the memory is asked: the states, and each one's legal action ids as the
+// tree worked them out. The kept logits lie in the order of that list.
+export type RememberingBatchEvaluator = (
+  states: MatchState[],
+  legal: readonly Int32Array[],
+) => MlhLeafEval[] | Promise<MlhLeafEval[]>;
+export type RememberingLeafEvaluator = (state: MatchState, legal: Int32Array) => MlhLeafEval | Promise<MlhLeafEval>;
+
 export class AnswerMemory {
   private readonly limit: number;
   private table = new Table();
@@ -158,23 +175,25 @@ export class AnswerMemory {
     return this.table.bytes;
   }
 
-  // Searches begun before keep the table they began with, so an answer that
-  // is still on its way ends up in the one thrown away here.
+  // A search begun before keeps the table it began with, so an answer still on
+  // its way is dropped with it.
   forget(): void {
+    this.table.close();
     this.table = new Table();
   }
 
   // `ask`, for one search, behind this memory. `source` lists everything
   // besides the question that an answer can depend on; the memory holds the
   // answers of one source only and forgets them when another one is named.
-  // Answers at once when `ask` does, or when every row is known.
-  forSearch(ask: MlhBatchEvaluator, source: readonly unknown[], tally: AnswerTally): MlhBatchEvaluator {
+  // Answers at once when `ask` does, or when every row is known. `ask` gets the
+  // states alone, so that nothing it does can touch the lists of legal moves.
+  forSearch(ask: MlhBatchEvaluator, source: readonly unknown[], tally: AnswerTally): RememberingBatchEvaluator {
     if (source.length !== this.source.length || source.some((part, i) => part !== this.source[i])) {
       this.forget();
       this.source = source;
     }
     const table = this.table;
-    return (states, legal = states.map(legalActionsOf)) => {
+    return (states, legal) => {
       const keys = states.map((state, i) => questionKey(state, legal[i]!));
       const rows: MlhLeafEval[] = new Array(states.length);
       const unknown: number[] = [];
@@ -198,10 +217,7 @@ export class AnswerMemory {
         }
         return rows;
       };
-      const asked = ask(
-        unknown.map((i) => states[i]!),
-        unknown.map((i) => legal[i]!),
-      );
+      const asked = ask(unknown.map((i) => states[i]!));
       return isPromise(asked) ? asked.then(take) : take(asked);
     };
   }
@@ -211,20 +227,15 @@ export class AnswerMemory {
     ask: MlhLeafEvaluator | MlhLeafEvaluatorAsync,
     source: readonly unknown[],
     tally: AnswerTally,
-  ): MlhLeafEvaluatorAsync {
-    const askRow: MlhBatchEvaluator = ([state], legal) => {
-      const row = ask(state!, legal?.[0]);
+  ): RememberingLeafEvaluator {
+    const askRow: MlhBatchEvaluator = ([state]) => {
+      const row = ask(state!);
       return isPromise(row) ? row.then((settled) => [settled]) : [row];
     };
     const evaluate = this.forSearch(askRow, source, tally);
     return (state, legal) => {
-      const rows = evaluate([state], legal === undefined ? undefined : [legal]);
+      const rows = evaluate([state], [legal]);
       return isPromise(rows) ? rows.then((settled) => settled[0]!) : rows[0]!;
     };
   }
-}
-
-function legalActionsOf(state: MatchState): Int32Array {
-  const mask = state.legalMask();
-  return Int32Array.from(mask.keys()).filter((id) => mask[id] !== 0);
 }

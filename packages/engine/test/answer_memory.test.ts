@@ -191,6 +191,8 @@ test('the key changes with every part of the input, and with nothing else', () =
   differ('second and third occurrence', edited(() => {}, 2), edited(() => {}, 3), true);
   differ('ply 512 and later', edited((game) => (game.turns = 512)), edited((game) => (game.turns = 700)), false);
   differ('ply 511 and 512', edited((game) => (game.turns = 511)), edited((game) => (game.turns = 512)), true);
+  differ('512 plies without progress and more', edited((game) => (game.progressPlies = 512)), edited((game) => (game.progressPlies = 700)), false);
+  differ('511 and 512 plies without progress', edited((game) => (game.progressPlies = 511)), edited((game) => (game.progressPlies = 512)), true);
   // Modes 0 to 3 at plane map 4: the first two share their planes.
   const modes = [0, 1, 2, 3].map((mode) => {
     const game = middlegame();
@@ -205,33 +207,67 @@ test('the key changes with every part of the input, and with nothing else', () =
   assert.notEqual(questionKey(base, [3, 6, legal[2]!]), key, 'another legal move');
 });
 
-test('over the questions of whole searches: the same key exactly when the same input and legal moves', async () => {
+test('over the questions of whole searches: the same key exactly when the same input and legal moves', async (t) => {
   const keyOf = new Map<string, string>(); // input and legal moves -> key
   const asWhat = new Map<string, string>(); // and back
   let asked = 0;
-  const evaluate: MlhBatchEvaluator = async (states, legal) => {
-    states.forEach((state, i) => {
-      asked += 1;
-      assert.deepEqual(legal![i], legalOf(state), 'the search hands over the legal moves');
-      const question = questionOf(state);
-      const key = questionKey(state, legal![i]!);
-      assert.equal(keyOf.get(question) ?? key, key, 'one question, two keys');
-      assert.equal(asWhat.get(key) ?? question, question, 'one key, two questions');
-      keyOf.set(question, key);
-      asWhat.set(key, question);
-    });
-    return states.map(answerTo);
-  };
+  // Between the search and the memory, so that every question passes here, with
+  // the legal moves the memory will read.
+  const forSearch = AnswerMemory.prototype.forSearch;
+  t.mock.method(AnswerMemory.prototype, 'forSearch', function (this: AnswerMemory, ...args: Parameters<typeof forSearch>) {
+    const behind = forSearch.apply(this, args);
+    return (states: MatchState[], legal: Int32Array[]) => {
+      states.forEach((state, i) => {
+        asked += 1;
+        assert.deepEqual(legal[i], legalOf(state), 'the search hands over the legal moves');
+        const question = questionOf(state);
+        const key = questionKey(state, legal[i]!);
+        assert.equal(keyOf.get(question) ?? key, key, 'one question, two keys');
+        assert.equal(asWhat.get(key) ?? question, question, 'one key, two questions');
+        keyOf.set(question, key);
+        asWhat.set(key, question);
+      });
+      return behind(states, legal);
+    };
+  });
+  const { evaluate } = recorder();
   for (const game of GAMES) {
     const engine = quiet();
     for (let plies = game.history.length % 2; plies <= game.history.length; plies += 6) {
-      const first = requestAt(game, plies, { answerMemory: false });
+      const first = requestAt(game, plies);
       const reply = await ask(engine, first, evaluate);
-      if (reply.predictedReply !== undefined) await ask(engine, { ...nextRequest(first, reply), answerMemory: false }, evaluate);
+      if (reply.predictedReply !== undefined) await ask(engine, nextRequest(first, reply), evaluate);
     }
   }
   assert.ok(asked >= 500, `${asked} questions`);
   assert.ok(keyOf.size < asked - 50, `${keyOf.size} different questions of ${asked}: too few repeats to compare`);
+});
+
+test('an installed evaluator is called with the states alone, with and without the memory', async () => {
+  const game = GAMES[0]!;
+  for (const answerMemory of [true, false]) {
+    const handed: unknown[][] = [];
+    const evaluate = async (...args: unknown[]): Promise<MlhLeafEval[]> => {
+      handed.push(args);
+      return (args[0] as MatchState[]).map(answerTo);
+    };
+    const leafEvaluator = (...args: unknown[]): MlhLeafEval => {
+      handed.push(args);
+      return answerTo(args[0] as MatchState);
+    };
+    const engine = new WorkerEngine({ leafEvaluator });
+    for (const batch of [1, 4]) {
+      await ask(engine, requestAt(game, 10, { answerMemory, batch, timing: true, sims: 12 }), evaluate as MlhBatchEvaluator);
+      await engine.ponderingPromise();
+    }
+    const batches = handed.length;
+    const exact = requestAt(game, 12, { answerMemory, sims: 12 });
+    assert.ok(!('err' in engine.handle(exact)) && !('err' in (await engine.handleAsync(exact))));
+    assert.ok(batches > 20 && handed.length > batches + 10, `${batches} and ${handed.length} calls`);
+    for (const args of handed) assert.equal(args.length, 1);
+    engine.handlePonderAbandon({ id: 'x', type: 'ponderAbandon' });
+    await engine.ponderingPromise();
+  }
 });
 
 // ---- The same searches ----------------------------------------------------------
@@ -320,51 +356,110 @@ async function start(engine: WorkerEngine, evaluate: MlhBatchEvaluator, backend:
   assert.deepEqual([reply.backend, reply.threads], [backend, threads]);
 }
 
-test('the memory lasts from move to move, and an analysis finds it', async () => {
+// An analysis of the same position, of its root alone.
+async function analyse(engine: WorkerEngine, asked: WorkerRequest, evaluate: MlhBatchEvaluator, nodeCeiling = 1): Promise<WorkerReplyOk> {
+  const { sims: _sims, level: _level, analyze: _analyze, nodeCeiling: _ceiling, inTreeMate: _mate, ...position } = asked;
+  const reply = await engine.handleFast({ ...position, analyze: true, nodeCeiling }, evaluate);
+  assert.ok(!('err' in reply), 'err' in reply ? reply.err : '');
+  return reply;
+}
+
+test('the memory lasts from move to move, and an analysis has one of its own', async () => {
   const engine = quiet();
   const { evaluate } = recorder();
   const question = requestAt(GAMES[0]!, 10);
   const reply = await ask(engine, question, evaluate);
+  assert.equal(engine.answerMemoryUse.analysis, null, 'made only when an analysis needs it');
+  await analyse(engine, { ...question, answerMemory: false }, evaluate);
+  assert.equal(engine.answerMemoryUse.analysis, null);
+  const { analysis: _none, ...before } = engine.answerMemoryUse;
+
+  // It does not see what play asked, nor play what it asked.
+  const elsewhere = requestAt(GAMES[0]!, 14);
+  assert.equal((await analyse(engine, question, evaluate)).stats.remembered, 0);
+  assert.equal((await analyse(engine, question, evaluate)).stats.remembered, 1);
+  assert.equal((await analyse(engine, elsewhere, evaluate)).stats.remembered, 0);
+  const { analysis, ...after } = engine.answerMemoryUse;
+  assert.deepEqual(after, before);
+  assert.equal(analysis!.answers, 2);
+
   const next = await ask(engine, nextRequest(question, reply), evaluate);
   assert.ok(next.stats.remembered! > 0, 'the search before was found');
-  const analysis = await engine.handleFast(
-    { id: 'a', fen: question.fen, history: question.history!, rules: 'ligungi', analyze: true, nodeCeiling: 1 },
-    evaluate,
-  );
-  assert.ok(!('err' in analysis));
-  assert.deepEqual([analysis.stats.evaluations, analysis.stats.remembered], [1, 1]);
+});
+
+test('a play after an analysis is the play without it, also when an answer depends on its batch', async () => {
+  const game = GAMES[0]!;
+  // The last digits of an answer depend on how many rows its batch has.
+  const asked = { play: new Set<string>(), analysis: new Set<string>() };
+  let kind: keyof typeof asked = 'play';
+  const evaluate: MlhBatchEvaluator = async (states) =>
+    states.map((state) => {
+      asked[kind].add(questionOf(state));
+      const row = answerTo(state);
+      const shift = states.length / 4096;
+      return { ...row, wdl: Float64Array.of(row.wdl[0]! - shift, row.wdl[1]! + shift, row.wdl[2]!) };
+    });
+  const analyses: Record<string, Partial<WorkerRequest>> = {
+    'the same position': {},
+    'under other rules': { history: null, rules: 'gungijs' },
+    'under another plane map': { planeMapVersion: 4 },
+  };
+  for (const [what, fields] of Object.entries(analyses)) {
+    const [engine, plain] = [quiet(), quiet()];
+    const first = requestAt(game, 10);
+    const reply = await ask(engine, first, evaluate);
+    await ask(plain, first, evaluate);
+    const next = nextRequest(first, reply);
+    kind = 'analysis';
+    const analysis = await analyse(engine, { ...next, batch: 1, ...fields }, evaluate, 60);
+    assert.ok(analysis.stats.evaluations > 30);
+    kind = 'play';
+    // `remembered` too: the analysis neither adds to the memory of play nor
+    // empties it.
+    const { ms: _ms, ...stats } = (await ask(engine, next, evaluate)).stats;
+    const { ms: _plainMs, ...plainStats } = (await ask(plain, next, evaluate)).stats;
+    assert.ok(plainStats.remembered! > 0);
+    assert.deepEqual(stats, plainStats, what);
+    assert.deepEqual(corrections(engine), corrections(plain), `${what}: corrections`);
+  }
+  const shared = [...asked.play].filter((question) => asked.analysis.has(question)).length;
+  assert.ok(shared >= 10, `play and analysis asked only ${shared} questions both`);
 });
 
 test('a change of what answers, or of the game, empties the memory', async () => {
   const game = GAMES[0]!;
   const first = requestAt(game, 10);
   const { evaluate } = recorder();
+  type Asking = (engine: WorkerEngine, request: WorkerRequest, evaluate: MlhBatchEvaluator) => Promise<WorkerReplyOk>;
 
   // Each case searches ply 10, changes one thing and asks for ply 10 again.
-  const cases: Record<string, (engine: WorkerEngine) => Promise<unknown>> = {
+  const cases: Record<string, (engine: WorkerEngine, search: Asking) => Promise<unknown>> = {
     'a new model': (engine) => start(engine, evaluate, 'wasm', 1, 'bb'),
     'another backend': (engine) => start(engine, evaluate, 'webgpu'),
     'another number of threads': (engine) => start(engine, evaluate, 'wasm', 4),
     'a verified model sha': async (engine) => engine.setVerifiedModelSha256('cc'),
     'a new game': (engine) => ask(engine, { ...requestAt(GAMES[1]!, 10), rules: 'ligungi', start: ADVANCED_POSITION }, evaluate),
     'an abandoned game': async (engine) => engine.handlePonderAbandon({ id: 'x', type: 'ponderAbandon' }),
-    'other rules': (engine) => ask(engine, { ...first, history: null, rules: 'gungijs' }, evaluate),
-    'another plane map': (engine) => ask(engine, { ...first, history: null, planeMapVersion: 4 }, evaluate),
+    'other rules': (engine, search) => search(engine, { ...first, history: null, rules: 'gungijs' }, evaluate),
+    'another plane map': (engine, search) => search(engine, { ...first, history: null, planeMapVersion: 4 }, evaluate),
   };
-  for (const [what, change] of Object.entries({ nothing: async () => {}, ...cases })) {
-    const engine = quiet();
-    await start(engine, evaluate, 'wasm');
-    await ask(engine, first, evaluate);
-    await change(engine);
-    // The same evaluator, so that only the named change can empty the memory.
-    const again = await ask(engine, { ...first, sims: 0 }, evaluate);
-    assert.equal(again.stats.remembered, what === 'nothing' ? 1 : 0, what);
-  }
+  for (const [name, search] of [['play', ask], ['an analysis', analyse]] as const) {
+    for (const [what, change] of Object.entries({ nothing: async () => {}, ...cases })) {
+      const engine = quiet();
+      await start(engine, evaluate, 'wasm');
+      if (search !== ask) await ask(engine, first, evaluate); // so that there is a game to leave
+      await search(engine, first, evaluate);
+      await change(engine, search);
+      // The same evaluator, so that only the named change can empty the memory.
+      const again = await search(engine, { ...first, sims: 0 }, evaluate);
+      assert.equal(again.stats.remembered, what === 'nothing' ? 1 : 0, `${name}: ${what}`);
+    }
 
-  const engine = quiet();
-  await ask(engine, first, evaluate);
-  const other = await ask(engine, { ...first, sims: 0 }, recorder().evaluate);
-  assert.equal(other.stats.remembered, 0, 'another evaluator');
+    const engine = quiet();
+    await search(engine, first, evaluate);
+    const other = await search(engine, { ...first, sims: 0 }, recorder().evaluate);
+    assert.equal(other.stats.remembered, 0, `${name}: another evaluator`);
+  }
 });
 
 test('a search that fails on one backend takes no answer from it on the next', async () => {
@@ -472,7 +567,10 @@ function table(limit?: number): { ask: (...plies: number[]) => Promise<number[]>
     asked,
     tally,
     ask: async (...plies) => {
+      const known = tally.remembered;
       const rows = await behind(plies.map(plyState), plies.map(() => LEGAL));
+      // A known answer has no number for a move that was not asked about.
+      assert.equal(rows.filter((row) => Number.isNaN(row.policyLogits[8])).length, tally.remembered - known);
       for (const [i, row] of rows.entries()) {
         assert.deepEqual([row.policyLogits.length, row.policyLogits[7], row.policyLogits[11]], [ACTION_SIZE, plies[i], plies[i]]);
         assert.deepEqual([Array.from(row.wdl), row.movesLeft], [[1, 0, 0], plies[i]! / 512]);
@@ -509,18 +607,45 @@ test('past its limit the memory drops the answer that was used longest ago', asy
   assert.equal(ANSWER_MEMORY_BYTES, 6_000_000);
 });
 
-test('an answer that comes in after the memory was emptied is not kept', async () => {
+test('an emptied memory frees its answers, and drops one that is still on its way', async () => {
   const memory = new AnswerMemory();
   let answer: () => void = () => {};
-  const late: MlhBatchEvaluator = (states) => new Promise((resolve) => (answer = () => resolve(states.map(answerTo))));
+  const late: MlhBatchEvaluator = (states) =>
+    states[0]!.game.turns === 1 ? states.map(answerTo) : new Promise((resolve) => (answer = () => resolve(states.map(answerTo))));
   const tally = { remembered: 0 };
-  const pending = memory.forSearch(late, ['old'], tally)([plyState(1)], [LEGAL]);
+  const old = memory.forSearch(late, ['old'], tally);
+  await old([plyState(1)], [LEGAL]);
+  const pending = old([plyState(2)], [LEGAL]);
+  // What the old search holds on to.
+  const held = (memory as unknown as { table: { answers: Map<string, unknown>; bytes: number } }).table;
+  assert.equal(held.answers.size, 1);
   const fresh = memory.forSearch(async (states) => states.map(answerTo), ['new'], tally);
+  assert.deepEqual([held.answers.size, held.bytes], [0, 0], 'the old answers are freed at once');
   answer();
-  await pending;
-  assert.equal(memory.size, 0);
-  await fresh([plyState(1)], [LEGAL]);
+  assert.deepEqual(await pending, [answerTo(plyState(2))], 'the search still gets its answer');
+  assert.deepEqual([held.answers.size, held.bytes, memory.size], [0, 0, 0]);
+  await fresh([plyState(2)], [LEGAL]);
   assert.deepEqual([memory.size, tally.remembered], [1, 0]);
+});
+
+// The bytes of every buffer that can be reached from `root`.
+function bufferBytes(root: unknown): number {
+  const [seen, buffers] = [new Set<unknown>(), new Set<ArrayBufferLike>()];
+  const visit = (value: unknown): void => {
+    if (typeof value !== 'object' || value === null || seen.has(value)) return;
+    seen.add(value);
+    if (ArrayBuffer.isView(value)) buffers.add(value.buffer);
+    else if (value instanceof Map) for (const entry of value.values()) visit(entry);
+    else for (const entry of Object.values(value)) visit(entry);
+  };
+  visit(root);
+  return [...buffers].reduce((sum, { byteLength }) => sum + byteLength, 0);
+}
+
+test('an answer holds on to the logits of the legal moves and three numbers, not to the policy it came from', async () => {
+  const { ask, memory } = table();
+  await ask(1, 2, 3);
+  assert.equal(bufferBytes(memory), 3 * (LEGAL.length * 4 + 3 * 8));
 });
 
 test('an answer that is not a number, or has a wrong length, is never kept', async () => {
@@ -538,16 +663,6 @@ test('an answer that is not a number, or has a wrong length, is never kept', asy
   }
   const short = new AnswerMemory().forSearch(() => [good], [], { remembered: 0 });
   assert.throws(() => short([plyState(1), plyState(2)], [LEGAL, LEGAL]), /returned 1 rows for 2 states/);
-});
-
-test('without the legal moves the memory works them out', async () => {
-  const memory = new AnswerMemory();
-  const tally = { remembered: 0 };
-  const evaluate = memory.forSearch((states) => states.map(answerTo), [], tally);
-  const state = plyState(1);
-  await evaluate([state]);
-  await evaluate([state], [legalOf(state)]);
-  assert.equal(tally.remembered, 1);
 });
 
 test('KomugiClient passes answerMemory on, and the reply says what was remembered', async () => {
@@ -569,6 +684,7 @@ test('KomugiClient passes answerMemory on, and the reply says what was remembere
     assert.equal(await remembered(client.play({ ...position, sims: 1 })), 0);
     assert.equal(await remembered(client.play({ ...position, sims: 1, answerMemory: false })), undefined);
     assert.ok((await remembered(client.play({ ...position, sims: 1 })))! >= 1);
+    assert.equal(await remembered(client.analyze({ ...position, nodeCeiling: 1 })), 0);
     assert.equal(await remembered(client.analyze({ ...position, nodeCeiling: 1 })), 1);
     assert.equal(await remembered(client.analyze({ ...position, nodeCeiling: 1, answerMemory: false })), undefined);
   } finally {

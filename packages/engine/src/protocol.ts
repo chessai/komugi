@@ -85,7 +85,8 @@ export interface WorkerRequest {
   inTreeMate?: InTreeMateMode;
   // `false`: this search, and the pondering that follows it, neither uses the
   // engine's memory of the network's answers (answer_memory.ts) nor adds to it.
-  // Any other value leaves it on. For tests and comparisons.
+  // Any other value leaves it on. For tests and comparisons. An analysis has a
+  // memory of its own.
   answerMemory?: boolean;
   // KOM-1081: true -> the reply's stats carry `phases`. Off by default, so a
   // reply stays a pure function of the request apart from `ms`.

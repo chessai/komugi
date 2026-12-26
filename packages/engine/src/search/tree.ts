@@ -119,9 +119,10 @@ function leafEvaluation(node: MatchNode): WdlEval {
 // evaluator never actually suspends (isPromiseLike is false, so the `yield`
 // inside evaluateGen is never reached), so runGenSync's single `.next()`
 // always sees `done: true` -- the pre-KOM-1078 control flow, byte for byte.
-// `legal` is the state's legal action ids, ascending, which the tree has worked
-// out by then; an evaluator may ignore it.
-export type MaybeAsyncWdlEvaluator = (state: MatchState, legal?: Int32Array) => WdlEval | Promise<WdlEval>;
+// `legal` is the state's legal action ids, ascending: the very list the node is
+// built from. Only the engine's memory of the network's answers
+// (answer_memory.ts) reads it; an installed evaluator never sees it.
+export type MaybeAsyncWdlEvaluator = (state: MatchState, legal: Int32Array) => WdlEval | Promise<WdlEval>;
 
 function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
   return typeof value === 'object' && value !== null && typeof (value as Promise<T>).then === 'function';
@@ -159,7 +160,7 @@ export async function runGenAsync<T>(gen: Generator<Promise<WdlEval>, T, WdlEval
 // seam. Same discipline as the single-leaf seam: a synchronous batch
 // evaluator never suspends, so runBatchGenSync's single `.next()` sees
 // `done: true`; the async driver awaits each yielded batch.
-export type BatchWdlEvaluator = (states: MatchState[], legal?: Int32Array[]) => WdlEval[] | Promise<WdlEval[]>;
+export type BatchWdlEvaluator = (states: MatchState[], legal: Int32Array[]) => WdlEval[] | Promise<WdlEval[]>;
 
 export function runBatchGenSync<T>(gen: Generator<Promise<WdlEval[]>, T, WdlEval[]>): T {
   const step = gen.next();
@@ -184,8 +185,8 @@ export async function runBatchGenAsync<T>(gen: Generator<Promise<WdlEval[]>, T, 
 // The default batch seam over a single-leaf evaluator: the evaluator mapped
 // over rows, in row order; a promise only if some row answered with one.
 export function mapEvaluatorOverRows(evaluator: MaybeAsyncWdlEvaluator): BatchWdlEvaluator {
-  return (states: MatchState[], legal?: Int32Array[]) => {
-    const rows = states.map((state, i) => evaluator(state, legal?.[i]));
+  return (states: MatchState[], legal: Int32Array[]) => {
+    const rows = states.map((state, i) => evaluator(state, legal[i]!));
     if (rows.some((row) => isPromiseLike(row))) return Promise.all(rows);
     return rows as WdlEval[];
   };

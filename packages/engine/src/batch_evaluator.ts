@@ -127,13 +127,11 @@ export async function runOrtBatch(
 // F12: local structural type for the seam design 2.1 pins on `tree.ts`
 // (U2, not yet written when U4 runs). Identical in shape to the type U2
 // will export as `BatchWdlEvaluator`.
-export type BatchWdlEvaluator = (states: MatchState[], legal?: Int32Array[]) => WdlEval[] | Promise<WdlEval[]>;
+export type BatchWdlEvaluator = (states: MatchState[]) => WdlEval[] | Promise<WdlEval[]>;
 
 // The worker's leaf evaluator shape (design 2.1): one batch call returning
-// one MLH-flavoured row per input state, in input order. `legal`, when given,
-// is each state's legal action ids, ascending: the search has worked them out
-// already. An evaluator is free to ignore it.
-export type MlhBatchEvaluator = (states: MatchState[], legal?: Int32Array[]) => MlhLeafEval[] | Promise<MlhLeafEval[]>;
+// one MLH-flavoured row per input state, in input order.
+export type MlhBatchEvaluator = (states: MatchState[]) => MlhLeafEval[] | Promise<MlhLeafEval[]>;
 
 // Design 1.6: "the batched MLH wrapper applies the per-row arithmetic in
 // row order (= collection order), so `ctx.gated` is deterministic ...
@@ -145,8 +143,8 @@ export type MlhBatchEvaluator = (states: MatchState[], legal?: Int32Array[]) => 
 // mismatched, and that positional contract is what batch_evaluator.test.ts
 // pins instead of a permutation test.
 export function wrapMlhBatch(inner: MlhBatchEvaluator, config: MlhConfig, ctx: MlhContext): BatchWdlEvaluator {
-  return async (states: MatchState[], legal?: Int32Array[]): Promise<WdlEval[]> => {
-    const leaves = await inner(states, legal);
+  return async (states: MatchState[]): Promise<WdlEval[]> => {
+    const leaves = await inner(states);
     if (leaves.length !== states.length) {
       throw new RangeError(`wrapMlhBatch: inner returned ${leaves.length} rows for ${states.length} states`);
     }
