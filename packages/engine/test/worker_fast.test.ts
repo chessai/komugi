@@ -150,7 +150,9 @@ test('M-4: two overlapping handleFast calls are serialised, matching two sequent
   assert.equal(firstReply.action, expectedFirst.action);
   assert.deepEqual(statsOf(firstReply), statsOf(expectedFirst));
   assert.equal(secondReply.action, expectedSecond.action);
-  assert.deepEqual(statsOf(secondReply), statsOf(expectedSecond));
+  // `fast` asked another evaluator the second time, so it remembered nothing.
+  assert.equal(secondReply.stats.remembered, 0);
+  assert.deepEqual(statsOf(secondReply), { ...statsOf(expectedSecond), remembered: 0 });
 });
 
 test('N1: snapshotBias/restoreBias round-trip the bias table byte for byte, including after in-place updates', () => {

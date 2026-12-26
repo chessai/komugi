@@ -193,6 +193,10 @@ export interface PonderKeyInput {
   // by an un-opted lookup, or vice versa. Optional so every caller that
   // predates this field keys exactly as if un-opted.
   chunked?: boolean;
+  // Whether the search ran with the engine's memory of the network's answers
+  // (absent: yes), whose answers can differ in their last bits from those a
+  // search without it gets.
+  answerMemory?: boolean;
 }
 
 export function ponderKey(input: PonderKeyInput): string {
@@ -211,6 +215,7 @@ export function ponderKey(input: PonderKeyInput): string {
     input.mainTableEpoch,
   ];
   if (input.chunked === true) parts.push('chunked');
+  if (input.answerMemory === false) parts.push('no answer memory');
   return JSON.stringify(parts);
 }
 

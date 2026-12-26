@@ -127,8 +127,10 @@ function player(engine, options, shown = (_label, event) => event) {
 
   // The search's reply, the hash of its record, and the hash of the same
   // record without `stats.inTreeMate` (`bare`), which only a check that
-  // changed the search itself moves. The root tier's own stats are left out of
-  // both: the measured source did not have them.
+  // changed the search itself moves. The root tier's own stats and
+  // `stats.remembered` are left out of both: the older sources did not have
+  // them. So the goldens also say that the memory of the network's answers
+  // changes no search.
   const search = async (label, { fen, history, profile }, mode, fields) => {
     events.length = 0;
     const request = { id: 'b1', fen, history, rules: profile, ...MATING_MODES[mode], ...fields };
@@ -151,6 +153,7 @@ function player(engine, options, shown = (_label, event) => event) {
         .map(({ playouts, bestSan, pv, rootWdl }) => ({ playouts, bestSan, pv, rootWdl })),
     };
     const { stats } = record.reply;
+    delete stats.remembered;
     for (const key of Object.keys(stats.inTreeMate ?? {})) {
       if (key.startsWith('rootTier')) delete stats.inTreeMate[key];
     }

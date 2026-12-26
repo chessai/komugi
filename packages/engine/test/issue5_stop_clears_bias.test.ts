@@ -206,9 +206,10 @@ test('engine: a search running when the abandon arrives keeps its table; the cle
     const h = await setUp(engine, g);
     await engine.ponderingPromise();
     const before = engine.tree!.bias.size;
-    // Held on its root evaluation, before any playout.
+    // Held on its root evaluation, before any playout. The engine must not
+    // remember the root's answer, or it would not ask.
     g.hold();
-    const pending = engine.handleFast(request('m2', h), g.evaluator);
+    const pending = engine.handleFast({ ...request('m2', h), answerMemory: false }, g.evaluator);
     await until(g.held);
     if (abandon) engine.handlePonderAbandon({ id: 'a', type: 'ponderAbandon' });
     // The first playout's evaluation comes before any write of this search.

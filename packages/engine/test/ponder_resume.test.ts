@@ -27,6 +27,8 @@ function statsOf(reply: WorkerReply): Record<string, unknown> {
   delete stats.ms;
   delete stats.phases;
   delete stats.pondered;
+  // Where an answer came from depends on what the engine was asked before.
+  delete stats.remembered;
   return stats;
 }
 

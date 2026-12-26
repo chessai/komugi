@@ -131,13 +131,14 @@ function predictedHistory(engine: WorkerEngine, history: string[], reply: Worker
 }
 
 // Like ponder.test.ts's `statsOf`: the stats minus the fields a ponder hit may
-// differ in (`ms`, `phases`, `pondered`, and the refutation survey's
-// bookkeeping: a ponder search surveys only the move it would play).
+// differ in (`ms`, `phases`, `pondered`, `remembered`, and the refutation
+// survey's bookkeeping: a ponder search surveys only the move it would play).
 function statsOf(reply: WorkerReplyOk): Record<string, unknown> {
   const stats: Record<string, unknown> = { ...reply.stats };
   delete stats.ms;
   delete stats.phases;
   delete stats.pondered;
+  delete stats.remembered;
   if (reply.stats.tactical !== null) {
     const { candidateTransitions: _t, providerCalls: _c, refuted: _r, truncated: _x, ...kept } = reply.stats.tactical;
     stats.tactical = kept;

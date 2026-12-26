@@ -31,6 +31,9 @@
 // 0.05) scales the moves-left head by MAX_TURNS too, so it stops steering
 // toward shorter wins once that head bottoms out near 0. Kept as is,
 // identical to the Python encoder.
+//
+// Whatever a plane is made of must also be part of answer_memory.ts's
+// questionKey, by which the engine finds the network's earlier answers.
 
 import { Board, cellIndex, colorOf, typeIndex } from './board.ts';
 import {

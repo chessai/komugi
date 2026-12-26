@@ -17,9 +17,10 @@ import { wrapMlhEvaluator } from './search/mlh.ts';
 import type { MatchState, WdlEval } from './search/state.ts';
 import { WDL } from './search/state.ts';
 
-// Design 2.2: one dynamic-batch model, padded to these buckets only (the
-// WebGPU EP's compiled shapes, section 3). U5's probe warms every one of
-// them; U4 only ever picks among them.
+// Design 2.2: one dynamic-batch model, on WebGPU padded to these buckets only
+// (the EP's compiled shapes, section 3); wasm compiles no shapes and runs just
+// the rows it is given. U5's probe warms every one of them; U4 only ever picks
+// among them.
 export const FAST_MODE_BUCKETS: readonly number[] = [1, 2, 4, 8, 16];
 
 // Smallest bucket that holds `rows` real rows (design 2.3).
@@ -71,15 +72,16 @@ function stagingBuffer(bucket: number, rowSize: number): Float32Array {
 // concatenated contiguously (row r at `[r*rowSize, (r+1)*rowSize)`). Runs
 // at the smallest bucket `>= rows`, padding rows `rows..bucket-1` with row
 // 0's observation (design 2.3: realistic activations, no special-cased
-// zero input). Returns exactly `rows` rows, in input order -- padding
-// outputs are discarded here and never reach the caller (2.3: "they never
-// reach the tree or `tree.evaluations`").
+// zero input), or, with `pad` false, at exactly `rows`. Returns exactly
+// `rows` rows, in input order -- padding outputs are discarded here and never
+// reach the caller (2.3: "they never reach the tree or `tree.evaluations`").
 export async function runOrtBatch(
   session: OrtSession,
   ort: OrtModule,
   obsRows: Float32Array,
   rows: number,
   obsShape: readonly number[],
+  pad = true,
 ): Promise<MlhLeafEval[]> {
   if (rows < 1) throw new RangeError(`runOrtBatch: rows must be >= 1, got ${rows}`);
   const rowSize = obsShape.reduce((a, b) => a * b, 1);
@@ -89,7 +91,8 @@ export async function runOrtBatch(
     );
   }
 
-  const bucket = chooseBucket(rows);
+  const padded = chooseBucket(rows);
+  const bucket = pad ? padded : rows;
   const staged = stagingBuffer(bucket, rowSize);
   staged.set(obsRows.subarray(0, rows * rowSize), 0);
   for (let r = rows; r < bucket; r++) {

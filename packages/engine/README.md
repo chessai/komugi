@@ -335,6 +335,68 @@ updated before. Dropping a never-updated entry changes nothing. Below
 that hold corrections, replies later in that game can differ from the
 Python reference engine, which never drops any.
 
+### Remembered network answers
+
+While the engine thinks, the same positions come up again and again: another
+order of moves leads to the same one, and part of what follows the move just
+played was already looked at in the search before. So the worker keeps the
+network's latest answers, and takes a known one from memory instead of asking
+again. The search stays the same and ends sooner; a search that its time cap
+ends gets more playouts done instead.
+
+- **What is remembered.** Each position the network was asked about, with
+  everything the network sees of it (pieces, hands, side to move, last move,
+  repetition, ply counts) and its legal moves; and of the answer the numbers for
+  those moves, the win, draw and loss estimate and the moves-left estimate.
+- **For how long.** For one game, pondering included. A new game empties the
+  memory, by the rules above, and so does `stop()` with nothing pending. A search
+  under other `rules` or another `planeMapVersion`, or on another model, backend
+  or number of threads, starts with an empty one too. `analyze()` has a memory of
+  its own, emptied along with this one, so an analysis never changes a later
+  move.
+- **How much memory it takes.** At most about 6 MB in the worker, and up to
+  another 6 MB once `analyze()` has been used. Beyond that, the answers that were
+  not used for the longest time go first. What is emptied is freed at once.
+- **How much it saves.** The time a move takes, compared with the engine before
+  it had the memory:
+
+  | | whole game | draft | after it |
+  | --- | --- | --- | --- |
+  | one-thread wasm, `focused` | 0.73 | 0.55 | 0.82 |
+  | wasm on four threads, `focused` | 0.85 | 0.75 | 0.89 |
+  | wasm on four threads, `casual` | 0.84 | 0.72 | 0.89 |
+  | WebGPU (NVIDIA RTX 5070), `focused` | 0.97 | 0.96 | 0.98 |
+  | WebGPU (NVIDIA RTX 5070), `casual` | 0.89 | 0.82 | 0.92 |
+
+  This is from two whole games with the released network, without pondering, in
+  headless Chromium on one computer, beside other work. About 23 to 30% of the
+  answers came from memory. WebGPU gains little because a batch of one position
+  takes nearly as long there as one of eight, so only a batch that is not needed
+  at all saves time.
+- **What the reply says.** `stats.evaluations` still counts every position whose
+  network answer the search used. `stats.remembered` is how many of those came
+  from memory: the network was asked for `evaluations - remembered`. It is absent
+  when the memory was off and on a `forced` reply. On a `pondered` reply both
+  are the ponder search's.
+- **Turning it off.** `answerMemory: false` on a `play()` or `analyze()` request,
+  or on a search message to the worker, leaves the memory out of that search and
+  of the pondering after it. It is meant for tests and comparisons.
+- **With an evaluator of your own.** A host that passes `WorkerEngine` an
+  evaluator with each request must pass the same function every time. Another
+  function counts as another network, so the memory starts empty and nothing is
+  remembered from one request to the next. `defaultBatchEvaluator()` returns a new
+  one at every call: call it once and keep the result. The evaluator must answer
+  from the network's input (`encodeStatesBatch`) alone; if it looks at more, turn
+  the memory off.
+
+On one-thread wasm a reply is the same with the memory and without it. On more
+threads and on WebGPU the last digits of a network's answer can depend on the
+batch the position was in, and a remembered answer may come from another batch
+than the search would have sent, so now and then another move may be played, as
+between any two searches whose batches differ. On four threads that happened in
+1 of 585 positions. In the two games above the move was the same in all of 190
+positions on each backend.
+
 ## Analysis, stop, and progress
 
 For an opted-in play (`stoppable: true`, a `topN`, or a `progressEvery*`
@@ -436,6 +498,10 @@ spreading the same thinking time across them. `setPonder()` resolves with
 the worker's own `{ enabled, k, hidden, discharging }` once a worker is
 ready to apply it, or `null` if none is (the setting is still stored, and
 applied to the next worker the client starts).
+
+If the opponent plays the predicted reply before the ponder search has ended, the
+engine starts a search of its own, but finds what the ponder search has asked the
+network so far in memory (see "Remembered network answers").
 
 Pondering also pauses itself while the page is hidden or the battery is
 discharging; relay that from the page with `setPonder()`'s `hidden`/
