@@ -25,21 +25,24 @@ a game. Upgrade the page and the worker together, as always.
   memory instead of asking again. The search is the same, so replies come sooner; a search that its time cap ends gets
   more playouts done instead. A host need not do anything. See "Remembered network answers" in the README.
   - In two whole games each, in Node, at 400 playouts without pondering, a move took 0.55 and 0.65 of the time on
-    one-thread WebAssembly, and 0.78 and 0.82 on four threads. Most is saved in the draft. On WebGPU, which runs batches
-    of fixed sizes, it will save less; the time was not measured there.
+    one-thread WebAssembly, and 0.81 and 0.85 on four threads. Together with the batches that are no longer padded, below,
+    that is 0.78 and 0.82 on four threads; on one thread there is nothing to pad. Most is saved in the draft. On WebGPU,
+    which runs batches of fixed sizes, the memory will save less; the time was not measured there.
   - On one-thread WebAssembly a reply is the same with the memory and without it. On more threads and on WebGPU the last
     digits of an answer can depend on its batch, so now and then another move may be played, as between any two searches
     whose batches differ. On four threads that happened in 1 of 585 positions.
   - What a ponder search has asked before the opponent moves is not lost when the engine must start a search of its own.
   - It takes at most about 6 MB in the worker, and is emptied with a new game and with another model, backend, number of
-    threads, `rules` or `planeMapVersion`.
+    threads, `rules` or `planeMapVersion`. `analyze()` has a memory of its own, so an analysis never changes a later move;
+    that takes up to another 6 MB once it has been used.
   - New and optional: `stats.remembered`, how many of `stats.evaluations` came from memory. `stats.evaluations` means
     what it did, the positions whose network answer the search used, so it no longer equals the positions the network
     was asked for.
   - `answerMemory: false` on a `play()`, an `analyze()` or a search message leaves the memory out, for tests and
-    comparisons. An evaluator of a host's own must answer from the network's input (`encodeStatesBatch`) alone; with one
-    that looks at more, send `answerMemory: false`.
-  - An evaluator is now also handed the legal moves of each position, as a second argument it may ignore.
+    comparisons.
+  - A host that passes `WorkerEngine` an evaluator with each request must pass the same function every time, or nothing is
+    remembered from one request to the next; `defaultBatchEvaluator()` returns a new one at every call. The evaluator must
+    answer from the network's input (`encodeStatesBatch`) alone; with one that looks at more, send `answerMemory: false`.
 - **Batches on WebAssembly.** They now hold just the positions the search asks about. Before, a batch of three was padded
   to four, as on WebGPU, which cost as much time as a fourth position. This alone changes no reply: there an answer is the
   same, to the last digit, in a batch of any size from two up.

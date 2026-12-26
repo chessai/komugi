@@ -348,19 +348,23 @@ ends gets more playouts done instead.
   everything the network sees of it (pieces, hands, side to move, last move,
   repetition, ply counts) and its legal moves; and of the answer the numbers for
   those moves, the win, draw and loss estimate and the moves-left estimate.
-- **For how long.** For one game, pondering and `analyze()` included. A new game
-  empties the memory, by the rules above, and so does `stop()` with nothing
-  pending. A search under other `rules` or another `planeMapVersion`, or on
-  another model, backend or number of threads, starts with an empty one too.
-- **How much memory it takes.** At most about 6 MB in the worker. Beyond that,
-  the answers that were not used for the longest time go first.
-- **How much it saves.** In two whole games each, in Node, at `focused`'s 400
-  playouts without pondering, a move took 0.55 and 0.65 of the time on one-thread
-  wasm, and 0.78 and 0.82 on four threads. Most is saved in the draft: there it
-  took 0.4 to 0.5 on one thread and 0.6 to 0.7 on four. Batches save less, because
-  the positions left of a batch cost more each than a full batch's do. On WebGPU,
-  which runs batches of fixed sizes, the saving will be smaller: in one game,
-  counted and not timed, 0.81 of the positions were left to run.
+- **For how long.** For one game, pondering included. A new game empties the
+  memory, by the rules above, and so does `stop()` with nothing pending. A search
+  under other `rules` or another `planeMapVersion`, or on another model, backend
+  or number of threads, starts with an empty one too. `analyze()` has a memory of
+  its own, emptied along with this one, so an analysis never changes a later
+  move.
+- **How much memory it takes.** At most about 6 MB in the worker, and up to
+  another 6 MB once `analyze()` has been used. Beyond that, the answers that were
+  not used for the longest time go first. What is emptied is freed at once.
+- **How much it saves.** Measured in two whole games each, in Node, at
+  `focused`'s 400 playouts without pondering. On one-thread wasm, which asks about
+  one position at a time, a move took 0.55 and 0.65 of the time it takes without
+  the memory; in the draft 0.46 and 0.41. On four threads, in batches of four, it
+  took 0.81 and 0.85; in the draft 0.59 and 0.81. Batches save less, because the
+  positions left of a batch cost more each than a full batch's do. On WebGPU,
+  which runs batches of fixed sizes, the saving will be smaller still: in one
+  game, counted and not timed, 0.81 of the positions were left to run.
 - **What the reply says.** `stats.evaluations` still counts every position whose
   network answer the search used. `stats.remembered` is how many of those came
   from memory: the network was asked for `evaluations - remembered`. It is absent
@@ -368,9 +372,14 @@ ends gets more playouts done instead.
   are the ponder search's.
 - **Turning it off.** `answerMemory: false` on a `play()` or `analyze()` request,
   or on a search message to the worker, leaves the memory out of that search and
-  of the pondering after it. It is meant for tests and comparisons, and for a
-  host whose own evaluator answers from more than the network's input
-  (`encodeStatesBatch`).
+  of the pondering after it. It is meant for tests and comparisons.
+- **With an evaluator of your own.** A host that passes `WorkerEngine` an
+  evaluator with each request must pass the same function every time. Another
+  function counts as another network, so the memory starts empty and nothing is
+  remembered from one request to the next. `defaultBatchEvaluator()` returns a new
+  one at every call: call it once and keep the result. The evaluator must answer
+  from the network's input (`encodeStatesBatch`) alone; if it looks at more, turn
+  the memory off.
 
 On one-thread wasm a reply is the same with the memory and without it. On more
 threads and on WebGPU the last digits of a network's answer can depend on the
