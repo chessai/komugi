@@ -4,7 +4,8 @@
 
 The mate check is now on by default on multi-threaded WebAssembly too, at every strength level, `casual` included. With
 WebGPU and one-thread WebAssembly, on since 0.4.0, that is every backend. What a host must do, the limits and the cost
-are the same as in 0.4.0, below. Upgrade the page and the worker together, as always.
+are the same as in 0.4.0, below. The engine also replies sooner: it no longer asks the network the same question twice in
+a game. Upgrade the page and the worker together, as always.
 
 - **When it is on.** `IN_TREE_MATE_BACKENDS.wasmMt` is now `true`, so `inTreeMate: 'auto'`, which `resolveLevel()`
   returns and a `level` request implies, turns the check on there. A search that fails on WebGPU and is retried on
@@ -20,6 +21,28 @@ are the same as in 0.4.0, below. Upgrade the page and the worker together, as al
     sides, so the gain in a normal game was not measured and may be smaller. The match stopped when a sequential test
     accepted a gain, which tends to overstate its size.
   - `casual`, `sharp` and `awakened` use the check on this backend too, but nothing was measured for them.
+- **Remembered network answers.** Within a game the worker keeps the network's latest answers, and takes a known one from
+  memory instead of asking again. The search is the same, so replies come sooner; a search that its time cap ends gets
+  more playouts done instead. A host need not do anything. See "Remembered network answers" in the README.
+  - In two whole games each, in Node, at 400 playouts without pondering, a move took 0.55 and 0.65 of the time on
+    one-thread WebAssembly, and 0.78 and 0.82 on four threads. Most is saved in the draft. On WebGPU, which runs batches
+    of fixed sizes, it will save less; the time was not measured there.
+  - On one-thread WebAssembly a reply is the same with the memory and without it. On more threads and on WebGPU the last
+    digits of an answer can depend on its batch, so now and then another move may be played, as between any two searches
+    whose batches differ. On four threads that happened in 1 of 585 positions.
+  - What a ponder search has asked before the opponent moves is not lost when the engine must start a search of its own.
+  - It takes at most about 6 MB in the worker, and is emptied with a new game and with another model, backend, number of
+    threads, `rules` or `planeMapVersion`.
+  - New and optional: `stats.remembered`, how many of `stats.evaluations` came from memory. `stats.evaluations` means
+    what it did, the positions whose network answer the search used, so it no longer equals the positions the network
+    was asked for.
+  - `answerMemory: false` on a `play()`, an `analyze()` or a search message leaves the memory out, for tests and
+    comparisons. An evaluator of a host's own must answer from the network's input (`encodeStatesBatch`) alone; with one
+    that looks at more, send `answerMemory: false`.
+  - An evaluator is now also handed the legal moves of each position, as a second argument it may ignore.
+- **Batches on WebAssembly.** They now hold just the positions the search asks about. Before, a batch of three was padded
+  to four, as on WebGPU, which cost as much time as a fourth position. This alone changes no reply: there an answer is the
+  same, to the last digit, in a batch of any size from two up.
 - **Software WebGPU adapters.** One is refused again on current Chromium, which has moved the flag that marks it from the
   adapter to `adapter.info`. A browser whose only WebGPU adapter is a software one now starts on WebAssembly, as
   intended. Before, the engine first tried that adapter, which could cost about 10 s, and used it if it measured faster.
