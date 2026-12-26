@@ -296,8 +296,11 @@ export function makeOrtBackend(opts: {
     sessionFactory.setNumThreads(threads);
     const { mod, session } = await getBuilt(backend);
     const rowSize = rowSizeOf(opts.obsShape);
+    // A padding row costs wasm as much as a real one, and the memory of the
+    // network's answers (answer_memory.ts) leaves batches of every size.
+    const pad = backend === 'webgpu';
     return (states): Promise<MlhLeafEval[]> =>
-      runOrtBatch(session, mod, encodeStatesBatch(states, rowSize), states.length, opts.obsShape);
+      runOrtBatch(session, mod, encodeStatesBatch(states, rowSize), states.length, opts.obsShape, pad);
   }
 
   return { sessionFactory, createBatchBackend };
