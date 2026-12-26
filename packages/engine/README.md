@@ -338,7 +338,7 @@ Python reference engine, which never drops any.
 ### Remembered network answers
 
 While the engine thinks, the same positions come up again and again: another
-order of moves leads to the same one, and much of what follows the move just
+order of moves leads to the same one, and part of what follows the move just
 played was already looked at in the search before. So the worker keeps the
 network's latest answers, and takes a known one from memory instead of asking
 again. The search stays the same and ends sooner; a search that its time cap
@@ -357,14 +357,22 @@ ends gets more playouts done instead.
 - **How much memory it takes.** At most about 6 MB in the worker, and up to
   another 6 MB once `analyze()` has been used. Beyond that, the answers that were
   not used for the longest time go first. What is emptied is freed at once.
-- **How much it saves.** Measured in two whole games each, in Node, at
-  `focused`'s 400 playouts without pondering. On one-thread wasm, which asks about
-  one position at a time, a move took 0.55 and 0.65 of the time it takes without
-  the memory; in the draft 0.46 and 0.41. On four threads, in batches of four, it
-  took 0.81 and 0.85; in the draft 0.59 and 0.81. Batches save less, because the
-  positions left of a batch cost more each than a full batch's do. On WebGPU,
-  which runs batches of fixed sizes, the saving will be smaller still: in one
-  game, counted and not timed, 0.81 of the positions were left to run.
+- **How much it saves.** The time a move takes, compared with the engine before
+  it had the memory:
+
+  | | whole game | draft | after it |
+  | --- | --- | --- | --- |
+  | one-thread wasm, `focused` | 0.73 | 0.55 | 0.82 |
+  | wasm on four threads, `focused` | 0.85 | 0.75 | 0.89 |
+  | wasm on four threads, `casual` | 0.84 | 0.72 | 0.89 |
+  | WebGPU (NVIDIA RTX 5070), `focused` | 0.97 | 0.96 | 0.98 |
+  | WebGPU (NVIDIA RTX 5070), `casual` | 0.89 | 0.82 | 0.92 |
+
+  This is from two whole games with the released network, without pondering, in
+  headless Chromium on one computer, beside other work. About 23 to 30% of the
+  answers came from memory. WebGPU gains little because a batch of one position
+  takes nearly as long there as one of eight, so only a batch that is not needed
+  at all saves time.
 - **What the reply says.** `stats.evaluations` still counts every position whose
   network answer the search used. `stats.remembered` is how many of those came
   from memory: the network was asked for `evaluations - remembered`. It is absent
@@ -386,7 +394,8 @@ threads and on WebGPU the last digits of a network's answer can depend on the
 batch the position was in, and a remembered answer may come from another batch
 than the search would have sent, so now and then another move may be played, as
 between any two searches whose batches differ. On four threads that happened in
-1 of 585 positions.
+1 of 585 positions. In the two games above the move was the same in all of 190
+positions on each backend.
 
 ## Analysis, stop, and progress
 

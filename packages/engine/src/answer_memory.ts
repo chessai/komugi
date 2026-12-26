@@ -1,6 +1,6 @@
 // What the network answered lately, so that a search does not ask it the same
 // question twice. A game asks many questions again: other move orders lead to
-// the same position within a search, and most of the tree below the move that
+// the same position within a search, and part of the tree below the move that
 // was played was already looked at in the search before.
 //
 // It wraps the evaluator of one search below the moves-left term (search/mlh.ts
