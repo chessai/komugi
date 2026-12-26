@@ -64,7 +64,8 @@ export interface GoldenRecord {
 
 export function zeroMs(reply: WorkerReply): WorkerReply {
   if ('err' in reply) return reply;
-  return { ...reply, stats: { ...reply.stats, ms: 0 } };
+  const { remembered: _remembered, ...stats } = reply.stats; // newer than the goldens
+  return { ...reply, stats: { ...stats, ms: 0 } };
 }
 
 function fakeBatchEvaluator(): MlhBatchEvaluator {

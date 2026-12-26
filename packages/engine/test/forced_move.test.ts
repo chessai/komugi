@@ -67,6 +67,7 @@ test('(a) a width-1 root replies forced, evaluations 0, playouts 0, nodes 0, 0 b
   assert.equal(reply.stats.evaluations, 0);
   assert.equal(reply.stats.playouts, 0);
   assert.equal(reply.stats.nodes, 0);
+  assert.ok(!('remembered' in reply.stats), 'no search, so nothing was looked up in memory');
   assert.equal(calls(), 0);
 });
 

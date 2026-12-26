@@ -398,7 +398,9 @@ test('#5 ponderNow: refused once a search`s stop target is open, before it reach
 
 // ---- 3. a new ponder session waits for the one it replaces ------------------
 
-const K2_REQUEST = baseRequest(1, { sims: 32 });
+// Without the memory of the network's answers, for the tests below count
+// evaluator calls: what a stopped session asked would not be asked again.
+const K2_REQUEST = baseRequest(1, { sims: 32, answerMemory: false });
 
 // Pondering with k 2: releases the reply's session until its first
 // prediction is cached and the second prediction's first batch is held.

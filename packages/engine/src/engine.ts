@@ -21,6 +21,8 @@
 // no evaluator installed.
 
 import { decodeAction } from './actions.ts';
+import { AnswerMemory } from './answer_memory.ts';
+import type { AnswerTally } from './answer_memory.ts';
 import { BackendError, wrapMlhBatch } from './batch_evaluator.ts';
 import type { MlhBatchEvaluator } from './batch_evaluator.ts';
 import { ThreadsTimeoutError, probeBackend } from './backend.ts';
@@ -73,7 +75,7 @@ import type { MatchResult, SearchConfig, SearchOptions, SearchPhases } from './s
 import { MatchGameState } from './search/state.ts';
 import type { MatchState, WdlEval } from './search/state.ts';
 import { MatchTree } from './search/tree.ts';
-import type { MaybeAsyncWdlEvaluator, MatchConfig as TreeConfig } from './search/tree.ts';
+import type { BatchWdlEvaluator, MaybeAsyncWdlEvaluator, MatchConfig as TreeConfig } from './search/tree.ts';
 import { PRODUCTION_IDENTITY } from './protocol.ts';
 import type { HistoryStamp } from './root.ts';
 import type {
@@ -308,6 +310,9 @@ interface PreparedSearch {
   // KOM-1105/KOM-1203: the effective, resolved `RulesConfig` this search ran
   // under (`toRulesConfig(request.rules)`), already validated by `buildRoot`.
   config: RulesConfig;
+  // This search's count of remembered answers, null when it ran without the
+  // memory.
+  answers: AnswerTally | null;
 }
 
 // Fast-mode U6a: everything `prepare()` hands back, plus the batch size
@@ -542,6 +547,7 @@ interface PonderContext {
   inTreeMate: InTreeMateOptions | null;
   mlhConfig: MlhConfig;
   maxMs: number | null;
+  answers: AnswerTally | null;
 }
 
 // Everything `maybeStartPonder` needs to kick off a ponder session, from
@@ -574,6 +580,8 @@ interface PonderStartCtx {
   inTreeMate: InTreeMateOptions | null;
   mlhConfig: MlhConfig;
   maxMs: number | null;
+  // The request's `answerMemory !== false`, which the pondering follows.
+  answerMemory: boolean;
   // KOM-1195 design section 6 (re-review N2): `= target.stoppable` at the
   // search that started this ponder session. True makes `runPonderSession`
   // ponder on the chunked loop (the no-deadline form of the composed
@@ -676,6 +684,13 @@ export class WorkerEngine {
   private modelSha256: string | null;
   private clock: () => number;
   private _tree: MatchTree | null = null;
+  // The network's latest answers in this game. Every search asks through it
+  // unless its request says `answerMemory: false`, a ponder search too, except
+  // an analysis: it has one of its own, made by the first one that needs it, for
+  // it must not change later play, and in a batch the last digits of an answer
+  // can depend on the other rows.
+  private readonly _answerMemory = new AnswerMemory();
+  private _analysisMemory: AnswerMemory | null = null;
   // Fast-mode U6a (design 6.3 M-4): a promise-chain queue so a second
   // `handleFast` call never starts a search on the one `MatchTree` while an
   // earlier one is still running -- each call's work is chained onto the
@@ -1203,12 +1218,15 @@ export class WorkerEngine {
     this.dropGameState();
   }
 
-  // What a new game drops: the bias table and the ponder state built from it
-  // (the running session, the cache, the standing snapshot).
+  // What a new game drops: the bias table, the ponder state built from it
+  // (the running session, the cache, the standing snapshot) and the network's
+  // remembered answers.
   private dropGameState(): void {
     this.abortPonder();
     this._ponderCache.clear();
     this._lastStanding = null;
+    this._answerMemory.forget();
+    this._analysisMemory?.forget();
     if (this._tree !== null) this._tree.bias.clear();
   }
 
@@ -1217,6 +1235,23 @@ export class WorkerEngine {
   private dropAbandonedGame(): void {
     this.dropGameState();
     this._lastGame = null;
+  }
+
+  // What the answers a search gets depend on besides the question, for
+  // `AnswerMemory`: when any of it differs from the search before, the memory
+  // starts empty. The rules and the plane map are here although a question
+  // that they change has another key: what was asked under the old ones will
+  // not be asked again.
+  private answerSource(evaluator: unknown, config: RulesConfig, planeMapVersion: PlaneMapVersion): unknown[] {
+    return [
+      evaluator,
+      this._backend,
+      this._threads,
+      this._initModelSha256,
+      this.modelSha256,
+      rulesConfigKey(config),
+      planeMapVersion,
+    ];
   }
 
   // Installs the wrapped single-leaf evaluator -- everything `answer()` used
@@ -1254,8 +1289,14 @@ export class WorkerEngine {
     // Between searches: the search below clears the nodes before writing.
     this._tree?.bias.evictToCap(BIAS_TABLE_CAP);
 
+    const answers: AnswerTally | null = request.answerMemory === false ? null : { remembered: 0 };
     const mlhCtx = new MlhContext();
-    const evaluator = wrap(this.leafEvaluator, mlhConfig, mlhCtx);
+    let evaluator = wrap(this.leafEvaluator, mlhConfig, mlhCtx);
+    if (answers !== null) {
+      const source = this.answerSource(this.leafEvaluator, config, state.planeMapVersion);
+      const ask = this._answerMemory.forSearchByLeaf(this.leafEvaluator, source, answers);
+      evaluator = (s, legal) => wrap(() => ask(s, legal), mlhConfig, mlhCtx)(s, legal);
+    }
     // search() / searchAsync() clear the nodes themselves (search.ts's
     // tree.clear()); the bias table survives, as it does in the Python
     // server's retained tree.
@@ -1292,6 +1333,7 @@ export class WorkerEngine {
       started,
       timing: clock === null ? null : { clock, t0, prepareMs: clock() - t0 },
       config,
+      answers,
     };
   }
 
@@ -1336,6 +1378,29 @@ export class WorkerEngine {
       const message = error instanceof Error ? error.message : String(error);
       return { id: request.id, err: message };
     }
+  }
+
+  // The evaluators of one batched search, a ponder search included: `inner`,
+  // behind a memory of its answers unless `answers` is null, under one fresh
+  // MlhContext. The tree's legal moves go to the memory and no further.
+  private searchEvaluators(
+    inner: MlhBatchEvaluator,
+    config: RulesConfig,
+    planeMapVersion: PlaneMapVersion,
+    mlhConfig: MlhConfig,
+    answers: AnswerTally | null,
+    analysis: boolean,
+  ): { rootEvaluator: MaybeAsyncWdlEvaluator; wrappedBatch: BatchWdlEvaluator } {
+    const mlhCtx = new MlhContext();
+    let wrappedBatch: BatchWdlEvaluator = wrapMlhBatch(inner, mlhConfig, mlhCtx);
+    if (answers !== null) {
+      const memory = analysis ? (this._analysisMemory ??= new AnswerMemory()) : this._answerMemory;
+      const ask = memory.forSearch(inner, this.answerSource(inner, config, planeMapVersion), answers);
+      wrappedBatch = (states, legal) => wrapMlhBatch(() => ask(states, legal), mlhConfig, mlhCtx)(states);
+    }
+    const rootEvaluator: MaybeAsyncWdlEvaluator = (s, legal) =>
+      Promise.resolve(wrappedBatch([s], [legal])).then((rows) => rows[0]!);
+    return { rootEvaluator, wrappedBatch };
   }
 
   // Fast-mode U6a: like `prepare()`, but installs ONE shared `MlhContext` as
@@ -1398,10 +1463,15 @@ export class WorkerEngine {
             return false;
           };
 
-    const mlhCtx = new MlhContext();
-    const wrappedBatch = wrapMlhBatch(batchEvaluator, mlhConfig, mlhCtx);
-    const rootEvaluator: MaybeAsyncWdlEvaluator = (s: MatchState) =>
-      Promise.resolve(wrappedBatch([s])).then((rows) => rows[0]!);
+    const answers: AnswerTally | null = request.answerMemory === false ? null : { remembered: 0 };
+    const { rootEvaluator, wrappedBatch } = this.searchEvaluators(
+      batchEvaluator,
+      config,
+      state.planeMapVersion,
+      mlhConfig,
+      answers,
+      target.analysis,
+    );
 
     if (this._tree === null) {
       this._tree = new MatchTree(treeConfig, rootEvaluator, wrappedBatch);
@@ -1448,6 +1518,7 @@ export class WorkerEngine {
       started,
       timing: clock === null ? null : { clock, t0, prepareMs: clock() - t0 },
       config,
+      answers,
       batch,
       opted: target.stoppable,
       stopState,
@@ -1902,6 +1973,7 @@ export class WorkerEngine {
           inTreeMate: prepared.searchOpts.inTreeMate ?? null,
           mlhConfig: prepared.mlhConfig,
           maxMs: request.maxMs ?? null,
+          answerMemory: prepared.answers !== null,
           chunked: target.stoppable,
         });
       }
@@ -2186,6 +2258,7 @@ export class WorkerEngine {
         maxMs: ctx.maxMs,
         mainTableEpoch: sessionKey.mainTableEpoch,
         chunked: ctx.chunked,
+        answerMemory: ctx.answerMemory,
       });
       return { game, history, key };
     });
@@ -2214,10 +2287,15 @@ export class WorkerEngine {
         planeMapVersion: ctx.planeMapVersion,
       });
 
-      const mlhCtx = new MlhContext();
-      const wrappedBatch = wrapMlhBatch(ctx.batchEvaluator, ctx.mlhConfig, mlhCtx);
-      const rootEvaluator: MaybeAsyncWdlEvaluator = (s: MatchState) =>
-        Promise.resolve(wrappedBatch([s])).then((rows) => rows[0]!);
+      const answers: AnswerTally | null = ctx.answerMemory ? { remembered: 0 } : null;
+      const { rootEvaluator, wrappedBatch } = this.searchEvaluators(
+        ctx.batchEvaluator,
+        ctx.rules,
+        ctx.planeMapVersion,
+        ctx.mlhConfig,
+        answers,
+        false,
+      );
       const scratchConfig: SearchConfig = { ...ctx.tree.config, playouts: ctx.sims };
       const scratchTree = new MatchTree(scratchConfig, rootEvaluator, wrappedBatch);
       // 5.2: "a copy of the main table taken when pondering starts" -- the
@@ -2284,6 +2362,7 @@ export class WorkerEngine {
           inTreeMate: ctx.inTreeMate,
           mlhConfig: ctx.mlhConfig,
           maxMs: ctx.maxMs,
+          answers,
         },
       });
     }
@@ -2332,6 +2411,7 @@ export class WorkerEngine {
       maxMs,
       mainTableEpoch,
       chunked: target.stoppable,
+      answerMemory: request.answerMemory !== false,
     });
     return this._ponderCache.get(key);
   }
@@ -2377,6 +2457,7 @@ export class WorkerEngine {
       started: Date.now(),
       timing: null,
       config: entry.context.rules,
+      answers: entry.context.answers,
     };
     const predictedReply = this.predictReply(entry.tree, entry.context.game, entry.result.action);
     const reply = this.finish(request, prepared, entry.result, null, null, predictedReply);
@@ -2402,6 +2483,7 @@ export class WorkerEngine {
         inTreeMate: entry.context.inTreeMate,
         mlhConfig: entry.context.mlhConfig,
         maxMs: entry.context.maxMs,
+        answerMemory: entry.context.answers !== null,
         chunked: target.stoppable,
       });
     }
@@ -2513,6 +2595,13 @@ export class WorkerEngine {
     return this._ponderCache.size;
   }
 
+  // Test/diagnostic only: how many of the network's answers are remembered for
+  // play and for analyses (null before the first one), and what they weigh.
+  get answerMemoryUse(): { answers: number; bytes: number; analysis: { answers: number; bytes: number } | null } {
+    const use = ({ size, bytes }: AnswerMemory): { answers: number; bytes: number } => ({ answers: size, bytes });
+    return { ...use(this._answerMemory), analysis: this._analysisMemory === null ? null : use(this._analysisMemory) };
+  }
+
   // Test/diagnostic only (KOM-1195 design section 3 AC2(d)): every
   // `StopTarget` released on every path, so this returns to 0 once no fast
   // search is in flight.
@@ -2597,6 +2686,7 @@ export class WorkerEngine {
       deadlineHit: result.deadlineHit,
     };
     if (extra.forced === true) stats.forced = true;
+    if ('tree' in built && built.answers !== null) stats.remembered = built.answers.remembered;
     // KOM-1471: present exactly when a run existed in this reply's search.
     if (result.inTreeMate !== undefined) stats.inTreeMate = result.inTreeMate;
     if (this._backend !== null) stats.backend = this._backend;

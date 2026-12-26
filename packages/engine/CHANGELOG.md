@@ -4,7 +4,8 @@
 
 The mate check is now on by default on multi-threaded WebAssembly too, at every strength level, `casual` included. With
 WebGPU and one-thread WebAssembly, on since 0.4.0, that is every backend. What a host must do, the limits and the cost
-are the same as in 0.4.0, below. Upgrade the page and the worker together, as always.
+are the same as in 0.4.0, below. The engine also replies sooner, mostly on WebAssembly, because it remembers the
+network's latest answers within a game. Upgrade the page and the worker together, as always.
 
 - **When it is on.** `IN_TREE_MATE_BACKENDS.wasmMt` is now `true`, so `inTreeMate: 'auto'`, which `resolveLevel()`
   returns and a `level` request implies, turns the check on there. A search that fails on WebGPU and is retried on
@@ -20,6 +21,35 @@ are the same as in 0.4.0, below. Upgrade the page and the worker together, as al
     sides, so the gain in a normal game was not measured and may be smaller. The match stopped when a sequential test
     accepted a gain, which tends to overstate its size.
   - `casual`, `sharp` and `awakened` use the check on this backend too, but nothing was measured for them.
+- **Remembered network answers.** Within a game the worker keeps the network's latest answers, and takes a known one from
+  memory instead of asking again. The search is the same, so replies come sooner; a search that its time cap ends gets
+  more playouts done instead. A host need not do anything. See "Remembered network answers" in the README.
+  - A move at `focused` took 0.73 of the time it took before on one-thread WebAssembly, 0.85 on four threads and 0.97 on
+    WebGPU; at `casual` 0.84 on four threads and 0.89 on WebGPU. The draft gains most: on one thread it took 0.55. This
+    is from two whole games with the released network, without pondering, in headless Chromium on one computer (WebGPU on
+    an NVIDIA RTX 5070), beside other work. About 23 to 30% of the answers came from memory.
+  - WebGPU gains little because a batch of one position takes nearly as long there as one of eight, so only a batch that
+    is not needed at all saves time.
+  - On one-thread WebAssembly a reply is the same with the memory and without it. On more threads and on WebGPU the last
+    digits of an answer can depend on its batch, so now and then another move may be played, as between any two searches
+    whose batches differ. On four threads that happened in 1 of 585 positions. In the two games above the move
+    was the same in all of 190 positions on each backend.
+  - What a ponder search has asked before the opponent moves is not lost when the engine must start a search of its own.
+  - It takes at most about 6 MB in the worker, and is emptied with a new game and with another model, backend, number of
+    threads, `rules` or `planeMapVersion`. `analyze()` has a memory of its own, so an analysis never changes a later move;
+    that takes up to another 6 MB once it has been used.
+  - New and optional: `stats.remembered`, how many of `stats.evaluations` came from memory. `stats.evaluations` means
+    what it did, the positions whose network answer the search used, so it no longer equals the positions the network
+    was asked for.
+  - `answerMemory: false` on a `play()`, an `analyze()` or a search message leaves the memory out, for tests and
+    comparisons.
+  - A host that passes `WorkerEngine` an evaluator with each request must pass the same function every time, or nothing is
+    remembered from one request to the next; `defaultBatchEvaluator()` returns a new one at every call. The evaluator must
+    answer from the network's input (`encodeStatesBatch`) alone; with one that looks at more, send `answerMemory: false`.
+- **Batches on WebAssembly.** They now hold just the positions the search asks about. Before, a batch of three was padded
+  to four, as it still is on WebGPU. By itself this saves nothing, for such batches were rare; it matters because the
+  remembered answers leave batches of any size. It changes no reply: an answer there is the same, to the last digit, in
+  a batch of any size from two up.
 - **Software WebGPU adapters.** One is refused again on current Chromium, which has moved the flag that marks it from the
   adapter to `adapter.info`. A browser whose only WebGPU adapter is a software one now starts on WebAssembly, as
   intended. Before, the engine first tried that adapter, which could cost about 10 s, and used it if it measured faster.

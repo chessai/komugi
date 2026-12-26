@@ -88,6 +88,12 @@ function probe(engine: () => WorkerEngine): Probe {
   };
 }
 
+// A request that asks the evaluator for its root, so that a probe sees it: in
+// a game that goes on, the engine may remember the answer.
+function asking<T>(req: T): T & { answerMemory: false } {
+  return { ...req, answerMemory: false };
+}
+
 function fakeBatchEvaluator(): MlhBatchEvaluator {
   const leaf = makeFakeMlhEvaluator(ACTION_SIZE);
   return (states) => states.map((state) => leaf(state));
@@ -235,7 +241,7 @@ test('the prefix check compares canonical SAN, whatever spelling each request us
     const next = [...h, opponentSan(h)];
     next.push(opponentSan(next));
     p.arm();
-    const reply = expectOk(await engine.handleFast({ ...request('next', next), history: second(next) }, p.evaluator));
+    const reply = expectOk(await engine.handleFast(asking({ ...request('next', next), history: second(next) }), p.evaluator));
     assert.equal(reply.stamp, 'present', `${name}: precondition: the second spelling replays`);
     if (!isDeepStrictEqual(p.seen(), before)) reset.push(`${name}: started from ${p.seen().length} of ${before.length}`);
   }
@@ -250,13 +256,13 @@ test('a continuing game (history extends the previous request) keeps its table',
   assert.ok(before.length > 0);
 
   p.arm();
-  expectOk(await engine.handleFast(request('next', h), p.evaluator));
+  expectOk(await engine.handleFast(asking(request('next', h)), p.evaluator));
   assert.deepEqual(p.seen(), before, 'the continuing request searched from the same table');
 
   // A repeat of the same request (equal history) continues too.
   const after = biasPlain(engine);
   p.arm();
-  expectOk(await engine.handleFast(request('again', h), p.evaluator));
+  expectOk(await engine.handleFast(asking(request('again', h)), p.evaluator));
   assert.deepEqual(p.seen(), after, 'an equal history is a continuation');
 });
 
@@ -295,12 +301,12 @@ test('requests with no history array keep the table (0.1.2 behaviour) and do not
   const before = biasPlain(engine);
 
   p.arm();
-  expectOk(await engine.handleFast({ id: 'fen-only', fen: fenOf([]), sims: SIMS, batch: BATCH }, p.evaluator));
+  expectOk(await engine.handleFast(asking({ id: 'fen-only', fen: fenOf([]), sims: SIMS, batch: BATCH }), p.evaluator));
   assert.deepEqual(p.seen(), before, 'a FEN-only request searched from the carried table');
 
   const afterFenOnly = biasPlain(engine);
   p.arm();
-  expectOk(await engine.handleFast(request('next', h), p.evaluator));
+  expectOk(await engine.handleFast(asking(request('next', h)), p.evaluator));
   assert.deepEqual(p.seen(), afterFenOnly, 'the game continued after a FEN-only request');
 });
 
@@ -324,7 +330,7 @@ test('a request that fails validation is not recorded as the history the next re
     const bad = await engine.handleFast(spoil(request('bad', ahead)), p.evaluator);
     assert.ok('err' in bad, `${name}: precondition: the request fails (${JSON.stringify(bad)})`);
     p.arm();
-    expectOk(await engine.handleFast(request('next', h), p.evaluator));
+    expectOk(await engine.handleFast(asking(request('next', h)), p.evaluator));
     if (!isDeepStrictEqual(p.seen(), before)) reset.push(name);
   }
   assert.deepEqual(reset, [], 'variants after which the game did not continue');
@@ -392,7 +398,7 @@ test('an analysis neither triggers a reset nor becomes the history a later reque
     batch: BATCH,
   };
   p.arm();
-  expectOk(await engine.handleFast(analysis, p.evaluator));
+  expectOk(await engine.handleFast(asking(analysis), p.evaluator));
   assert.deepEqual(p.seen(), before, 'the analysis searched from the carried table');
   assert.deepEqual(biasPlain(engine), before, 'the analysis restored the table');
 
@@ -408,7 +414,7 @@ test('an analysis neither triggers a reset nor becomes the history a later reque
     ),
   );
   p.arm();
-  expectOk(await engine.handleFast(request('next', h), p.evaluator));
+  expectOk(await engine.handleFast(asking(request('next', h)), p.evaluator));
   assert.deepEqual(p.seen(), before, 'the real request after the analyses continued the game');
 });
 

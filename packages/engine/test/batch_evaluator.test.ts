@@ -17,10 +17,14 @@ import {
   wrapMlhBatch,
   type MlhBatchEvaluator,
 } from '../src/batch_evaluator.ts';
-import { softmax3f32 } from '../src/ort_core.ts';
+import { ADVANCED_POSITION } from '../src/constants.ts';
+import { boardFromFen } from '../src/fen.ts';
+import { Game } from '../src/game.ts';
+import { makeOrtBackend, softmax3f32 } from '../src/ort_core.ts';
 import type { OrtModule, OrtSession } from '../src/ort_core.ts';
+import { RepetitionRule } from '../src/repetition.ts';
 import { MlhContext, wrapMlhEvaluator, type MlhConfig, type MlhLeafEval } from '../src/search/mlh.ts';
-import { WDL } from '../src/search/state.ts';
+import { MatchGameState, WDL } from '../src/search/state.ts';
 import type { MatchState, WdlEval } from '../src/search/state.ts';
 
 const NUM_ACTIONS = 2;
@@ -132,6 +136,34 @@ test('runOrtBatch: bucket 4 for 3 rows, row 0 repeated in the pad slot, padding 
     assert.deepEqual(Array.from(result[r].wdl), Array.from(expectedWdl), `row ${r} wdl`);
     assert.equal(result[r].movesLeft, Math.fround(s / 10), `row ${r} movesLeft`);
   }
+});
+
+test('makeOrtBackend pads a batch on WebGPU, and runs just its rows on wasm', async () => {
+  const rowSize = 128 * 81;
+  const calls: RecordedCall[] = [];
+  const ort: OrtModule = {
+    ...makeFakeOrt(),
+    InferenceSession: { create: async (): Promise<OrtSession> => makeFakeSession(rowSize, calls) },
+  };
+  const assets = { mjs: 'ort.mjs', wasm: 'ort.wasm' };
+  const { createBatchBackend } = makeOrtBackend({
+    loadOrt: async () => ort,
+    ortAssets: { wasm: assets, webgpu: assets },
+    modelBytes: new Uint8Array(1),
+    obsShape: [128, 9, 9],
+  });
+  const states = [1, 2, 3].map((turns) => {
+    const game = Object.assign(new Game(boardFromFen(ADVANCED_POSITION), RepetitionRule.FULL), { turns });
+    return new MatchGameState(game);
+  });
+  const rows: Record<string, MlhLeafEval[]> = {};
+  for (const backend of ['webgpu', 'wasm'] as const) {
+    rows[backend] = await (await createBatchBackend(backend, 1))(states);
+  }
+  assert.deepEqual(calls.map(({ dims }) => dims[0]), [4, 3]);
+  assert.equal(rows.wasm!.length, 3);
+  assert.deepEqual(rows.wasm, rows.webgpu);
+  await assert.rejects(async () => (await createBatchBackend('wasm', 1))(Array(17).fill(states[0])), RangeError);
 });
 
 test('runOrtBatch: a NaN/Inf output row throws BackendError', async () => {

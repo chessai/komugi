@@ -32,14 +32,16 @@ function loadGoldens(): GoldenRecord[] {
 }
 
 // Strips the two new descriptor fields (N9: predictedReply's own descriptor
-// first, then the reply's own trailing descriptor) and zeroes `stats.ms`,
-// preserving every other key's relative order for the JSON.stringify
-// comparison.
+// first, then the reply's own trailing descriptor) and `stats.remembered`,
+// which the goldens predate, and zeroes `stats.ms`, preserving every other
+// key's relative order for the JSON.stringify comparison.
 function normalize(reply: WorkerReply): WorkerReply {
   if ('err' in reply) return reply;
   const { descriptor, predictedReply, stats, ...rest } = reply;
   void descriptor;
-  const normalizedStats = { ...stats, ms: 0 };
+  const { remembered, ...olderStats } = stats;
+  void remembered;
+  const normalizedStats = { ...olderStats, ms: 0 };
   if (predictedReply === undefined) {
     return { ...rest, stats: normalizedStats };
   }
